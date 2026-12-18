@@ -1,0 +1,9 @@
+pub mod api;
+pub mod config;
+pub mod kernel;
+pub mod system_proxy;
+
+pub fn shutdown() {
+    kernel::stop_global();
+    system_proxy::restore_if_applied();
+}

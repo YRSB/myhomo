@@ -62,8 +62,17 @@ impl Default for Settings {
 pub struct Profile {
     pub id: String,
     pub name: String,
+    /// `remote`（远程订阅）或 `local`（本地配置文件）；旧版本没有这个字段，按远程订阅处理。
+    #[serde(default)]
+    pub kind: String,
     pub url: String,
     pub proxies: usize,
+    /// `proxy-providers` 的条数。
+    #[serde(default)]
+    pub proxy_providers: usize,
+    /// `rule-providers` 的条数。
+    #[serde(default)]
+    pub rule_providers: usize,
     pub updated_at: u64,
 }
 
@@ -71,6 +80,88 @@ impl Profile {
     pub fn yaml_path(&self, data_dir: &Path) -> PathBuf {
         data_dir.join("profiles").join(format!("{}.yaml", self.id))
     }
+
+    pub fn is_local(&self) -> bool {
+        self.kind == "local"
+    }
+
+    /// What the profile holds, in words: nodes and the providers it names.
+    pub fn summary(&self) -> String {
+        let mut parts = Vec::new();
+        if self.proxies > 0 {
+            parts.push(format!("{} 个节点", self.proxies));
+        }
+        if self.proxy_providers > 0 {
+            parts.push(format!("{} 个代理提供者", self.proxy_providers));
+        }
+        if self.rule_providers > 0 {
+            parts.push(format!("{} 个规则提供者", self.rule_providers));
+        }
+        if parts.is_empty() {
+            "没有节点".into()
+        } else {
+            parts.join(" · ")
+        }
+    }
+}
+
+/// 一份配置里直接列出的节点，以及两类提供者的条数。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProfileStats {
+    pub proxies: usize,
+    pub proxy_providers: usize,
+    pub rule_providers: usize,
+}
+
+impl ProfileStats {
+    fn from_map(map: &Mapping) -> Self {
+        let count = |key: &str| {
+            map.get(key)
+                .and_then(Value::as_mapping)
+                .map(|items| items.len())
+                .unwrap_or(0)
+        };
+        Self {
+            proxies: map
+                .get("proxies")
+                .and_then(Value::as_sequence)
+                .map(|items| items.len())
+                .unwrap_or(0),
+            proxy_providers: count("proxy-providers"),
+            rule_providers: count("rule-providers"),
+        }
+    }
+}
+
+/// 解析一份订阅或本地配置：必须是顶层映射，并带有节点、代理提供者或代理组。
+/// 返回统计与配置里可选的 `name`。
+pub fn parse_profile_text(text: &str) -> Result<(ProfileStats, Option<String>), String> {
+    let yaml: Value =
+        serde_yaml::from_str(text).map_err(|e| format!("配置不是有效的 YAML：{e}"))?;
+    let map = yaml
+        .as_mapping()
+        .ok_or("配置不是有效的 Concord 配置（顶层应为映射）")?;
+    let stats = ProfileStats::from_map(map);
+    let has_groups = map.get("proxy-groups").is_some();
+    if stats.proxies == 0 && stats.proxy_providers == 0 && !has_groups {
+        return Err("配置中没有 proxies 或 proxy-providers".into());
+    }
+    let name = map.get("name").and_then(Value::as_str).map(str::to_string);
+    Ok((stats, name))
+}
+
+/// 统计一份已有配置，不要求它含有节点（编辑保存时使用）。
+pub fn profile_stats(text: &str) -> Result<ProfileStats, String> {
+    let yaml: Value =
+        serde_yaml::from_str(text).map_err(|e| format!("配置不是有效的 YAML：{e}"))?;
+    let map = yaml
+        .as_mapping()
+        .ok_or("配置不是有效的 Concord 配置（顶层应为映射）")?;
+    Ok(ProfileStats::from_map(map))
+}
+
+fn new_profile_id() -> String {
+    format!("p{:x}", now_millis())
 }
 
 pub fn data_dir() -> PathBuf {
@@ -268,23 +359,10 @@ pub fn download_profile(
         return Err(format!("下载订阅失败：HTTP {}", resp.status().as_u16()));
     }
     let text = resp.text().map_err(|e| format!("读取订阅内容失败：{e}"))?;
-    let yaml: Value = serde_yaml::from_str(&text).map_err(|e| format!("订阅不是有效的 YAML：{e}"))?;
-    let map = yaml
-        .as_mapping()
-        .ok_or("订阅不是有效的 Concord 配置（顶层应为映射）")?;
-    let proxies = map
-        .get("proxies")
-        .and_then(Value::as_sequence)
-        .map(|items| items.len())
-        .unwrap_or(0);
-    let has_providers = map.get("proxy-providers").is_some() || map.get("proxy-groups").is_some();
-    if proxies == 0 && !has_providers {
-        return Err("订阅中没有 proxies 或 proxy-providers".into());
-    }
-    let yaml_name = map.get("name").and_then(Value::as_str).map(str::to_string);
+    let (stats, yaml_name) = parse_profile_text(&text)?;
     let id = existing
         .map(|p| p.id.clone())
-        .unwrap_or_else(|| format!("p{:x}", now_millis()));
+        .unwrap_or_else(new_profile_id);
     let name = existing
         .map(|p| p.name.clone())
         .or(yaml_name)
@@ -296,14 +374,72 @@ pub fn download_profile(
         });
     let dir = data_dir.join("profiles");
     fs::create_dir_all(&dir).map_err(|e| format!("创建订阅目录失败：{e}"))?;
-    fs::write(dir.join(format!("{id}.yaml")), &text).map_err(|e| format!("保存订阅文件失败：{e}"))?;
+    fs::write(dir.join(format!("{id}.yaml")), &text)
+        .map_err(|e| format!("保存订阅文件失败：{e}"))?;
     Ok(Profile {
         id,
         name,
+        kind: "remote".into(),
         url: url.to_string(),
-        proxies,
+        proxies: stats.proxies,
+        proxy_providers: stats.proxy_providers,
+        rule_providers: stats.rule_providers,
         updated_at: now_unix(),
     })
+}
+
+/// 把本地 YAML 配置文件复制为 profile：名称取文件名，不带订阅链接。
+pub fn import_local_profile(data_dir: &Path, source: &str) -> Result<Profile, String> {
+    let source = source.trim().trim_matches('"');
+    if source.is_empty() {
+        return Err("请输入本地配置文件路径".into());
+    }
+    let path = Path::new(source);
+    let meta = fs::metadata(path).map_err(|e| format!("无法读取本地配置文件：{e}"))?;
+    if !meta.is_file() {
+        return Err("所选的路径不是文件".into());
+    }
+    if meta.len() > 16 * 1024 * 1024 {
+        return Err("本地配置文件过大（超过 16 MB）".into());
+    }
+    let text =
+        fs::read_to_string(path).map_err(|e| format!("读取本地配置文件失败：{e}"))?;
+    let (stats, _) = parse_profile_text(&text)?;
+    let name = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .map(str::trim)
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or("本地配置")
+        .to_string();
+    let id = new_profile_id();
+    let dir = data_dir.join("profiles");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建配置目录失败：{e}"))?;
+    fs::write(dir.join(format!("{id}.yaml")), &text)
+        .map_err(|e| format!("保存本地配置文件失败：{e}"))?;
+    Ok(Profile {
+        id,
+        name,
+        kind: "local".into(),
+        url: String::new(),
+        proxies: stats.proxies,
+        proxy_providers: stats.proxy_providers,
+        rule_providers: stats.rule_providers,
+        updated_at: now_unix(),
+    })
+}
+
+/// 把编辑后的配置文本写回 profile，并更新它的统计与时间。
+pub fn save_profile_text(data_dir: &Path, mut profile: Profile, text: &str) -> Result<Profile, String> {
+    let stats = profile_stats(text)?;
+    let dir = data_dir.join("profiles");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建配置目录失败：{e}"))?;
+    fs::write(profile.yaml_path(data_dir), text).map_err(|e| format!("保存配置失败：{e}"))?;
+    profile.proxies = stats.proxies;
+    profile.proxy_providers = stats.proxy_providers;
+    profile.rule_providers = stats.rule_providers;
+    profile.updated_at = now_unix();
+    Ok(profile)
 }
 
 const DROP_KEYS: &[&str] = &[
@@ -442,4 +578,126 @@ pub fn write_runtime_config(
     let path = data_dir.join("runtime.yaml");
     fs::write(&path, text).map_err(|e| format!("写入运行配置失败：{e}"))?;
     Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // The glob import of `gpui` shadows the built-in `#[test]`.
+    use core::prelude::v1::test;
+
+    const SAMPLE: &str = r#"
+proxies:
+  - name: "香港 01"
+    type: ss
+    server: 127.0.0.1
+    port: 1234
+    cipher: aes-128-gcm
+    password: test
+proxy-providers:
+  remote:
+    type: http
+    url: "https://example.com/providers/remote.yaml"
+    interval: 3600
+    path: ./providers/remote.yaml
+  local:
+    type: file
+    path: ./providers/local.yaml
+rule-providers:
+  ads:
+    type: file
+    behavior: classical
+    format: text
+    path: ./providers/ads.txt
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies: ["香港 01"]
+rules:
+  - MATCH,PROXY
+"#;
+
+    #[test]
+    fn profile_stats_count_nodes_and_providers() {
+        let (stats, _) = parse_profile_text(SAMPLE).expect("sample parses");
+        assert_eq!(
+            stats,
+            ProfileStats {
+                proxies: 1,
+                proxy_providers: 2,
+                rule_providers: 1,
+            }
+        );
+        assert_eq!(profile_stats(SAMPLE).unwrap(), stats);
+    }
+
+    #[test]
+    fn profile_text_without_sources_is_rejected() {
+        assert!(parse_profile_text("rules:
+  - MATCH,DIRECT
+").is_err());
+        assert!(parse_profile_text("not yaml: [").is_err());
+        // 编辑已有配置时只要求是映射，不要求一定带节点。
+        assert_eq!(profile_stats("rules: [MATCH,DIRECT]").unwrap(), ProfileStats::default());
+    }
+
+    #[test]
+    fn old_profile_records_load_as_remote() {
+        let profile: Profile = serde_json::from_str(
+            r#"{"id":"p1","name":"旧订阅","url":"https://example.com/sub","proxies":3,"updated_at":10}"#,
+        )
+        .expect("old record parses");
+        assert!(!profile.is_local());
+        assert_eq!(profile.proxy_providers, 0);
+        assert_eq!(profile.rule_providers, 0);
+        assert_eq!(profile.summary(), "3 个节点");
+    }
+
+    #[test]
+    fn summary_names_providers_when_present() {
+        let profile = Profile {
+            id: "p1".into(),
+            name: "配置".into(),
+            kind: "local".into(),
+            url: String::new(),
+            proxies: 0,
+            proxy_providers: 2,
+            rule_providers: 1,
+            updated_at: 0,
+        };
+        assert!(profile.is_local());
+        assert_eq!(profile.summary(), "2 个代理提供者 · 1 个规则提供者");
+    }
+
+    #[test]
+    fn local_profile_accepts_only_existing_yaml_files() {
+        let data = std::env::temp_dir().join(format!("myhomo-config-test-{}", now_millis()));
+        let source_dir = data.join("source");
+        fs::create_dir_all(&source_dir).unwrap();
+        let source = source_dir.join("本地测试.yaml");
+        fs::write(&source, SAMPLE).unwrap();
+        let profile = import_local_profile(&data, &source.to_string_lossy()).unwrap();
+        assert!(profile.is_local());
+        assert_eq!(profile.name, "本地测试");
+        assert_eq!(profile.proxies, 1);
+        assert_eq!(profile.proxy_providers, 2);
+        assert_eq!(profile.rule_providers, 1);
+        assert_eq!(
+            fs::read_to_string(profile.yaml_path(&data)).unwrap(),
+            SAMPLE
+        );
+        // 更新文件内容并保存会刷新统计。
+        let edited = SAMPLE.replace("香港 01", "香港 02").replace("  - MATCH,PROXY", "  - MATCH,DIRECT");
+        let saved = save_profile_text(&data, profile.clone(), &edited).unwrap();
+        assert_eq!(saved.proxies, 1);
+        assert_eq!(fs::read_to_string(profile.yaml_path(&data)).unwrap(), edited);
+        assert!(import_local_profile(&data, "  ").is_err());
+        assert!(import_local_profile(&data, &source_dir.to_string_lossy()).is_err());
+
+        let _ = fs::remove_file(profile.yaml_path(&data));
+        let _ = fs::remove_dir(data.join("profiles"));
+        let _ = fs::remove_file(&source);
+        let _ = fs::remove_dir(&source_dir);
+        let _ = fs::remove_dir(&data);
+    }
 }

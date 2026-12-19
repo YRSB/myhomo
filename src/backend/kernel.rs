@@ -11,7 +11,9 @@ use async_channel::Sender;
 
 use serde::Deserialize;
 
-use super::api::{Api, Configs, Connections, LogEntry, ProxyInfo, RuleItem, RuleProvider};
+use super::api::{
+    Api, Configs, Connections, LogEntry, ProxyInfo, ProxyProvider, RuleItem, RuleProvider,
+};
 use super::config::{Profile, Settings, write_runtime_config};
 use super::helper;
 
@@ -88,10 +90,26 @@ pub enum CoreEvent {
     Proxies(HashMap<String, ProxyInfo>),
     Rules(Vec<RuleItem>),
     RuleProviders(Vec<RuleProvider>),
+    /// 代理提供者列表，不含内核内置的 default。
+    ProxyProviders(Vec<ProxyProvider>),
     /// 一次规则集更新的结束；`message` 有值即失败原因。
     RuleSetUpdated {
         name: String,
         message: Option<String>,
+    },
+    /// 一次代理提供者更新的结束；`message` 有值即失败原因。
+    ProxyProviderUpdated {
+        name: String,
+        message: Option<String>,
+    },
+    /// 编辑后的配置文件已通过校验并写回。
+    ProfileConfigSaved {
+        profile: Profile,
+        text: String,
+    },
+    /// 编辑后的配置文件校验或写入失败。
+    ProfileConfigFailed {
+        message: String,
     },
     Connections(Connections),
     Log(LogEntry),
@@ -114,6 +132,10 @@ pub enum CoreEvent {
     },
     Updated {
         profile: Profile,
+    },
+    /// 系统文件选择对话框关闭：选中的路径，取消时为 `None`。
+    LocalFilePicked {
+        path: Option<String>,
     },
     HelperResult {
         ok: bool,
@@ -625,7 +647,7 @@ fn validate_profile(exe: &Path, data_dir: &Path, config_path: &Path) -> Result<V
         }
     })?;
     if let Some(error) = report.error {
-        return Err(format!("订阅配置无法被 Concord 加载：{error}"));
+        return Err(format!("配置无法被 Concord 加载：{error}"));
     }
     if !output.status.success() {
         return Err(format!(
@@ -649,6 +671,22 @@ fn validate_profile(exe: &Path, data_dir: &Path, config_path: &Path) -> Result<V
             }
         })
         .collect())
+}
+
+/// 用内嵌内核预检一份配置文本（编辑保存前调用）：失败返回原因，成功返回告警。
+pub fn validate_config_text(data_dir: &Path, text: &str) -> Result<Vec<String>, String> {
+    let exe = ensure_kernel(data_dir)?;
+    let dir = data_dir.join("profiles");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建配置目录失败：{e}"))?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = dir.join(format!(".check-{}-{stamp}.yaml", std::process::id()));
+    fs::write(&tmp, text).map_err(|e| format!("写入临时配置失败：{e}"))?;
+    let result = validate_profile(&exe, data_dir, &tmp);
+    let _ = fs::remove_file(&tmp);
+    result
 }
 
 fn tail_text(path: &Path, max_bytes: usize) -> String {

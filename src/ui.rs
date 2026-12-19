@@ -7,7 +7,6 @@ use gpui_kit::{prelude::*, *};
 use gpui_kit_material::color::themes::{Contrast, ThemeId, ThemeMode};
 use gpui_kit_material::icons::{Icon, Style, Symbol};
 use gpui_kit_material::prelude::*;
-use gpui_kit_material::tokens::state;
 
 /// The height of the title bar the window draws itself.
 pub const TITLE_BAR_HEIGHT: f32 = 40.;
@@ -428,6 +427,30 @@ pub fn page_body(
         )
 }
 
+/// [`page_body`] whose every item is a direct child of the scroll area,
+/// inset the same way. The handle knows where each item lies, so
+/// `scroll_to_item` can bring one into view.
+pub fn page_body_items(
+    handle: &ScrollHandle,
+    items: impl IntoIterator<Item = AnyElement>,
+) -> impl IntoElement {
+    div()
+        .id("page-scroll")
+        .flex_1()
+        .min_h_0()
+        .track_scroll(handle)
+        .overflow_y_scroll()
+        .vertical_scrollbar(handle)
+        .children(items.into_iter().map(|item| {
+            div()
+                .w_full()
+                .px(rem(PAGE_PAD))
+                .pt(rem(16.))
+                .child(item)
+        }))
+        .child(div().h(rem(16.)))
+}
+
 /// A paragraph under a headline, in the page's own words.
 pub fn lede(content: impl Into<SharedString>) -> Div {
     text(TypeRole::BodyMedium, ColorRole::ON_SURFACE_VARIANT, content)
@@ -565,25 +588,6 @@ pub fn table_row(cells: Vec<AnyElement>, height: f32, tint: Option<Rgba>) -> Div
         .children(cells)
 }
 
-/// A row that acts: [`table_row`] with a hover layer, a pointer and a click.
-pub fn table_button_row(
-    id: impl Into<ElementId>,
-    cells: Vec<AnyElement>,
-    height: f32,
-    tint: Option<Rgba>,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    let hover = state::hovered(
-        tint.unwrap_or_else(|| color(ColorRole::SURFACE)),
-        color(ColorRole::ON_SURFACE),
-    );
-    table_row(cells, height, tint)
-        .id(id)
-        .cursor_pointer()
-        .hover(move |style| style.bg(hover))
-        .on_click(on_click)
-}
-
 // Latency.
 
 /// A latency's health: green under 300 ms, amber under a second, red beyond
@@ -610,11 +614,11 @@ pub fn delay_text(delay: Option<u32>) -> String {
 /// A latency as the tables show it: the milliseconds, then a bar comparing
 /// them on a scale of `slowest` (when `bar`).
 pub fn latency(delay: Option<u32>, slowest: u32, bar: bool) -> Div {
+    // A measured figure wears its health's colour; an unmeasured one stays
+    // quiet.
     let ink = match delay {
         None => ColorRole::ON_SURFACE_VARIANT,
-        // In words rather than in red: a figure to compare, not a failure.
-        Some(ms) if ms > 0 => ColorRole::ON_SURFACE,
-        Some(_) => ColorRole::ERROR,
+        Some(ms) => latency_role(Some(ms)),
     };
     let mut cell = div().flex().flex_none().items_center().gap(rem(12.)).child(
         latin(text(TypeRole::BodyMedium, ink, delay_text(delay)))
@@ -1046,6 +1050,23 @@ mod tests {
             "terminal",
             "domain",
             "package",
+            "home",
+            "hub",
+            "ads_click",
+            "speed",
+            "auto_awesome",
+            "alt_route",
+            "balance",
+            "route",
+            "push_pin",
+            "my_location",
+            "visibility_off",
+            "tune",
+            "bolt",
+            "network_ping",
+            "cloud_sync",
+            "progress_activity",
+            "brightness_auto",
         ] {
             assert!(Symbol::named(name).is_some(), "{name}");
         }

@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use gpui_kit::base::input::{InputEvent, InputState};
@@ -29,8 +29,9 @@ pub(crate) struct PageDef {
     pub icon: &'static str,
 }
 
-pub(crate) const PAGES: [PageDef; 6] = [
-    PageDef { id: "proxies", label: "代理", icon: "swap_horiz" },
+pub(crate) const PAGES: [PageDef; 7] = [
+    PageDef { id: "home", label: "首页", icon: "home" },
+    PageDef { id: "groups", label: "代理组", icon: "hub" },
     PageDef { id: "profiles", label: "订阅", icon: "cloud_download" },
     PageDef { id: "rules", label: "规则", icon: "rule" },
     PageDef { id: "connections", label: "连接", icon: "swap_vert" },
@@ -87,6 +88,28 @@ pub(crate) fn mode_label(mode: &str) -> &'static str {
         .unwrap_or("规则")
 }
 
+/// 延迟测试的默认地址与超时。
+pub(crate) const DELAY_TEST_URL: &str = "https://www.gstatic.com/generate_204";
+const DELAY_TIMEOUT_MS: u32 = 5000;
+/// 一组同时测速的节点数。
+const GROUP_TEST_WORKERS: usize = 8;
+
+/// 内核列出的代理组类型。
+pub(crate) fn is_group(info: &ProxyInfo) -> bool {
+    matches!(
+        info.kind.as_str(),
+        "Selector" | "URLTest" | "Smart" | "Fallback" | "LoadBalance" | "Relay"
+    )
+}
+
+/// 内置出站里无法测延迟的类型，超时说明不了什么。
+pub(crate) fn unprobeable_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "Direct" | "Reject" | "RejectDrop" | "Pass" | "PassRule" | "Rematch" | "Compatible" | "Dns"
+    )
+}
+
 /// A category of the settings page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsPane {
@@ -135,7 +158,8 @@ pub(crate) struct LogLine {
 /// The scroll position of what each page scrolls, kept between renders.
 #[derive(Default)]
 pub(crate) struct Scrolls {
-    pub proxies: ScrollHandle,
+    pub home: ScrollHandle,
+    pub groups: ScrollHandle,
     pub profiles: ScrollHandle,
     pub rules: ScrollHandle,
     pub connections: ScrollHandle,
@@ -201,6 +225,8 @@ pub struct Myhomo {
     pub(crate) sub_url: Entity<InputState>,
     pub(crate) rules_query: Entity<InputState>,
     pub(crate) proxies_query: Entity<InputState>,
+    /// Whether the proxy-group options menu is open.
+    pub(crate) group_options_open: bool,
     pub(crate) mixed_port_input: Entity<InputState>,
     pub(crate) controller_port_input: Entity<InputState>,
     pub(crate) port_error: Option<String>,
@@ -244,8 +270,14 @@ pub struct Myhomo {
     /// How many lines the console had drawn when it last read its scroll
     /// position: a line arrived since when the counts differ.
     pub(crate) logs_rendered: usize,
+    /// 节点最近一次测速的延迟（毫秒）；0 表示超时或失败。
     pub(crate) delays: HashMap<String, u32>,
+    /// 正在测速的代理组；全部测速时排队逐组进行。
     pub(crate) testing: HashSet<String>,
+    /// 正在测速的叶子节点名。
+    pub(crate) testing_nodes: HashSet<String>,
+    /// 等待轮到测速的代理组。
+    group_test_queue: Vec<String>,
 
     pub(crate) importing: bool,
     pub(crate) updating_profile: Option<String>,
@@ -280,7 +312,7 @@ impl Myhomo {
 
         let sub_url = cx.new(|cx| InputState::new(window, cx));
         let rules_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索域名、类型或策略"));
-        let proxies_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索节点或代理组"));
+        let proxies_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索代理组或节点"));
         let mixed_port_input = cx.new(|cx| {
             InputState::new(window, cx).default_value(settings.mixed_port.to_string())
         });
@@ -316,7 +348,7 @@ impl Myhomo {
 
         let mut this = Self {
             focus: cx.focus_handle(),
-            page: "proxies",
+            page: "home",
             width: 0.,
             height: 0.,
             theme_frame_pending: false,
@@ -328,6 +360,7 @@ impl Myhomo {
             sub_url,
             rules_query,
             proxies_query,
+            group_options_open: false,
             mixed_port_input,
             controller_port_input,
             port_error: None,
@@ -361,6 +394,8 @@ impl Myhomo {
             logs_rendered: 0,
             delays: HashMap::new(),
             testing: HashSet::new(),
+            testing_nodes: HashSet::new(),
+            group_test_queue: Vec::new(),
             importing: false,
             updating_profile: None,
             profile_error: None,
@@ -517,6 +552,9 @@ impl Myhomo {
             return;
         }
         self.page = page;
+        if page != "groups" {
+            self.group_options_open = false;
+        }
         if page == "logs" {
             // The newest lines are what the page is opened for.
             self.scrolls.logs.scroll_to_bottom();
@@ -794,47 +832,233 @@ impl Myhomo {
         }
     }
 
-    pub(crate) fn select_proxy(&mut self, group: String, name: String) {
+    /// 组员最终拨号到的叶子节点：代理组沿 `now` 往下找，节点或未列出的名字就是它自己。
+    pub(crate) fn resolve_leaf(&self, name: &str) -> String {
+        let mut current = name.to_string();
+        for _ in 0..8 {
+            let Some(info) = self.proxies.get(&current) else {
+                break;
+            };
+            if !is_group(info) {
+                break;
+            }
+            let Some(next) = info.now.as_deref().filter(|name| !name.is_empty()) else {
+                break;
+            };
+            if next == current {
+                break;
+            }
+            current = next.to_string();
+        }
+        current
+    }
+
+    fn group_test_url(&self, group: &str) -> String {
+        self.proxies
+            .get(group)
+            .and_then(|info| info.test_url.as_deref())
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| DELAY_TEST_URL.to_string())
+    }
+
+    /// 是否有代理组正在测速，或排队等待测速。
+    pub(crate) fn group_test_busy(&self) -> bool {
+        !self.testing.is_empty() || !self.group_test_queue.is_empty()
+    }
+
+    /// 选择节点：手动选择的组直接切换；可固定的组（自动测速、故障转移、
+    /// 智能选择）把节点设为首选，再点一次取消；其余组提示不可选。
+    pub(crate) fn select_proxy(&mut self, group: String, name: String, cx: &mut Context<Self>) {
         if !self.kernel_running {
             return;
         }
-        match self.proxies.get(&group) {
-            Some(info)
-                if info.kind == "Selector"
-                    && info.now.as_deref() != Some(name.as_str()) =>
-            {
-                if let Some(api) = self.core.api() {
-                    let tx = self.core.events.clone();
-                    std::thread::spawn(move || match api.select_proxy(&group, &name) {
-                        Ok(()) => send_event(&tx, CoreEvent::ProxySelected { group, name }),
-                        Err(e) => {
-                            send_event(&tx, CoreEvent::Error(format!("切换节点失败：{e}")))
-                        }
-                    });
+        let Some(info) = self.proxies.get(&group).cloned() else {
+            return;
+        };
+        let Some(api) = self.core.api() else {
+            return;
+        };
+        if info.kind == "Selector" {
+            if info.now.as_deref() == Some(name.as_str()) {
+                return;
+            }
+            if let Some(proxy) = self.proxies.get_mut(&group) {
+                proxy.now = Some(name.clone());
+            }
+            cx.notify();
+            let tx = self.core.events.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = api.select_proxy(&group, &name) {
+                    send_event(&tx, CoreEvent::Error(format!("切换节点失败：{e}")));
+                }
+                if let Ok(proxies) = api.proxies() {
+                    send_event(&tx, CoreEvent::Proxies(proxies));
+                }
+            });
+            return;
+        }
+        if info.fixed.is_some() {
+            let pinned = info.fixed.as_deref() == Some(name.as_str());
+            if let Some(proxy) = self.proxies.get_mut(&group) {
+                if pinned {
+                    proxy.fixed = Some(String::new());
+                } else {
+                    proxy.fixed = Some(name.clone());
+                    proxy.now = Some(name.clone());
                 }
             }
-            _ => {}
+            cx.notify();
+            let tx = self.core.events.clone();
+            std::thread::spawn(move || {
+                let result = if pinned {
+                    api.unfix_proxy(&group)
+                } else {
+                    api.select_proxy(&group, &name)
+                };
+                if let Err(e) = result {
+                    send_event(
+                        &tx,
+                        CoreEvent::Error(format!(
+                            "{}失败：{e}",
+                            if pinned { "取消首选" } else { "设为首选" }
+                        )),
+                    );
+                }
+                if let Ok(proxies) = api.proxies() {
+                    send_event(&tx, CoreEvent::Proxies(proxies));
+                }
+            });
+            return;
         }
+        self.show_snackbar("当前代理组无法选中");
+        cx.notify();
     }
 
-    pub(crate) fn test_group_delay(&mut self, group: String) {
-        if self.testing.contains(&group) {
+    /// 测试单个节点的延迟；结果记在最终拨号的叶子节点上。
+    pub(crate) fn test_node_delay(&mut self, group: &str, member: &str) {
+        if !self.kernel_running {
+            self.show_snackbar("内核未运行，无法测速");
+            return;
+        }
+        let leaf = self.resolve_leaf(member);
+        if self.testing_nodes.contains(&leaf) {
+            return;
+        }
+        let probeable = self
+            .proxies
+            .get(&leaf)
+            .is_some_and(|info| !is_group(info) && !unprobeable_kind(&info.kind));
+        if !probeable {
             return;
         }
         let Some(api) = self.core.api() else {
             self.show_snackbar("内核未运行，无法测速");
             return;
         };
+        let url = self.group_test_url(group);
+        self.testing_nodes.insert(leaf.clone());
+        let tx = self.core.events.clone();
+        std::thread::spawn(move || {
+            // 超时或失败记为 0：界面显示“超时”，隐藏超时开关据此过滤。
+            let delay = api.proxy_delay(&leaf, &url, DELAY_TIMEOUT_MS).unwrap_or(0);
+            send_event(&tx, CoreEvent::NodeDelay { name: leaf, delay });
+        });
+    }
+
+    /// 测试一个代理组里所有可测的节点：逐个节点调用内核的延迟测试
+    /// 接口，最多同时测 `GROUP_TEST_WORKERS` 个，全部结束后一次回报。
+    /// 不用 `/group/{name}/delay`：后者会把自动测速组的首选节点清掉，
+    /// 也不会报告超时的节点。
+    pub(crate) fn test_group_delay(&mut self, group: String) {
+        if self.testing.contains(&group) {
+            return;
+        }
+        if !self.kernel_running {
+            self.show_snackbar("内核未运行，无法测速");
+            return;
+        }
+        let Some(api) = self.core.api() else {
+            self.show_snackbar("内核未运行，无法测速");
+            return;
+        };
+        let Some(info) = self.proxies.get(&group) else {
+            return;
+        };
+        let mut targets: Vec<String> = Vec::new();
+        for member in info.all.clone().unwrap_or_default() {
+            let leaf = self.resolve_leaf(&member);
+            let probeable = self
+                .proxies
+                .get(&leaf)
+                .is_some_and(|info| !is_group(info) && !unprobeable_kind(&info.kind));
+            if probeable && !targets.contains(&leaf) {
+                targets.push(leaf);
+            }
+        }
+        if targets.is_empty() {
+            self.show_snackbar("这个代理组没有可测速的节点");
+            return;
+        }
+        let url = self.group_test_url(&group);
+        let workers = targets.len().min(GROUP_TEST_WORKERS);
+        for leaf in &targets {
+            self.testing_nodes.insert(leaf.clone());
+        }
         self.testing.insert(group.clone());
         let tx = self.core.events.clone();
-        std::thread::spawn(move || match api.group_delay(
-            &group,
-            "https://www.gstatic.com/generate_204",
-            5000,
-        ) {
-            Ok(delays) => send_event(&tx, CoreEvent::Delay { group, delays }),
-            Err(e) => send_event(&tx, CoreEvent::DelayFailed { group, message: e }),
+        std::thread::spawn(move || {
+            let queue = Arc::new(Mutex::new(VecDeque::from(targets)));
+            let results = Arc::new(Mutex::new(HashMap::<String, u32>::new()));
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    let api = api.clone();
+                    let queue = queue.clone();
+                    let results = results.clone();
+                    let url = url.clone();
+                    std::thread::spawn(move || loop {
+                        let next = queue.lock().ok().and_then(|mut queue| queue.pop_front());
+                        let Some(name) = next else {
+                            break;
+                        };
+                        let delay = api.proxy_delay(&name, &url, DELAY_TIMEOUT_MS).unwrap_or(0);
+                        if let Ok(mut results) = results.lock() {
+                            results.insert(name, delay);
+                        }
+                    })
+                })
+                .collect();
+            for handle in handles {
+                let _ = handle.join();
+            }
+            let results = results.lock().map(|results| results.clone()).unwrap_or_default();
+            send_event(&tx, CoreEvent::GroupTested { group, results });
         });
+    }
+
+    /// 测速当前列表中的全部代理组，一组接一组。
+    pub(crate) fn test_all_groups(&mut self, cx: &mut Context<Self>) {
+        let query = self.proxies_query.read(cx).value().to_lowercase();
+        self.group_test_queue = self
+            .proxy_groups()
+            .into_iter()
+            .filter(|group| query.is_empty() || group.name.to_lowercase().contains(&query))
+            .map(|group| group.name)
+            .collect();
+        self.run_next_group_test(cx);
+    }
+
+    fn run_next_group_test(&mut self, cx: &mut Context<Self>) {
+        while self.testing.is_empty() {
+            let Some(name) = (!self.group_test_queue.is_empty())
+                .then(|| self.group_test_queue.remove(0))
+            else {
+                break;
+            };
+            self.test_group_delay(name);
+        }
+        cx.notify();
     }
 
     pub(crate) fn toggle_group(&mut self, group: &str, cx: &mut Context<Self>) {
@@ -1108,6 +1332,10 @@ impl Myhomo {
                 self.traffic_mark = None;
                 self.rate_down = 0.;
                 self.rate_up = 0.;
+                self.delays.clear();
+                self.testing.clear();
+                self.testing_nodes.clear();
+                self.group_test_queue.clear();
                 self.load_group_order();
                 if self.settings.system_proxy {
                     if let Err(e) = system_proxy::apply(true, self.settings.mixed_port) {
@@ -1124,7 +1352,10 @@ impl Myhomo {
                 self.proxies.clear();
                 self.rules.clear();
                 self.conns = Connections::default();
+                self.delays.clear();
                 self.testing.clear();
+                self.testing_nodes.clear();
+                self.group_test_queue.clear();
                 self.show_snackbar(format!("内核启动失败：{}", truncate(&message, 120)));
             }
             CoreEvent::KernelStopped { message } => {
@@ -1136,7 +1367,10 @@ impl Myhomo {
                 self.proxies_loaded = false;
                 self.rules_loaded = false;
                 self.conns = Connections::default();
+                self.delays.clear();
                 self.testing.clear();
+                self.testing_nodes.clear();
+                self.group_test_queue.clear();
                 self.rate_down = 0.;
                 self.rate_up = 0.;
                 self.traffic_mark = None;
@@ -1184,13 +1418,12 @@ impl Myhomo {
             CoreEvent::Proxies(proxies) => {
                 self.proxies = proxies;
                 self.proxies_loaded = true;
-                self.testing.clear();
-                notify = self.page == "proxies";
+                notify = matches!(self.page, "home" | "groups");
             }
             CoreEvent::Rules(rules) => {
                 self.rules = rules;
                 self.rules_loaded = true;
-                notify = self.page == "rules";
+                notify = matches!(self.page, "rules" | "home");
             }
             CoreEvent::RuleProviders(providers) => {
                 // In the order the rules first use them; the kernel's map
@@ -1211,7 +1444,7 @@ impl Myhomo {
                 });
                 self.rule_providers = providers;
                 self.rule_providers_loaded = true;
-                notify = self.page == "rules";
+                notify = matches!(self.page, "rules" | "home");
             }
             CoreEvent::RuleSetUpdated { name, message } => {
                 self.rule_set_updating = None;
@@ -1239,7 +1472,7 @@ impl Myhomo {
                 // Newest first, so the rows keep their places between polls.
                 conns.connections.sort_by(|a, b| b.start.cmp(&a.start));
                 self.conns = conns;
-                notify = matches!(self.page, "proxies" | "connections");
+                notify = matches!(self.page, "home" | "connections");
             }
             CoreEvent::Log(entry) => {
                 self.logs.push_back(LogLine {
@@ -1258,21 +1491,28 @@ impl Myhomo {
                     notify = false;
                 }
             }
-            CoreEvent::Delay { group, delays } => {
+            CoreEvent::NodeDelay { name, delay } => {
+                self.testing_nodes.remove(&name);
+                self.delays.insert(name, delay);
+                notify = self.page == "groups";
+            }
+            CoreEvent::GroupTested { group, results } => {
                 self.testing.remove(&group);
-                for (name, delay) in delays {
+                for (name, delay) in results {
+                    self.testing_nodes.remove(&name);
                     self.delays.insert(name, delay);
                 }
-            }
-            CoreEvent::DelayFailed { group, message } => {
-                self.testing.remove(&group);
-                self.show_snackbar(format!("测速失败：{}", truncate(&message, 120)));
+                self.run_next_group_test(cx);
+                notify = self.page == "groups";
             }
             CoreEvent::Reloaded => {
                 self.proxies_loaded = false;
                 self.rules_loaded = false;
                 self.rule_providers_loaded = false;
                 self.delays.clear();
+                self.testing.clear();
+                self.testing_nodes.clear();
+                self.group_test_queue.clear();
                 self.load_group_order();
                 self.show_snackbar("配置已重新加载");
                 self.refresh_all();
@@ -1333,12 +1573,6 @@ impl Myhomo {
                     self.core
                         .reload_config(self.settings.clone(), Some(profile));
                 }
-            }
-            CoreEvent::ProxySelected { group, name } => {
-                if let Some(info) = self.proxies.get_mut(&group) {
-                    info.now = Some(name);
-                }
-                self.refresh_proxies();
             }
         }
         if notify {
@@ -1774,12 +2008,13 @@ impl Myhomo {
 
     fn render_current_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         match self.page {
+            "groups" => self.page_groups(cx),
             "profiles" => self.page_profiles(cx),
             "rules" => self.page_rules(cx),
             "connections" => self.page_connections(cx),
             "logs" => self.page_logs(cx),
             "settings" => self.page_settings(cx),
-            _ => self.page_proxies(cx),
+            _ => self.page_home(cx),
         }
     }
 }

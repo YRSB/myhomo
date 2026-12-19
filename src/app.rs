@@ -3,7 +3,7 @@ use std::fs;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use gpui_kit::base::input::{InputEvent, InputState};
+use gpui_kit::base::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{prelude::*, *};
 use gpui_kit_material::color::Scheme;
@@ -13,13 +13,16 @@ use gpui_kit_material::prelude::*;
 use gpui_kit_material::theme;
 use gpui_kit_material::tokens::{elevation, shape::RADIUS_LARGE};
 
-use crate::backend::api::{Connections, LogEntry, ProxyInfo, RuleItem, RuleProvider};
-use crate::backend::config::{
-    Profile, Settings, data_dir, download_profile, load_profiles, load_settings, save_profiles,
-    save_settings,
+use crate::backend::api::{
+    Connections, LogEntry, ProxyInfo, ProxyProvider, RuleItem, RuleProvider,
 };
+use crate::backend::config::{
+    Profile, Settings, data_dir, download_profile, import_local_profile as import_local_file,
+    load_profiles, load_settings, save_profile_text, save_profiles, save_settings,
+};
+use crate::backend::file_dialog;
 use crate::backend::helper;
-use crate::backend::kernel::{Core, CoreEvent, send_event};
+use crate::backend::kernel::{Core, CoreEvent, send_event, validate_config_text};
 use crate::backend::system_proxy;
 use crate::ui::*;
 
@@ -148,6 +151,15 @@ impl SettingsPane {
     }
 }
 
+/// 订阅页的子视图：列表、配置文件查看/编辑、配置提供者、运行时配置。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ProfilesView {
+    List,
+    Config(String),
+    Providers,
+    Runtime,
+}
+
 /// A line of the kernel's log with the time it reached the app: the kernel
 /// does not stamp its lines.
 pub(crate) struct LogLine {
@@ -161,6 +173,10 @@ pub(crate) struct Scrolls {
     pub home: ScrollHandle,
     pub groups: ScrollHandle,
     pub profiles: ScrollHandle,
+    /// 订阅页内：配置文件查看/编辑、配置提供者、运行时配置。
+    pub profile_config: ScrollHandle,
+    pub providers: ScrollHandle,
+    pub runtime_config: ScrollHandle,
     pub rules: ScrollHandle,
     pub connections: ScrollHandle,
     /// The log console, inside the logs page.
@@ -221,8 +237,12 @@ pub struct Myhomo {
     pub(crate) core: Arc<Core>,
     pub(crate) settings: Settings,
     pub(crate) profiles: Vec<Profile>,
+    /// 订阅页当前显示的子视图。
+    pub(crate) profiles_view: ProfilesView,
 
     pub(crate) sub_url: Entity<InputState>,
+    pub(crate) local_path: Entity<InputState>,
+    pub(crate) editor_text: Entity<TextareaState>,
     pub(crate) rules_query: Entity<InputState>,
     pub(crate) proxies_query: Entity<InputState>,
     /// Whether the proxy-group options menu is open.
@@ -234,6 +254,25 @@ pub struct Myhomo {
     /// needs the focus once the dialog is in the tree.
     pub(crate) import_open: bool,
     import_focus: bool,
+    /// 本地配置文件导入对话框。
+    pub(crate) local_open: bool,
+    local_focus: bool,
+    pub(crate) local_importing: bool,
+    /// 系统文件选择对话框正在后台线程中打开。
+    pub(crate) local_browsing: bool,
+    /// 对话框选中的路径，等下一帧拿到 window 后写进输入框。
+    pending_local_path: Option<String>,
+    pub(crate) local_error: Option<String>,
+
+    /// 配置文件查看与编辑。
+    pub(crate) config_text: String,
+    pub(crate) config_editing: bool,
+    config_focus: bool,
+    pub(crate) config_saving: bool,
+    pub(crate) config_error: Option<String>,
+    /// 运行时配置（runtime.yaml）只读文本与读取错误。
+    pub(crate) runtime_text: String,
+    pub(crate) runtime_error: Option<String>,
 
     pub(crate) kernel_running: bool,
     /// Between a start asked for and the kernel answering, or failing to.
@@ -255,9 +294,12 @@ pub struct Myhomo {
     /// The rule sets the rules refer to, in the order the rules first use them.
     pub(crate) rule_providers: Vec<RuleProvider>,
     pub(crate) rule_providers_loaded: bool,
-    /// The rule set being fetched again, and those waiting for their turn.
+    /// The proxy providers of the current config, in name order.
+    pub(crate) proxy_providers: Vec<ProxyProvider>,
+    pub(crate) proxy_providers_loaded: bool,
+    pub(crate) proxy_provider_updating: Option<String>,
+    /// The rule provider being fetched again.
     pub(crate) rule_set_updating: Option<String>,
-    rule_set_queue: Vec<String>,
     pub(crate) conns: Connections,
     /// Throughput in bytes per second, smoothed over the last polls.
     pub(crate) rate_down: f64,
@@ -311,6 +353,10 @@ impl Myhomo {
         let profiles = load_profiles(&data_dir);
 
         let sub_url = cx.new(|cx| InputState::new(window, cx));
+        let local_path = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(r"C:\path\to\config.yaml")
+        });
+        let editor_text = cx.new(|cx| TextareaState::new(window, cx).rows(22));
         let rules_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索域名、类型或策略"));
         let proxies_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索代理组或节点"));
         let mixed_port_input = cx.new(|cx| {
@@ -337,6 +383,17 @@ impl Myhomo {
                     _ => {}
                 },
             ),
+            cx.subscribe_in(
+                &local_path,
+                window,
+                |this, _, event: &InputEvent, _, cx| match event {
+                    InputEvent::PressEnter { .. } if this.local_open => {
+                        this.import_local_profile(cx)
+                    }
+                    InputEvent::Change if this.local_error.take().is_some() => cx.notify(),
+                    _ => {}
+                },
+            ),
             cx.observe_window_appearance(window, |this, window, cx| {
                 // The system's dark or light matters only while followed.
                 if this.settings.follow_system {
@@ -357,7 +414,10 @@ impl Myhomo {
             core,
             settings,
             profiles,
+            profiles_view: ProfilesView::List,
             sub_url,
+            local_path,
+            editor_text,
             rules_query,
             proxies_query,
             group_options_open: false,
@@ -366,6 +426,19 @@ impl Myhomo {
             port_error: None,
             import_open: false,
             import_focus: false,
+            local_open: false,
+            local_focus: false,
+            local_importing: false,
+            local_browsing: false,
+            pending_local_path: None,
+            local_error: None,
+            config_text: String::new(),
+            config_editing: false,
+            config_focus: false,
+            config_saving: false,
+            config_error: None,
+            runtime_text: String::new(),
+            runtime_error: None,
             kernel_running: false,
             kernel_starting: false,
             kernel_version: String::new(),
@@ -382,8 +455,10 @@ impl Myhomo {
             rules_loaded: false,
             rule_providers: Vec::new(),
             rule_providers_loaded: false,
+            proxy_providers: Vec::new(),
+            proxy_providers_loaded: false,
+            proxy_provider_updating: None,
             rule_set_updating: None,
-            rule_set_queue: Vec::new(),
             conns: Connections::default(),
             rate_down: 0.,
             rate_up: 0.,
@@ -555,6 +630,11 @@ impl Myhomo {
         if page != "groups" {
             self.group_options_open = false;
         }
+        if page == "profiles" {
+            self.profiles_view = ProfilesView::List;
+            self.config_editing = false;
+            self.config_error = None;
+        }
         if page == "logs" {
             // The newest lines are what the page is opened for.
             self.scrolls.logs.scroll_to_bottom();
@@ -689,7 +769,17 @@ impl Myhomo {
             let tx = self.core.events.clone();
             std::thread::spawn(move || match api.rule_providers() {
                 Ok(providers) => send_event(&tx, CoreEvent::RuleProviders(providers)),
-                Err(e) => send_event(&tx, CoreEvent::Error(format!("获取规则集失败：{e}"))),
+                Err(e) => send_event(&tx, CoreEvent::Error(format!("获取规则提供者失败：{e}"))),
+            });
+        }
+    }
+
+    pub(crate) fn refresh_proxy_providers(&self) {
+        if let Some(api) = self.core.api() {
+            let tx = self.core.events.clone();
+            std::thread::spawn(move || match api.proxy_providers() {
+                Ok(providers) => send_event(&tx, CoreEvent::ProxyProviders(providers)),
+                Err(e) => send_event(&tx, CoreEvent::Error(format!("获取代理提供者失败：{e}"))),
             });
         }
     }
@@ -752,24 +842,29 @@ impl Myhomo {
         true
     }
 
-    /// Fetches every remote rule set, one after another.
-    pub(crate) fn update_rule_sets(&mut self, cx: &mut Context<Self>) {
-        self.rule_set_queue = self
-            .rule_providers
-            .iter()
-            .filter(|provider| provider.is_remote())
-            .map(|provider| provider.name.clone())
-            .collect();
-        self.update_next_rule_set(cx);
-    }
-
-    fn update_next_rule_set(&mut self, cx: &mut Context<Self>) {
-        while !self.rule_set_queue.is_empty() && self.rule_set_updating.is_none() {
-            let name = self.rule_set_queue.remove(0);
-            if self.update_rule_set(&name, cx) {
-                return;
-            }
+    /// 重新拉取一个代理提供者：远程的重新下载，本地的重读文件。一次只更新一个。
+    pub(crate) fn update_proxy_provider(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
+        if self.proxy_provider_updating.is_some() {
+            return false;
         }
+        let Some(api) = self.core.api() else {
+            return false;
+        };
+        self.proxy_provider_updating = Some(name.to_owned());
+        let tx = self.core.events.clone();
+        let name = name.to_owned();
+        std::thread::spawn(move || {
+            let message = api.update_proxy_provider(&name).err();
+            send_event(&tx, CoreEvent::ProxyProviderUpdated { name, message });
+            if let Ok(providers) = api.proxy_providers() {
+                send_event(&tx, CoreEvent::ProxyProviders(providers));
+            }
+            if let Ok(proxies) = api.proxies() {
+                send_event(&tx, CoreEvent::Proxies(proxies));
+            }
+        });
+        cx.notify();
+        true
     }
 
     pub(crate) fn refresh_connections(&self) {
@@ -787,6 +882,7 @@ impl Myhomo {
         self.refresh_proxies();
         self.refresh_rules();
         self.refresh_rule_providers();
+        self.refresh_proxy_providers();
     }
 
     /// The order the subscription lists its proxy groups in, read from the
@@ -1085,6 +1181,203 @@ impl Myhomo {
         cx.notify();
     }
 
+    pub(crate) fn open_local_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.local_error = None;
+        self.local_open = true;
+        self.local_focus = true;
+        self.local_path
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn close_local_import(&mut self, cx: &mut Context<Self>) {
+        self.local_open = false;
+        self.local_error = None;
+        cx.notify();
+    }
+
+    pub(crate) fn browse_local_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.local_browsing {
+            return;
+        }
+        // 系统对话框有自己的模态消息循环，跑在 GPUI 主线程上会重入事件
+        // 循环并 panic；放到后台线程，选完后通过事件把路径带回 UI。
+        self.local_browsing = true;
+        let owner = window_hwnd(window);
+        let tx = self.core.events.clone();
+        std::thread::spawn(move || {
+            let path = file_dialog::pick_yaml_file(owner)
+                .map(|path| path.to_string_lossy().to_string());
+            send_event(&tx, CoreEvent::LocalFilePicked { path });
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn import_local_profile(&mut self, cx: &mut Context<Self>) {
+        if self.local_importing {
+            return;
+        }
+        let path = self.local_path.read(cx).value().as_ref().trim().to_string();
+        if path.is_empty() {
+            self.local_error = Some("请输入本地配置文件路径".into());
+            cx.notify();
+            return;
+        }
+        self.local_error = None;
+        self.local_importing = true;
+        // 路径留在输入框里，失败时对话框带回来修改。
+        self.local_open = false;
+        let tx = self.core.events.clone();
+        let dir = self.core.data_dir.clone();
+        std::thread::spawn(move || match import_local_file(&dir, &path) {
+            Ok(profile) => send_event(
+                &tx,
+                CoreEvent::Imported {
+                    profile,
+                    activate: true,
+                },
+            ),
+            Err(e) => send_event(&tx, CoreEvent::Error(e)),
+        });
+        cx.notify();
+    }
+
+    /// 打开某个订阅或本地配置的配置文件查看页；读取失败时留在列表并提示。
+    pub(crate) fn open_profile_config(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(profile) = self.profiles.iter().find(|p| p.id == id).cloned() else {
+            return;
+        };
+        let path = profile.yaml_path(&self.core.data_dir);
+        match fs::read_to_string(&path) {
+            Ok(text) => {
+                self.config_text = text;
+                self.config_editing = false;
+                self.config_error = None;
+                self.config_saving = false;
+                self.profiles_view = ProfilesView::Config(profile.id);
+                self.scrolls.profile_config.set_offset(Point::default());
+            }
+            Err(e) => self.show_snackbar(format!("读取配置文件失败：{e}")),
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn start_edit_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.config_saving {
+            return;
+        }
+        let text = self.config_text.clone();
+        self.editor_text
+            .update(cx, |state, cx| state.set_value(text, window, cx));
+        self.config_editing = true;
+        self.config_error = None;
+        self.config_focus = true;
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_edit_config(&mut self, cx: &mut Context<Self>) {
+        if self.config_saving {
+            return;
+        }
+        self.config_editing = false;
+        self.config_error = None;
+        cx.notify();
+    }
+
+    /// 保存编辑后的配置文件：先用内嵌内核预检，成功后再写回并热重载。
+    pub(crate) fn save_config(&mut self, cx: &mut Context<Self>) {
+        if self.config_saving {
+            return;
+        }
+        let ProfilesView::Config(id) = self.profiles_view.clone() else {
+            return;
+        };
+        let Some(profile) = self.profiles.iter().find(|p| p.id == id).cloned() else {
+            return;
+        };
+        let text = self.editor_text.read(cx).value().as_ref().to_string();
+        if text.trim().is_empty() {
+            self.config_error = Some("配置内容为空".into());
+            cx.notify();
+            return;
+        }
+        self.config_error = None;
+        self.config_saving = true;
+        let tx = self.core.events.clone();
+        let dir = self.core.data_dir.clone();
+        std::thread::spawn(
+            move || match validate_config_text(&dir, &text) {
+                Ok(_) => match save_profile_text(&dir, profile, &text) {
+                    Ok(profile) => {
+                        send_event(&tx, CoreEvent::ProfileConfigSaved { profile, text })
+                    }
+                    Err(e) => send_event(&tx, CoreEvent::ProfileConfigFailed { message: e }),
+                },
+                Err(e) => send_event(&tx, CoreEvent::ProfileConfigFailed { message: e }),
+            },
+        );
+        cx.notify();
+    }
+
+    /// 返回订阅列表，或在编辑配置时先回到查看状态。
+    pub(crate) fn leave_profiles_subview(&mut self, cx: &mut Context<Self>) {
+        if self.config_saving {
+            return;
+        }
+        if self.config_editing && matches!(self.profiles_view, ProfilesView::Config(_)) {
+            self.config_editing = false;
+            self.config_error = None;
+        } else {
+            self.profiles_view = ProfilesView::List;
+            self.config_editing = false;
+            self.config_error = None;
+        }
+        cx.notify();
+    }
+
+    /// 打开配置提供者视图，并刷新代理与规则提供者。
+    pub(crate) fn open_providers(&mut self, cx: &mut Context<Self>) {
+        self.profiles_view = ProfilesView::Providers;
+        self.scrolls.providers.set_offset(Point::default());
+        if self.kernel_running {
+            self.refresh_proxy_providers();
+            self.refresh_rule_providers();
+        }
+        cx.notify();
+    }
+
+    fn load_runtime_text(&mut self) {
+        let path = self.core.data_dir.join("runtime.yaml");
+        match fs::read_to_string(&path) {
+            Ok(text) => {
+                self.runtime_text = text;
+                self.runtime_error = None;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.runtime_text.clear();
+                self.runtime_error = Some(
+                    "尚未生成运行时配置：启动内核或切换订阅后会自动生成 runtime.yaml。".into(),
+                );
+            }
+            Err(e) => {
+                self.runtime_text.clear();
+                self.runtime_error = Some(format!("读取运行时配置失败：{e}"));
+            }
+        }
+    }
+
+    pub(crate) fn open_runtime_config(&mut self, cx: &mut Context<Self>) {
+        self.load_runtime_text();
+        self.profiles_view = ProfilesView::Runtime;
+        self.scrolls.runtime_config.set_offset(Point::default());
+        cx.notify();
+    }
+
+    pub(crate) fn refresh_runtime_config(&mut self, cx: &mut Context<Self>) {
+        self.load_runtime_text();
+        cx.notify();
+    }
+
     pub(crate) fn import_profile(&mut self, cx: &mut Context<Self>) {
         if self.importing {
             return;
@@ -1128,7 +1421,11 @@ impl Myhomo {
             self.core
                 .reload_config(self.settings.clone(), Some(profile.clone()));
         }
-        self.show_snackbar(format!("已切换到订阅「{}」", profile.name));
+        self.show_snackbar(format!(
+            "已切换到{}「{}」",
+            if profile.is_local() { "本地配置" } else { "订阅" },
+            profile.name
+        ));
     }
 
     pub(crate) fn update_profile(&mut self, index: usize) {
@@ -1150,6 +1447,11 @@ impl Myhomo {
     }
 
     fn delete_profile(&mut self, profile: Profile) {
+        if matches!(&self.profiles_view, ProfilesView::Config(id) if id == &profile.id) {
+            self.profiles_view = ProfilesView::List;
+            self.config_editing = false;
+            self.config_error = None;
+        }
         self.profiles.retain(|p| p.id != profile.id);
         let _ = save_profiles(&self.core.data_dir, &self.profiles);
         let _ = fs::remove_file(profile.yaml_path(&self.core.data_dir));
@@ -1161,7 +1463,11 @@ impl Myhomo {
                 self.core.reload_config(self.settings.clone(), None);
             }
         }
-        self.show_snackbar(format!("已删除订阅「{}」", profile.name));
+        self.show_snackbar(format!(
+            "已删除{}「{}」",
+            if profile.is_local() { "本地配置" } else { "订阅" },
+            profile.name
+        ));
     }
 
     pub(crate) fn apply_ports(&mut self, cx: &mut Context<Self>) {
@@ -1329,6 +1635,7 @@ impl Myhomo {
                 self.kernel_message = None;
                 self.proxies_loaded = false;
                 self.rules_loaded = false;
+                self.proxy_providers_loaded = false;
                 self.traffic_mark = None;
                 self.rate_down = 0.;
                 self.rate_up = 0.;
@@ -1351,6 +1658,9 @@ impl Myhomo {
                 self.kernel_message = Some(message.clone());
                 self.proxies.clear();
                 self.rules.clear();
+                self.proxy_providers.clear();
+                self.proxy_providers_loaded = false;
+                self.proxy_provider_updating = None;
                 self.conns = Connections::default();
                 self.delays.clear();
                 self.testing.clear();
@@ -1366,6 +1676,9 @@ impl Myhomo {
                 self.rules.clear();
                 self.proxies_loaded = false;
                 self.rules_loaded = false;
+                self.proxy_providers.clear();
+                self.proxy_providers_loaded = false;
+                self.proxy_provider_updating = None;
                 self.conns = Connections::default();
                 self.delays.clear();
                 self.testing.clear();
@@ -1446,16 +1759,55 @@ impl Myhomo {
                 self.rule_providers_loaded = true;
                 notify = matches!(self.page, "rules" | "home");
             }
+            CoreEvent::ProxyProviders(providers) => {
+                let mut providers = providers;
+                providers.sort_by(|a, b| natural_cmp(sort_name(&a.name), sort_name(&b.name)));
+                self.proxy_providers = providers;
+                self.proxy_providers_loaded = true;
+                notify = self.page == "profiles";
+            }
             CoreEvent::RuleSetUpdated { name, message } => {
                 self.rule_set_updating = None;
                 match message {
                     Some(text) => self.show_snackbar(format!(
-                        "更新规则集「{name}」失败：{}",
+                        "更新规则提供者「{name}」失败：{}",
                         truncate(&text, 120)
                     )),
-                    None => self.show_snackbar(format!("已更新规则集「{name}」")),
+                    None => self.show_snackbar(format!("已更新规则提供者「{name}」")),
                 }
-                self.update_next_rule_set(cx);
+            }
+            CoreEvent::ProxyProviderUpdated { name, message } => {
+                self.proxy_provider_updating = None;
+                match message {
+                    Some(text) => self.show_snackbar(format!(
+                        "更新代理提供者「{name}」失败：{}",
+                        truncate(&text, 120)
+                    )),
+                    None => self.show_snackbar(format!("已更新代理提供者「{name}」")),
+                }
+                notify = self.page == "profiles";
+            }
+            CoreEvent::ProfileConfigSaved { profile, text } => {
+                self.config_saving = false;
+                self.config_editing = false;
+                self.config_error = None;
+                self.config_text = text;
+                if let Some(existing) = self.profiles.iter_mut().find(|p| p.id == profile.id) {
+                    *existing = profile.clone();
+                }
+                let _ = save_profiles(&self.core.data_dir, &self.profiles);
+                self.show_snackbar(format!("已保存「{}」的配置", profile.name));
+                if self.settings.selected_profile.as_deref() == Some(profile.id.as_str())
+                    && self.kernel_running
+                {
+                    self.core
+                        .reload_config(self.settings.clone(), Some(profile));
+                }
+            }
+            CoreEvent::ProfileConfigFailed { message } => {
+                self.config_saving = false;
+                self.config_error = Some(message);
+                notify = self.page == "profiles";
             }
             CoreEvent::HelperRemoved { ok, message } => {
                 self.helper_busy = false;
@@ -1509,6 +1861,8 @@ impl Myhomo {
                 self.proxies_loaded = false;
                 self.rules_loaded = false;
                 self.rule_providers_loaded = false;
+                self.proxy_providers_loaded = false;
+                self.proxy_provider_updating = None;
                 self.delays.clear();
                 self.testing.clear();
                 self.testing_nodes.clear();
@@ -1519,7 +1873,13 @@ impl Myhomo {
             }
             CoreEvent::Error(message) => {
                 let import_failed = self.importing;
-                if import_failed {
+                let local_failed = self.local_importing;
+                if local_failed {
+                    // The dialog comes back on the path, to be corrected.
+                    self.local_error = Some(message);
+                    self.local_open = true;
+                    self.local_focus = true;
+                } else if import_failed {
                     // The dialog comes back on the link, to be corrected.
                     self.profile_error = Some(message);
                     self.import_open = true;
@@ -1528,11 +1888,14 @@ impl Myhomo {
                     self.show_snackbar(message);
                 }
                 self.importing = false;
+                self.local_importing = false;
                 self.updating_profile = None;
             }
             CoreEvent::Imported { profile, activate } => {
                 self.importing = false;
+                self.local_importing = false;
                 self.profile_error = None;
+                self.local_error = None;
                 if let Some(existing) = self.profiles.iter_mut().find(|p| p.id == profile.id) {
                     *existing = profile.clone();
                 } else {
@@ -1540,8 +1903,10 @@ impl Myhomo {
                 }
                 let _ = save_profiles(&self.core.data_dir, &self.profiles);
                 self.show_snackbar(format!(
-                    "已导入订阅「{}」（{} 个节点）",
-                    profile.name, profile.proxies
+                    "已导入{}「{}」（{}）",
+                    if profile.is_local() { "本地配置" } else { "订阅" },
+                    profile.name,
+                    profile.summary()
                 ));
                 if activate {
                     self.settings.selected_profile = Some(profile.id.clone());
@@ -1551,7 +1916,8 @@ impl Myhomo {
                             .reload_config(self.settings.clone(), Some(profile));
                     } else {
                         self.show_snackbar(format!(
-                            "已选择订阅「{}」，启动内核后生效",
+                            "已选择{}「{}」，启动内核后生效",
+                            if profile.is_local() { "本地配置" } else { "订阅" },
                             profile.name
                         ));
                     }
@@ -1564,14 +1930,23 @@ impl Myhomo {
                 }
                 let _ = save_profiles(&self.core.data_dir, &self.profiles);
                 self.show_snackbar(format!(
-                    "订阅「{}」已更新（{} 个节点）",
-                    profile.name, profile.proxies
+                    "订阅「{}」已更新（{}）",
+                    profile.name,
+                    profile.summary()
                 ));
                 if self.settings.selected_profile.as_deref() == Some(profile.id.as_str())
                     && self.kernel_running
                 {
                     self.core
                         .reload_config(self.settings.clone(), Some(profile));
+                }
+            }
+            CoreEvent::LocalFilePicked { path } => {
+                self.local_browsing = false;
+                if let Some(path) = path.filter(|_| self.local_open) {
+                    self.pending_local_path = Some(path);
+                    self.local_error = None;
+                    self.local_focus = true;
                 }
             }
         }
@@ -1856,12 +2231,10 @@ impl Myhomo {
         )
     }
 
-    /// The dialogs, over the window below its title bar (a press there moves
-    /// the window rather than dismissing them). Mounted only while open, so
-    /// they never animate in from stale content.
+    /// The dialogs, over the whole window including the title bar. Mounted
+    /// only while open, so they never animate in from stale content.
     fn render_dialogs(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        // Over the content below the title bar, dismissed by its scrim and by
-        // Escape alike.
+        // Over the whole window, dismissed by its scrim and by Escape alike.
         let view = cx.weak_entity();
         let framed = |dialog: MaterialDialog| {
             let view = view.clone();
@@ -1873,9 +2246,11 @@ impl Myhomo {
                 .on_dismiss(move |_, cx| {
                     let _ = view.update(cx, |this, cx| {
                         this.import_open = false;
+                        this.local_open = false;
                         this.confirm_delete = None;
                         this.confirm_uninstall_helper = false;
                         this.profile_error = None;
+                        this.local_error = None;
                         cx.notify();
                     });
                 })
@@ -1919,27 +2294,107 @@ impl Myhomo {
                             })),
                     )
                     .action(
-                        material_button("import-confirm", ButtonVariant::Filled)
-                            .icon(icon("cloud_download", 18., ColorRole::ON_PRIMARY))
-                            .loading(self.importing, "下载中…")
-                            .label("导入")
-                            .disabled(self.importing)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.import_profile(cx);
-                            })),
+                        busy_button(
+                            "import-confirm",
+                            ButtonVariant::Filled,
+                            icon("cloud_download", 18., ColorRole::ON_PRIMARY),
+                            "导入",
+                            self.importing,
+                            cx,
+                        )
+                        .disabled(self.importing)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.import_profile(cx);
+                        })),
                     ),
             )
             .into_any_element()
-        } else if self.confirm_delete.is_some() {
-            let text = self
-                .confirm_delete
-                .as_ref()
-                .map(|p| format!("将删除订阅「{}」及其本地配置文件，此操作不可撤销。", p.name))
-                .unwrap_or_default();
+        } else if self.local_open {
+            let field = TextField::new("local-path", &self.local_path)
+                .variant(TextFieldVariant::Outlined)
+                .label("配置文件路径")
+                .float_label(true)
+                .leading_icon(icon("folder_open", 20., ColorRole::ON_SURFACE_VARIANT))
+                .error(self.local_error.is_some())
+                .w_full();
+            let browse = busy_button(
+                "browse-local-config",
+                ButtonVariant::Outlined,
+                icon("folder_open", 18., ColorRole::PRIMARY),
+                "浏览",
+                self.local_browsing,
+                cx,
+            )
+            .disabled(self.local_browsing)
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.browse_local_config(window, cx);
+            }));
+            framed(
+                MaterialDialog::new("local-import-dialog")
+                    .icon(icon("folder_open", 24., ColorRole::PRIMARY))
+                    .headline("导入本地配置")
+                    .width(540.)
+                    .content(
+                        div()
+                            .px(rem(24.))
+                            .pt(rem(8.))
+                            .flex()
+                            .flex_col()
+                            .gap(rem(12.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(rem(8.))
+                                    .child(div().flex_1().min_w_0().child(field))
+                                    .child(browse),
+                            )
+                            .when_some(self.local_error.clone(), |d, error| {
+                                d.child(notice_banner(
+                                    "local-import-error",
+                                    NoticeKind::Danger,
+                                    error,
+                                ))
+                            })
+                            .child(text(
+                                TypeRole::BodyMedium,
+                                ColorRole::ON_SURFACE_VARIANT,
+                                "支持 Concord 可加载的 YAML 配置（proxies、proxy-providers、proxy-groups）；文件会复制到 myhomo 数据目录，导入后自动选中。",
+                            )),
+                    )
+                    .action(
+                        material_button("local-import-cancel", ButtonVariant::Text)
+                            .label("取消")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.close_local_import(cx)
+                            })),
+                    )
+                    .action(
+                        busy_button(
+                            "local-import-confirm",
+                            ButtonVariant::Filled,
+                            icon("folder_open", 18., ColorRole::ON_PRIMARY),
+                            "导入",
+                            self.local_importing,
+                            cx,
+                        )
+                        .disabled(self.local_importing)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.import_local_profile(cx);
+                        })),
+                    ),
+            )
+            .into_any_element()
+        } else if let Some(profile) = self.confirm_delete.clone() {
+            let kind = if profile.is_local() { "本地配置" } else { "订阅" };
+            let text = format!(
+                "将删除{kind}「{}」及其本地配置文件，此操作不可撤销。",
+                profile.name
+            );
             framed(
                 MaterialDialog::new("delete-profile-dialog")
                     .icon(icon("delete", 24., ColorRole::ERROR))
-                    .headline("删除订阅？")
+                    .headline(format!("删除{kind}？"))
                     .supporting_text(text)
                     .width(440.)
                     .action(
@@ -1994,16 +2449,7 @@ impl Myhomo {
         } else {
             return None;
         };
-        Some(
-            div()
-                .absolute()
-                .top(px(TITLE_BAR_HEIGHT))
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .child(inner)
-                .into_any_element(),
-        )
+        Some(div().absolute().inset_0().child(inner).into_any_element())
     }
 
     fn render_current_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -2023,6 +2469,23 @@ fn parse_port(value: &str) -> Option<u16> {
     value.trim().parse::<u16>().ok().filter(|p| *p >= 1024)
 }
 
+#[cfg(windows)]
+fn window_hwnd(window: &Window) -> isize {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window)
+        .ok()
+        .map(|handle| handle.as_raw())
+    {
+        Some(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
+        _ => 0,
+    }
+}
+
+#[cfg(not(windows))]
+fn window_hwnd(_window: &Window) -> isize {
+    0
+}
+
 impl Render for Myhomo {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
@@ -2036,6 +2499,24 @@ impl Render for Myhomo {
             // opens; the field takes it back on the next one.
             self.import_focus = false;
             let input = self.sub_url.clone();
+            window.on_next_frame(move |window, cx| {
+                input.update(cx, |state, cx| state.focus(window, cx));
+            });
+        }
+        if let Some(path) = self.pending_local_path.take() {
+            self.local_path
+                .update(cx, |state, cx| state.set_value(path, window, cx));
+        }
+        if self.local_focus {
+            self.local_focus = false;
+            let input = self.local_path.clone();
+            window.on_next_frame(move |window, cx| {
+                input.update(cx, |state, cx| state.focus(window, cx));
+            });
+        }
+        if self.config_focus {
+            self.config_focus = false;
+            let input = self.editor_text.clone();
             window.on_next_frame(move |window, cx| {
                 input.update(cx, |state, cx| state.focus(window, cx));
             });
@@ -2093,8 +2574,8 @@ impl Render for Myhomo {
                             .child(page)
                             .children(snackbar),
                     )
-                    .children(floating_rail)
-                    .children(dialog),
+                    .children(floating_rail),
             )
+            .children(dialog)
     }
 }

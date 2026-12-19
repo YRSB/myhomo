@@ -4196,6 +4196,7 @@ dependencies = [
  "gpui-kit",
  "gpui-kit-material",
  "percent-encoding",
+ "raw-window-handle",
  "reqwest",
  "serde",
  "serde_json",

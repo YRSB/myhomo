@@ -259,15 +259,18 @@ impl Myhomo {
         let running = self.kernel_running;
         let busy = self.group_test_busy();
         actions.push(
-            material_button("test-all-groups", ButtonVariant::Tonal)
-                .button_size(ButtonSize::Small)
-                .icon(icon("bolt", 18., ColorRole::PRIMARY))
-                .label("全部测速")
-                .loading(busy, "测速中")
-                .disabled(!running || busy)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.test_all_groups(cx);
-                }))
+            busy_button(
+                "test-all-groups",
+                ButtonVariant::Tonal,
+                icon("bolt", 18., ColorRole::PRIMARY),
+                "全部测速",
+                busy,
+                cx,
+            )
+            .disabled(!running || busy)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.test_all_groups(cx);
+            }))
                 .into_any_element(),
         );
         actions
@@ -549,14 +552,17 @@ impl Myhomo {
         }
         let test_name = group.name.clone();
         row.child(
-            material_button(("delay-btn", gi), ButtonVariant::Outlined)
-                .button_size(ButtonSize::Small)
-                .icon(icon("network_ping", 18., ColorRole::PRIMARY))
-                .loading(testing, "测速中…")
-                .label("测速")
-                .on_click(click_action(cx, move |this| {
-                    this.test_group_delay(test_name.clone())
-                })),
+            busy_button(
+                ("delay-btn", gi),
+                ButtonVariant::Outlined,
+                icon("network_ping", 18., ColorRole::PRIMARY),
+                "测速",
+                testing,
+                cx,
+            )
+            .on_click(click_action(cx, move |this| {
+                this.test_group_delay(test_name.clone())
+            })),
         )
         .child(
             IconButton::new(

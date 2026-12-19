@@ -1,4 +1,3 @@
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{prelude::*, *};
 use gpui_kit_material::prelude::*;
 
@@ -134,12 +133,13 @@ impl Myhomo {
             })
             .collect();
 
-        let console = div()
+        let content = div()
             .id("log-scroll")
-            .size_full()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .track_scroll(scroll)
             .overflow_y_scroll()
-            .vertical_scrollbar(scroll)
             .when(lines.is_empty(), |d| {
                 d.child(empty(
                     "receipt_long",
@@ -148,6 +148,13 @@ impl Myhomo {
                 ))
             })
             .child(div().flex().flex_col().py(rem(8.)).children(lines));
+        let console = div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(content)
+            .child(scrollbar_overlay(scroll));
         div()
             .size_full()
             .flex()

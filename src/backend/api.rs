@@ -125,6 +125,40 @@ pub struct RuleProvidersResp {
     pub providers: HashMap<String, RuleProvider>,
 }
 
+/// 代理提供者：`proxy-providers` 里的一项，节点由内核加载后列在 `proxies`。
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProxyProvider {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// `File`、`HTTP` 或 `Compatible`（内核内置的 default 提供者）。
+    pub vehicle_type: String,
+    pub proxies: Vec<ProxyInfo>,
+    pub test_url: String,
+    pub expected_status: String,
+    /// RFC 3339 时间；首次加载前为零值。
+    pub updated_at: String,
+}
+
+impl ProxyProvider {
+    /// 从网络拉取，因此可以更新。
+    pub fn is_remote(&self) -> bool {
+        self.vehicle_type.eq_ignore_ascii_case("http")
+    }
+
+    /// 内核列出的内置 `default` 提供者不是配置里的 provider。
+    pub fn is_builtin(&self) -> bool {
+        self.name == "default" || self.vehicle_type.eq_ignore_ascii_case("compatible")
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct ProxyProvidersResp {
+    pub providers: HashMap<String, ProxyProvider>,
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct ConnMetadata {
@@ -297,6 +331,24 @@ impl Api {
         let req = self
             .client
             .put(format!("{}/providers/rules/{}", self.base, Self::encode(name)));
+        Self::check(self.auth(req).send().map_err(|e| format!("请求内核失败：{e}"))?).map(|_| ())
+    }
+
+    /// 代理提供者列表，不含内核内置的 `default`。
+    pub fn proxy_providers(&self) -> Result<Vec<ProxyProvider>, String> {
+        let resp: ProxyProvidersResp = Self::parse(self.get("/providers/proxies")?)?;
+        Ok(resp
+            .providers
+            .into_values()
+            .filter(|provider| !provider.is_builtin())
+            .collect())
+    }
+
+    /// 重新拉取代理提供者：远程的从 URL 下载，本地的重读文件。
+    pub fn update_proxy_provider(&self, name: &str) -> Result<(), String> {
+        let req = self
+            .client
+            .put(format!("{}/providers/proxies/{}", self.base, Self::encode(name)));
         Self::check(self.auth(req).send().map_err(|e| format!("请求内核失败：{e}"))?).map(|_| ())
     }
 

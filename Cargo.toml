@@ -13,10 +13,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
 percent-encoding = "2.3"
+raw-window-handle = "0.6"
 windows-sys = { version = "0.61", features = [
     "Win32_Networking_WinInet",
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_System_Com",
     "Win32_System_JobObjects",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
@@ -24,6 +26,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Pipes",
     "Win32_System_Threading",
     "Win32_Security_Authorization",
+    "Win32_UI_Controls_Dialogs",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

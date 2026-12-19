@@ -2,8 +2,7 @@ use gpui_kit::{prelude::*, *};
 use gpui_kit_material::prelude::*;
 
 use crate::app::Myhomo;
-use crate::backend::api::{RuleItem, RuleProvider};
-use crate::backend::config::{ago_text, rfc3339_to_unix};
+use crate::backend::api::RuleItem;
 use crate::ui::*;
 
 /// The most rules the list draws; the rest are found by searching.
@@ -127,30 +126,6 @@ fn rule_line(rule: &RuleItem) -> String {
     parts.join(" · ")
 }
 
-/// What a rule set holds, and where it was last had: "Domain · YAML ·
-/// 68,312 条 · 更新于 3 小时前".
-fn provider_line(provider: &RuleProvider) -> String {
-    let mut parts = vec![provider.behavior.clone()];
-    match provider.format.as_str() {
-        "YamlRule" => parts.push("YAML".into()),
-        "TextRule" => parts.push("TEXT".into()),
-        "MrsRule" => parts.push("MRS".into()),
-        _ => {}
-    }
-    parts.push(format!("{} 条", thousands(provider.rule_count)));
-    if provider.is_remote() {
-        parts.push(match rfc3339_to_unix(&provider.updated_at) {
-            Some(at) => format!("更新于 {}", ago_text(at)),
-            None => "尚未更新".into(),
-        });
-    } else if provider.vehicle_type == "Inline" {
-        parts.push("随配置内置".into());
-    } else {
-        parts.push("本地文件".into());
-    }
-    parts.join(" · ")
-}
-
 impl Myhomo {
     pub(crate) fn page_rules(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let body = self.rules_body(cx);
@@ -169,27 +144,11 @@ impl Myhomo {
                 )
             });
         let running = self.kernel_running;
-        let updating = self.rule_set_updating.is_some();
-        let remote = self
-            .rule_providers
-            .iter()
-            .filter(|provider| provider.is_remote())
-            .count();
         let actions = vec![
             div()
                 .w(rem(300.))
                 .max_w_full()
                 .child(search)
-                .into_any_element(),
-            material_button("update-rule-sets", ButtonVariant::Tonal)
-                .button_size(ButtonSize::Small)
-                .icon(icon("cloud_sync", 18., ColorRole::PRIMARY))
-                .label("更新规则集")
-                .loading(updating, "更新中")
-                .disabled(!running || updating || remote == 0)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.update_rule_sets(cx);
-                }))
                 .into_any_element(),
             MaterialTooltip::plain("refresh-rules-tip", "刷新规则")
                 .trigger(
@@ -239,69 +198,6 @@ impl Myhomo {
                     || r.proxy.to_lowercase().contains(&query)
             })
             .collect();
-
-        // The rule sets the rules draw on, each with what it holds. Remote
-        // ones are fetched again on request; one at a time.
-        let providers: Vec<&RuleProvider> = self
-            .rule_providers
-            .iter()
-            .filter(|provider| query.is_empty() || provider.name.to_lowercase().contains(&query))
-            .collect();
-        if !providers.is_empty() {
-            let count = providers.len();
-            let updating = self.rule_set_updating.as_deref();
-            let running = self.kernel_running;
-            let rows = providers
-                .iter()
-                .enumerate()
-                .map(|(i, provider)| {
-                    let remote = provider.is_remote();
-                    // From the network or from a file: the sky's blue, a
-                    // folder's amber.
-                    let tint = if remote { Tint::Blue } else { Tint::Amber };
-                    let leading = tinted_icon(
-                        symbol(if remote { "cloud" } else { "folder_open" }, false),
-                        tint,
-                        rem(40.),
-                    )
-                    .into_any_element();
-                    let mut trailing = Vec::new();
-                    if remote {
-                        let name = provider.name.clone();
-                        trailing.push(
-                            material_button(("update-rule-set", i), ButtonVariant::Tonal)
-                                .button_size(ButtonSize::Small)
-                                .icon(icon("sync", 16., ColorRole::PRIMARY))
-                                .label("更新")
-                                .loading(updating == Some(provider.name.as_str()), "更新中")
-                                .disabled(!running || updating.is_some())
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.update_rule_set(&name, cx);
-                                }))
-                                .into_any_element(),
-                        );
-                    }
-                    list_row(
-                        (i, count),
-                        Some(leading),
-                        list_text(
-                            provider.name.clone(),
-                            Some(provider_line(provider).into()),
-                        )
-                        .into_any_element(),
-                        trailing,
-                    )
-                    .into_any_element()
-                })
-                .collect();
-            els.push(
-                subheaded(
-                    list_subheader("rule-sets-heading", format!("规则集 · {count} 个")),
-                    segment_rows(rows),
-                )
-                .into_any_element(),
-            );
-        }
 
         let heading = if query.is_empty() {
             format!("规则 · 共 {total} 条")
@@ -361,6 +257,7 @@ impl Myhomo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::config::rfc3339_to_unix;
     // The glob import of `gpui` shadows the built-in `#[test]`.
     use core::prelude::v1::test;
 

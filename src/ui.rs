@@ -2,7 +2,7 @@
 //! frame, hero cards, tables and settings rows.
 use std::{cell::RefCell, collections::HashMap};
 
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::{prelude::*, *};
 use gpui_kit_material::color::themes::{Contrast, ThemeId, ThemeMode};
 use gpui_kit_material::icons::{Icon, Style, Symbol};
@@ -404,18 +404,30 @@ pub fn is_scrolled(handle: &ScrollHandle) -> bool {
     handle.offset().y < px(0.)
 }
 
+/// A scrollbar overlay over `handle`'s viewport. The kit's
+/// `vertical_scrollbar` attaches the overlay inside the scroll container, so
+/// it scrolls away with the content; placing it as a sibling of the scroll
+/// area keeps it over the viewport.
+pub fn scrollbar_overlay(handle: &ScrollHandle) -> Div {
+    div().absolute().inset_0().child(
+        Scrollbar::vertical(handle)
+            .mode(ScrollbarMode::Always)
+            .viewport_from_layout(),
+    )
+}
+
 /// A page's scrolling content, under its header.
 pub fn page_body(
     handle: &ScrollHandle,
     children: impl IntoIterator<Item = AnyElement>,
 ) -> impl IntoElement {
-    div()
+    let content = div()
         .id("page-scroll")
         .flex_1()
         .min_h_0()
+        .w_full()
         .track_scroll(handle)
         .overflow_y_scroll()
-        .vertical_scrollbar(handle)
         .child(
             div()
                 .px(rem(PAGE_PAD))
@@ -424,7 +436,15 @@ pub fn page_body(
                 .flex_col()
                 .gap(rem(16.))
                 .children(children),
-        )
+        );
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(content)
+        .child(scrollbar_overlay(handle))
 }
 
 /// [`page_body`] whose every item is a direct child of the scroll area,
@@ -434,13 +454,13 @@ pub fn page_body_items(
     handle: &ScrollHandle,
     items: impl IntoIterator<Item = AnyElement>,
 ) -> impl IntoElement {
-    div()
+    let content = div()
         .id("page-scroll")
         .flex_1()
         .min_h_0()
+        .w_full()
         .track_scroll(handle)
         .overflow_y_scroll()
-        .vertical_scrollbar(handle)
         .children(items.into_iter().map(|item| {
             div()
                 .w_full()
@@ -448,7 +468,15 @@ pub fn page_body_items(
                 .pt(rem(16.))
                 .child(item)
         }))
-        .child(div().h(rem(16.)))
+        .child(div().h(rem(16.)));
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(content)
+        .child(scrollbar_overlay(handle))
 }
 
 /// A paragraph under a headline, in the page's own words.
@@ -732,6 +760,37 @@ impl ButtonLabel for MaterialButton {
     }
 }
 
+/// Small Material button with a leading icon, or a round spinner while `loading`.
+/// The kit's `MaterialButton::loading` sizes a Small button's icon slot 20dp
+/// wide by 24dp tall on the progress indicator, painting it as an oval; passing
+/// the spinner and label as children keeps the spinner square.
+pub fn busy_button(
+    id: impl Into<ElementId> + Clone,
+    variant: ButtonVariant,
+    icon: Icon,
+    label: &'static str,
+    loading: bool,
+    cx: &App,
+) -> MaterialButton {
+    let spinner_key: ElementId = id.clone().into();
+    let button = material_button(id, variant)
+        .button_size(ButtonSize::Small)
+        .accessibility_label(label);
+    if loading {
+        button
+            .disabled(true)
+            .child(icon_spinner(
+                (spinner_key, "spinner"),
+                format!("{label}中"),
+                rem(18.),
+                cx,
+            ))
+            .child(label)
+    } else {
+        button.icon(icon).child(label)
+    }
+}
+
 pub fn truncate(text: &str, max_chars: usize) -> String {
     let mut out = String::new();
     for (count, ch) in text.chars().enumerate() {
@@ -841,16 +900,6 @@ pub fn thousands(count: u64) -> String {
     out
 }
 
-/// A subheader over its list: the kit's 48dp heading, then the list close
-/// under it, whatever a page's gaps are.
-pub fn subheaded(heading: impl IntoElement, list: impl IntoElement) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(rem(4.))
-        .child(heading)
-        .child(list)
-}
 
 /// The rows of one segmented list, 2dp apart.
 pub fn segment_rows(rows: Vec<AnyElement>) -> Div {
@@ -1067,6 +1116,8 @@ mod tests {
             "cloud_sync",
             "progress_activity",
             "brightness_auto",
+            "edit",
+            "arrow_back",
         ] {
             assert!(Symbol::named(name).is_some(), "{name}");
         }

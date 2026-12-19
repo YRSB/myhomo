@@ -111,7 +111,7 @@ impl Myhomo {
                 lede(if starting {
                     "正在释放内核并校验订阅配置，通常只需一两秒。"
                 } else {
-                    "启动后按当前订阅加载代理组与节点；没有订阅时回退为直连，仅开启本地代理端口。"
+                    "启动后按当前配置加载代理组与节点；没有配置时回退为直连，仅开启本地代理端口。"
                 })
                 .into_any_element(),
             ];
@@ -131,9 +131,15 @@ impl Myhomo {
             return hero(HeroTone::Neutral, main, vec![start.into_any_element()]);
         }
         let ink = ColorRole::ON_PRIMARY_CONTAINER;
-        let profile = match self.active_profile_name() {
-            Some(name) => format!("订阅「{name}」"),
-            None => "未选择订阅".to_string(),
+        let profile = match self
+            .settings
+            .selected_profile
+            .as_deref()
+            .and_then(|id| self.profiles.iter().find(|profile| profile.id == id))
+        {
+            Some(profile) if profile.is_local() => format!("本地配置「{}」", profile.name),
+            Some(profile) => format!("订阅「{}」", profile.name),
+            None => "未选择配置".to_string(),
         };
         let main = vec![
             status_line(
@@ -207,18 +213,14 @@ impl Myhomo {
             })
         };
         let rules = if self.rules_loaded {
-            format!(
-                "{} 条规则 · {} 个规则集",
-                thousands(self.rules.len() as u64),
-                thousands(self.rule_providers.len() as u64)
-            )
+            format!("{} 条规则", thousands(self.rules.len() as u64))
         } else {
             "正在读取规则…".to_string()
         };
         let connections = format!("{} 个活动连接", self.conns.connections.len());
         let profile = self
             .active_profile_name()
-            .unwrap_or_else(|| "未选择订阅".into());
+            .unwrap_or_else(|| "未选择配置".into());
         segmented_list(vec![
             ListItem::new("home-groups", format!("{groups} 个代理组 · {nodes} 个节点"))
                 .container(card_role())
@@ -228,7 +230,7 @@ impl Myhomo {
                 .on_click(go("groups")),
             ListItem::new("home-rules", rules)
                 .container(card_role())
-                .supporting("查看规则、临时停用与更新规则集")
+                .supporting("查看当前生效的分流规则，可临时停用某条规则")
                 .leading(ListLeading::Tinted(symbol("rule", true), Tint::Amber, 40.))
                 .trailing(ListTrailing::Icon(symbol("chevron_right", false)))
                 .on_click(go("rules")),
@@ -244,7 +246,7 @@ impl Myhomo {
                 .on_click(go("connections")),
             ListItem::new("home-profiles", profile)
                 .container(card_role())
-                .supporting("导入、切换与更新订阅")
+                .supporting("导入远程订阅或本地配置，查看与编辑配置文件")
                 .leading(ListLeading::Tinted(
                     symbol("cloud_download", true),
                     Tint::Teal,

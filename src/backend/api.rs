@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
-/// mihomo 外部控制 API 的同步客户端。只监听 127.0.0.1，且显式禁用系统代理，
+/// Concord 外部控制 REST API 的同步客户端。只监听 127.0.0.1，且显式禁用系统代理，
 /// 避免开启系统代理后控制请求回环进入代理。
 #[derive(Clone)]
 pub struct Api {
@@ -58,19 +58,63 @@ pub struct ProxiesResp {
     pub proxies: HashMap<String, ProxyInfo>,
 }
 
+/// 规则的运行时状态。
+#[derive(Debug, Clone, Copy, Deserialize, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct RuleExtra {
+    /// 已被临时停用，内核重新加载配置后恢复。
+    pub disabled: bool,
+    #[serde(rename = "hitCount")]
+    pub hit_count: u64,
+    #[serde(rename = "missCount")]
+    pub miss_count: u64,
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct RuleItem {
+    /// 规则在列表中的序号，停用规则时用它指定规则。
+    pub index: usize,
     #[serde(rename = "type")]
     pub kind: String,
     pub payload: String,
     pub proxy: String,
+    pub extra: RuleExtra,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct RulesResp {
     pub rules: Vec<RuleItem>,
+}
+
+/// 规则集：规则以 `RULE-SET` 引用它，来源是本地文件或网络。
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RuleProvider {
+    pub name: String,
+    /// `Domain`、`IPCIDR`、`Classical` 或 `Unknown`。
+    pub behavior: String,
+    /// `YamlRule`、`TextRule`、`MrsRule` 或 `Unknown`。
+    pub format: String,
+    pub rule_count: u64,
+    /// `File`、`HTTP` 或 `Inline`。
+    pub vehicle_type: String,
+    /// RFC 3339 时间；首次加载前为零值。
+    pub updated_at: String,
+}
+
+impl RuleProvider {
+    /// 规则集从网络获取，因此可以更新。
+    pub fn is_remote(&self) -> bool {
+        self.vehicle_type.eq_ignore_ascii_case("http")
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct RuleProvidersResp {
+    pub providers: HashMap<String, RuleProvider>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -91,9 +135,23 @@ pub struct ConnMetadata {
     pub process: String,
 }
 
+fn string_or_number<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::String(text) => text,
+        serde_json::Value::Number(number) => number.to_string(),
+        serde_json::Value::Null => String::new(),
+        other => other.to_string(),
+    })
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct Connection {
+    #[serde(default, deserialize_with = "string_or_number")]
     pub id: String,
     pub upload: u64,
     pub download: u64,
@@ -159,11 +217,20 @@ impl Api {
         }
         let status = resp.status();
         let body = resp.text().unwrap_or_default();
-        let body = body.trim();
-        if body.is_empty() {
+        // 内核用 JSON 的 `message` 说明原因，只显示它，不显示外层花括号。
+        let message = serde_json::from_str::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("message")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| body.trim().to_owned());
+        if message.is_empty() {
             Err(format!("HTTP {}", status.as_u16()))
         } else {
-            Err(format!("HTTP {}：{}", status.as_u16(), body))
+            Err(format!("HTTP {}：{}", status.as_u16(), message))
         }
     }
 
@@ -209,6 +276,33 @@ impl Api {
     pub fn rules(&self) -> Result<Vec<RuleItem>, String> {
         let resp: RulesResp = Self::parse(self.get("/rules")?)?;
         Ok(resp.rules)
+    }
+
+    /// 规则集列表。
+    pub fn rule_providers(&self) -> Result<Vec<RuleProvider>, String> {
+        let resp: RuleProvidersResp = Self::parse(self.get("/providers/rules")?)?;
+        Ok(resp.providers.into_values().collect())
+    }
+
+    /// 重新拉取规则集：远程的从 URL 下载，本地的重读文件。
+    pub fn update_rule_provider(&self, name: &str) -> Result<(), String> {
+        let req = self
+            .client
+            .put(format!("{}/providers/rules/{}", self.base, Self::encode(name)));
+        Self::check(self.auth(req).send().map_err(|e| format!("请求内核失败：{e}"))?).map(|_| ())
+    }
+
+    /// 临时停用或恢复规则，内核重新加载配置后失效：每项是规则序号和新的停用状态。
+    pub fn set_rules_disabled(&self, changes: &[(usize, bool)]) -> Result<(), String> {
+        let body: serde_json::Map<String, serde_json::Value> = changes
+            .iter()
+            .map(|(index, disabled)| (index.to_string(), serde_json::Value::Bool(*disabled)))
+            .collect();
+        let req = self
+            .client
+            .patch(format!("{}/rules/disable", self.base))
+            .json(&body);
+        Self::check(self.auth(req).send().map_err(|e| format!("请求内核失败：{e}"))?).map(|_| ())
     }
 
     pub fn connections(&self) -> Result<Connections, String> {

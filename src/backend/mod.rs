@@ -1,5 +1,6 @@
 pub mod api;
 pub mod config;
+pub mod helper;
 pub mod kernel;
 pub mod system_proxy;
 

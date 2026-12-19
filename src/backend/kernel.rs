@@ -3,16 +3,19 @@ use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock, Weak};
 use std::time::Duration;
 
 use async_channel::Sender;
 
-use super::api::{Api, Configs, Connections, LogEntry, ProxyInfo, RuleItem};
-use super::config::{Profile, Settings, write_runtime_config};
+use serde::Deserialize;
 
-const EMBEDDED_KERNEL: &[u8] = include_bytes!("../../resources/bin/mihomo.exe");
+use super::api::{Api, Configs, Connections, LogEntry, ProxyInfo, RuleItem, RuleProvider};
+use super::config::{Profile, Settings, write_runtime_config};
+use super::helper;
+
+const EMBEDDED_KERNEL: &[u8] = include_bytes!("../../resources/bin/concord.exe");
 
 #[cfg(windows)]
 type JobHandle = std::os::windows::io::OwnedHandle;
@@ -20,7 +23,7 @@ type JobHandle = std::os::windows::io::OwnedHandle;
 type JobHandle = ();
 
 /// 把子进程放进 KILL_ON_JOB_CLOSE 的 Job，使主程序无论正常退出还是崩溃/被强杀时，
-/// 系统都会随进程句柄关闭一并终止内核，避免遗留监听端口的孤儿 mihomo。
+/// 系统都会随进程句柄关闭一并终止内核，避免遗留监听端口的孤儿 Concord。
 #[cfg(windows)]
 fn attach_kill_on_close_job(child: &Child) -> Option<JobHandle> {
     use std::ffi::c_void;
@@ -73,6 +76,7 @@ pub enum CoreEvent {
     KernelStarted {
         version: String,
         pid: u32,
+        warnings: Vec<String>,
     },
     KernelFailed {
         message: String,
@@ -83,6 +87,12 @@ pub enum CoreEvent {
     Configs(Configs),
     Proxies(HashMap<String, ProxyInfo>),
     Rules(Vec<RuleItem>),
+    RuleProviders(Vec<RuleProvider>),
+    /// 一次规则集更新的结束；`message` 有值即失败原因。
+    RuleSetUpdated {
+        name: String,
+        message: Option<String>,
+    },
     Connections(Connections),
     Log(LogEntry),
     Delay {
@@ -106,14 +116,26 @@ pub enum CoreEvent {
         group: String,
         name: String,
     },
+    HelperResult {
+        ok: bool,
+        message: Option<String>,
+        enable_tun: bool,
+    },
+    /// Helper 服务卸载的结果；`message` 有值即失败原因。
+    HelperRemoved {
+        ok: bool,
+        message: Option<String>,
+    },
 }
 
 pub fn send_event(tx: &Sender<CoreEvent>, event: CoreEvent) {
     let _ = tx.send_blocking(event);
 }
 
-/// 管理内嵌 mihomo 进程、当前 API 客户端与流式后台线程。
-/// `session` 每次启动/停止都会递增，旧会话的日志、监控与看门狗线程据此自行退出。
+/// 管理内嵌 Concord 进程、当前 API 客户端与流式后台线程。
+/// Windows 上 Helper 服务可用时，内核由 SYSTEM Helper 托管，GUI 保持普通权限；
+/// 否则在无 TUN 需求时以当前用户直接启动内核。`session` 每次启动/停止都会递增，
+/// 旧会话的日志、监控与看门狗线程据此自行退出。
 pub struct Core {
     pub data_dir: PathBuf,
     pub events: Sender<CoreEvent>,
@@ -122,6 +144,7 @@ pub struct Core {
     kernel: Mutex<Option<Child>>,
     job: Mutex<Option<JobHandle>>,
     op_lock: Mutex<()>,
+    use_helper: AtomicBool,
     pub pid: AtomicU32,
 }
 
@@ -135,6 +158,7 @@ impl Core {
             kernel: Mutex::new(None),
             job: Mutex::new(None),
             op_lock: Mutex::new(()),
+            use_helper: AtomicBool::new(false),
             pid: AtomicU32::new(0),
         });
         if let Ok(mut slot) = GLOBAL_CORE.lock() {
@@ -205,6 +229,9 @@ impl Core {
             let _ = child.kill();
             let _ = child.wait();
         }
+        if self.use_helper.swap(false, Ordering::SeqCst) {
+            let _ = helper::stop_kernel();
+        }
         if let Ok(mut job) = self.job.lock() {
             *job = None;
         }
@@ -241,57 +268,90 @@ impl Core {
         if self.session.load(Ordering::SeqCst) != session {
             return;
         }
-        let log_path = self.data_dir.join("mihomo.log");
-        let log = match OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&log_path)
-        {
-            Ok(file) => file,
+        let warnings = match validate_profile(&exe, &self.data_dir, &config_path) {
+            Ok(warnings) => warnings,
             Err(e) => {
-                self.fail(format!("无法打开内核日志文件：{e}"));
+                self.fail(e);
                 return;
             }
         };
-        let log_err = match log.try_clone() {
-            Ok(file) => file,
-            Err(e) => {
-                self.fail(format!("无法复制日志句柄：{e}"));
-                return;
-            }
-        };
-        let mut cmd = Command::new(&exe);
-        cmd.arg("-d")
-            .arg(&self.data_dir)
-            .arg("-f")
-            .arg(&config_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(log))
-            .stderr(Stdio::from(log_err));
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        let child = match cmd.spawn() {
-            Ok(child) => child,
-            Err(e) => {
-                self.fail(format!("启动内嵌内核失败：{e}"));
-                return;
-            }
-        };
-        let pid = child.id();
-        self.pid.store(pid, Ordering::SeqCst);
-        let job = attach_kill_on_close_job(&child);
-        if let Ok(mut slot) = self.kernel.lock() {
-            *slot = Some(child);
-        }
-        if let Ok(mut slot) = self.job.lock() {
-            *slot = job;
-        }
+        let log_path = self.data_dir.join("concord.log");
         let api = Api::new(settings.controller_port, &settings.secret);
+        let via_helper = cfg!(windows) && helper::is_ready();
+        if cfg!(windows) && settings.tun && !via_helper {
+            self.fail(
+                "TUN 模式需要 Helper 服务：请在“设置”页点击“安装并授权 Helper”，或先关闭 TUN 模式。"
+                    .into(),
+            );
+            return;
+        }
+        let pid = if via_helper {
+            self.use_helper.store(true, Ordering::SeqCst);
+            match helper::start_kernel() {
+                Ok(pid) => {
+                    self.pid.store(pid, Ordering::SeqCst);
+                    pid
+                }
+                Err(e) => {
+                    self.use_helper.store(false, Ordering::SeqCst);
+                    self.fail(format!("通过 Helper 启动 Concord 失败：{e}"));
+                    return;
+                }
+            }
+        } else {
+            self.use_helper.store(false, Ordering::SeqCst);
+            let log = match OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&log_path)
+            {
+                Ok(file) => file,
+                Err(e) => {
+                    self.fail(format!("无法打开内核日志文件：{e}"));
+                    return;
+                }
+            };
+            let log_err = match log.try_clone() {
+                Ok(file) => file,
+                Err(e) => {
+                    self.fail(format!("无法复制日志句柄：{e}"));
+                    return;
+                }
+            };
+            let mut cmd = Command::new(&exe);
+            cmd.arg("run")
+                .arg("-d")
+                .arg(&self.data_dir)
+                .arg("-f")
+                .arg(&config_path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::from(log))
+                .stderr(Stdio::from(log_err));
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
+            let child = match cmd.spawn() {
+                Ok(child) => child,
+                Err(e) => {
+                    self.fail(format!("启动 Concord 内核失败：{e}"));
+                    return;
+                }
+            };
+            let pid = child.id();
+            self.pid.store(pid, Ordering::SeqCst);
+            let job = attach_kill_on_close_job(&child);
+            if let Ok(mut slot) = self.kernel.lock() {
+                *slot = Some(child);
+            }
+            if let Ok(mut slot) = self.job.lock() {
+                *slot = job;
+            }
+            pid
+        };
 
         let mut version = None;
         for _ in 0..80 {
@@ -304,7 +364,12 @@ impl Core {
                 version = Some(info.version);
                 break;
             }
-            let exited = {
+            let exited = if via_helper {
+                match helper::status() {
+                    Ok(status) => !status.running,
+                    Err(_) => true,
+                }
+            } else {
                 let mut slot = self.kernel.lock().unwrap_or_else(|e| e.into_inner());
                 let mut exited = false;
                 if let Some(child) = slot.as_mut() {
@@ -319,9 +384,9 @@ impl Core {
                 let tail = tail_text(&log_path, 1200);
                 self.pid.store(0, Ordering::SeqCst);
                 self.fail(if tail.is_empty() {
-                    "mihomo 已退出（端口可能被占用，或配置无效）".into()
+                    "Concord 已退出（端口可能被占用，或配置无效）".into()
                 } else {
-                    format!("mihomo 启动失败：{tail}")
+                    format!("Concord 启动失败：{tail}")
                 });
                 return;
             }
@@ -331,13 +396,17 @@ impl Core {
             self.kill_child();
             self.pid.store(0, Ordering::SeqCst);
             let tail = tail_text(&log_path, 1200);
-            self.fail(format!("内核启动超时：{tail}"));
+            self.fail(format!("Concord 内核启动超时：{tail}"));
             return;
         };
         if let Ok(mut slot) = self.api.write() {
             *slot = Some(api.clone());
         }
-        self.emit(CoreEvent::KernelStarted { version, pid });
+        self.emit(CoreEvent::KernelStarted {
+            version,
+            pid,
+            warnings,
+        });
         drop(guard);
 
         spawn_logs(self.clone(), session, api.clone());
@@ -403,12 +472,33 @@ fn spawn_monitor(core: Arc<Core>, session: u64, api: Api) {
 }
 
 fn spawn_watchdog(core: Arc<Core>, session: u64) {
+    let mut helper_errors = 0u32;
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_millis(800));
         if core.session.load(Ordering::SeqCst) != session {
             break;
         }
-        let exited = {
+        let exited = if core.use_helper.load(Ordering::SeqCst) {
+            match helper::status() {
+                Ok(status) if status.running => {
+                    helper_errors = 0;
+                    None
+                }
+                Ok(_) => {
+                    core.use_helper.store(false, Ordering::SeqCst);
+                    Some("Helper 内核已退出".to_string())
+                }
+                Err(e) => {
+                    helper_errors += 1;
+                    if helper_errors >= 3 {
+                        core.use_helper.store(false, Ordering::SeqCst);
+                        Some(format!("Helper 服务不可用：{e}"))
+                    } else {
+                        None
+                    }
+                }
+            }
+        } else {
             let mut slot = core.kernel.lock().unwrap_or_else(|e| e.into_inner());
             match slot.as_mut() {
                 Some(child) => match child.try_wait() {
@@ -436,7 +526,7 @@ fn spawn_watchdog(core: Arc<Core>, session: u64) {
             if let Ok(mut slot) = core.api.write() {
                 *slot = None;
             }
-            let tail = tail_text(&core.data_dir.join("mihomo.log"), 800);
+            let tail = tail_text(&core.data_dir.join("concord.log"), 800);
             core.emit(CoreEvent::KernelStopped {
                 message: if tail.is_empty() {
                     format!("内核已退出（{status}）")
@@ -452,14 +542,14 @@ fn spawn_watchdog(core: Arc<Core>, session: u64) {
 fn ensure_kernel(data_dir: &Path) -> Result<PathBuf, String> {
     let dir = data_dir.join("bin");
     fs::create_dir_all(&dir).map_err(|e| format!("创建内核目录失败：{e}"))?;
-    let path = dir.join(if cfg!(windows) { "mihomo.exe" } else { "mihomo" });
+    let path = dir.join(if cfg!(windows) { "concord.exe" } else { "concord" });
     let up_to_date = fs::metadata(&path)
         .map(|meta| meta.len() == EMBEDDED_KERNEL.len() as u64)
         .unwrap_or(false);
     if up_to_date {
         return Ok(path);
     }
-    let tmp = dir.join("mihomo.extracting");
+    let tmp = dir.join("concord.extracting");
     fs::write(&tmp, EMBEDDED_KERNEL).map_err(|e| format!("写入内核文件失败：{e}"))?;
     #[cfg(unix)]
     {
@@ -471,6 +561,95 @@ fn ensure_kernel(data_dir: &Path) -> Result<PathBuf, String> {
         fs::rename(&tmp, &path).map_err(|e| format!("替换内核文件失败：{e}"))?;
     }
     Ok(path)
+}
+
+#[derive(Deserialize)]
+struct PreflightReport {
+    #[serde(default)]
+    warnings: Vec<PreflightWarning>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PreflightWarning {
+    #[serde(default)]
+    level: String,
+    #[serde(default)]
+    code: String,
+    #[serde(default)]
+    message: String,
+}
+
+fn validate_profile(exe: &Path, data_dir: &Path, config_path: &Path) -> Result<Vec<String>, String> {
+    let mut cmd = Command::new(exe);
+    cmd.arg("-t")
+        .arg("-c")
+        .arg(config_path)
+        .current_dir(data_dir)
+        .stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd
+        .output()
+        .map_err(|e| format!("启动 Concord 配置校验失败：{e}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        if output.status.success() {
+            return Ok(Vec::new());
+        }
+        let detail = stderr.trim();
+        return Err(if detail.is_empty() {
+            format!("Concord 配置校验失败（退出码 {:?}）", output.status.code())
+        } else {
+            format!("Concord 配置校验失败：{detail}")
+        });
+    }
+    let report: PreflightReport = serde_json::from_str(trimmed).map_err(|e| {
+        if output.status.success() {
+            format!("解析 Concord 配置校验结果失败：{e}")
+        } else {
+            format!(
+                "Concord 配置校验失败：{}",
+                if stderr.trim().is_empty() {
+                    trimmed.to_string()
+                } else {
+                    stderr.trim().to_string()
+                }
+            )
+        }
+    })?;
+    if let Some(error) = report.error {
+        return Err(format!("订阅配置无法被 Concord 加载：{error}"));
+    }
+    if !output.status.success() {
+        return Err(format!(
+            "Concord 配置校验失败：{}",
+            if stderr.trim().is_empty() {
+                trimmed.to_string()
+            } else {
+                stderr.trim().to_string()
+            }
+        ));
+    }
+    Ok(report
+        .warnings
+        .into_iter()
+        .filter(|warning| warning.level == "warning")
+        .map(|warning| {
+            if warning.code.is_empty() {
+                warning.message
+            } else {
+                format!("[{}] {}", warning.code, warning.message)
+            }
+        })
+        .collect())
 }
 
 fn tail_text(path: &Path, max_bytes: usize) -> String {

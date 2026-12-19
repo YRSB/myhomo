@@ -5,7 +5,7 @@ mod backend;
 mod pages;
 mod ui;
 
-use app::{Myhomo, THEME_CHOICES};
+use app::{Myhomo, THEMES};
 use gpui_kit::{prelude::*, *};
 use gpui_kit_material::color::themes::{Contrast, ThemeMode};
 use gpui_kit_material::components::title_bar_window_options;
@@ -37,9 +37,14 @@ fn main() {
 
             let data_dir = backend::config::data_dir();
             let settings = backend::config::load_settings(&data_dir);
-            let (theme_id, _) = THEME_CHOICES[settings.theme.min(THEME_CHOICES.len() - 1)];
+            let (theme_id, _) = THEMES[settings.theme.min(THEMES.len() - 1)];
+            let dark = if settings.follow_system {
+                theme::system_dark(cx)
+            } else {
+                settings.dark
+            };
             let scheme = theme_id.scheme(
-                if settings.dark {
+                if dark {
                     ThemeMode::Dark
                 } else {
                     ThemeMode::Light

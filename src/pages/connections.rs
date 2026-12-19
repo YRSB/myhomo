@@ -2,10 +2,11 @@ use gpui_kit::{prelude::*, *};
 use gpui_kit_material::prelude::*;
 
 use crate::app::Myhomo;
+use crate::backend::api::{ConnMetadata, Connection};
 use crate::backend::config::{split_bytes, split_speed};
 use crate::ui::*;
 
-/// The most connections the table draws.
+/// The most connections the list draws.
 const SHOWN: usize = 300;
 
 /// A figure with its unit, under a label with an icon: the totals of the page.
@@ -49,6 +50,68 @@ fn traffic_stat(
 /// The file name of a process path, or the path itself when it has none.
 fn process_name(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
+
+/// Where the connection went: its host and port, or else its address.
+fn target(meta: &ConnMetadata) -> String {
+    let host = if !meta.host.is_empty() {
+        &meta.host
+    } else if !meta.destination_ip.is_empty() {
+        &meta.destination_ip
+    } else {
+        return "未知目标".to_owned();
+    };
+    if meta.destination_port.is_empty() {
+        host.to_owned()
+    } else {
+        format!("{host}:{}", meta.destination_port)
+    }
+}
+
+/// The connection's mark: a name lookup, or any other stream.
+fn mark(meta: &ConnMetadata) -> (&'static str, Tint) {
+    if matches!(meta.destination_port.as_str(), "53" | "853" | "5353") {
+        ("dns", Tint::Green)
+    } else {
+        ("public", Tint::Blue)
+    }
+}
+
+/// How the connection was routed: who made it, the rule that took it, and
+/// the chain of groups and nodes down to the node that carried it.
+fn path_line(conn: &Connection, meta: &ConnMetadata) -> String {
+    let mut parts = Vec::new();
+    if !meta.process.is_empty() {
+        parts.push(process_name(&meta.process).to_owned());
+    } else if !meta.destination_ip.is_empty() && meta.destination_ip != meta.host {
+        parts.push(if meta.destination_port.is_empty() {
+            meta.destination_ip.clone()
+        } else {
+            format!("{}:{}", meta.destination_ip, meta.destination_port)
+        });
+    } else if !meta.source_ip.is_empty() {
+        parts.push(format!("{}:{}", meta.source_ip, meta.source_port));
+    }
+    let mut rule = conn.rule.clone();
+    if !conn.rule_payload.is_empty() {
+        rule = format!("{rule}({})", conn.rule_payload);
+    }
+    if rule.is_empty() {
+        rule = "未知规则".into();
+    }
+    parts.push(rule);
+    let mut line = parts.join(" · ");
+    let chain = conn
+        .chains
+        .iter()
+        .rev()
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" → ");
+    if !chain.is_empty() {
+        line = format!("{line} → {chain}");
+    }
+    line
 }
 
 impl Myhomo {
@@ -148,15 +211,11 @@ impl Myhomo {
             );
             return els;
         }
-        let show_kind = self.wide(860.);
-        let mut header: Vec<AnyElement> = vec![head("目标", Col::Rest(220.)).into_any_element()];
-        if show_kind {
-            header.push(head("网络", Col::Fixed(128.)).into_any_element());
-        }
-        header.push(head("规则", Col::Rest(200.)).into_any_element());
-        header.push(cell(Col::Fixed(136.), div()).into_any_element());
-        header.push(cell(Col::Fixed(56.), div()).into_any_element());
 
+        // One row per connection: where it went over how it was routed, its
+        // traffic at the trailing edge, and a way to close it.
+        let count = total.min(SHOWN);
+        let muted = ColorRole::ON_SURFACE_VARIANT;
         let rows = self
             .conns
             .connections
@@ -165,136 +224,60 @@ impl Myhomo {
             .enumerate()
             .map(|(i, conn)| {
                 let meta = &conn.metadata;
-                let host = if !meta.host.is_empty() {
-                    meta.host.clone()
-                } else if meta.destination_ip.is_empty() {
-                    "未知目标".to_string()
-                } else {
-                    meta.destination_ip.clone()
-                };
-                // What the target resolves to, or who connected.
-                let detail = if !meta.process.is_empty() {
-                    process_name(&meta.process).to_string()
-                } else if !meta.destination_ip.is_empty() && meta.destination_ip != host {
-                    if meta.destination_port.is_empty() {
-                        meta.destination_ip.clone()
-                    } else {
-                        format!("{}:{}", meta.destination_ip, meta.destination_port)
-                    }
-                } else if !meta.source_ip.is_empty() {
-                    format!("{}:{}", meta.source_ip, meta.source_port)
-                } else {
-                    String::new()
-                };
-                let target = cell(
-                    Col::Rest(220.),
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(rem(2.))
-                        .child(name_line(TypeRole::BodyLarge, ColorRole::ON_SURFACE, host))
-                        .when(!detail.is_empty(), |d| {
-                            d.child(latin(text(
-                                TypeRole::BodyMedium,
-                                ColorRole::ON_SURFACE_VARIANT,
-                                detail,
-                            )))
-                        }),
-                );
-                let mut cells = vec![target.into_any_element()];
-                if show_kind {
-                    let network = match (meta.network.is_empty(), meta.kind.is_empty()) {
-                        (true, true) => "—".to_string(),
-                        (true, false) => meta.kind.clone(),
-                        (false, true) => meta.network.to_uppercase(),
-                        (false, false) => {
-                            format!("{} · {}", meta.network.to_uppercase(), meta.kind)
-                        }
-                    };
-                    cells.push(
-                        cell(
-                            Col::Fixed(128.),
-                            latin(text(
-                                TypeRole::BodyMedium,
-                                ColorRole::ON_SURFACE_VARIANT,
-                                network,
-                            )),
-                        )
-                        .into_any_element(),
-                    );
-                }
-                let mut rule = conn.rule.clone();
-                if !conn.rule_payload.is_empty() {
-                    rule.push_str(&format!("({})", conn.rule_payload));
-                }
-                if rule.is_empty() {
-                    rule = "未知规则".into();
-                }
-                // The chain from the rule's group down to the node that
-                // carried the connection.
-                let chain = conn
-                    .chains
-                    .iter()
-                    .rev()
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(" → ");
-                cells.push(
-                    cell(
-                        Col::Rest(200.),
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(rem(2.))
-                            .child(name_line(TypeRole::BodyMedium, ColorRole::ON_SURFACE, rule))
-                            .when(!chain.is_empty(), |d| {
-                                d.child(line(
-                                    TypeRole::BodySmall,
-                                    ColorRole::ON_SURFACE_VARIANT,
-                                    chain,
-                                ))
-                            }),
-                    )
-                    .into_any_element(),
-                );
+                let (icon_name, tint) = mark(meta);
+                let leading =
+                    tinted_icon(symbol(icon_name, false), tint, rem(40.)).into_any_element();
+                let network = meta.network.to_uppercase();
+                let title = div()
+                    .flex()
+                    .items_center()
+                    .gap(rem(8.))
+                    .min_w_0()
+                    .child(name_line(TypeRole::BodyLarge, ColorRole::ON_SURFACE, target(meta)))
+                    .when(!network.is_empty(), |d| d.child(tag(network)));
+                let content = div()
+                    .flex()
+                    .flex_col()
+                    .gap(rem(2.))
+                    .child(title)
+                    .child(latin(line(TypeRole::BodyMedium, muted, path_line(conn, meta))))
+                    .into_any_element();
                 let (down, down_unit) = split_bytes(conn.download);
                 let (up, up_unit) = split_bytes(conn.upload);
-                let traffic = cell(
-                    Col::Fixed(136.),
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_end()
-                        .gap(rem(2.))
-                        .child(latin(text(
-                            TypeRole::BodySmall,
-                            ColorRole::ON_SURFACE_VARIANT,
-                            format!("↓ {down} {down_unit}"),
-                        )))
-                        .child(latin(text(
-                            TypeRole::BodySmall,
-                            ColorRole::ON_SURFACE_VARIANT,
-                            format!("↑ {up} {up_unit}"),
-                        ))),
-                );
-                cells.push(traffic.into_any_element());
+                let traffic = div()
+                    .flex_none()
+                    .w(rem(104.))
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .child(latin(text(
+                        TypeRole::BodySmall,
+                        muted,
+                        format!("↓ {down} {down_unit}"),
+                    )))
+                    .child(latin(text(
+                        TypeRole::BodySmall,
+                        muted,
+                        format!("↑ {up} {up_unit}"),
+                    )));
                 let id = conn.id.clone();
-                let close = IconButton::new(("close-conn", i), symbol("close", false), "关闭连接")
-                    .on_click(click_action(cx, move |this| this.close_connection(id.clone())));
-                cells.push(
-                    cell(
-                        Col::Fixed(56.),
-                        div().flex().justify_end().child(
-                            MaterialTooltip::plain(("close-conn-tip", i), "关闭连接")
-                                .trigger(close),
-                        ),
-                    )
-                    .into_any_element(),
+                let close = MaterialTooltip::plain(("close-conn-tip", i), "关闭连接").trigger(
+                    IconButton::new(("close-conn", i), symbol("close", false), "关闭连接")
+                        .on_click(click_action(cx, move |this| this.close_connection(id.clone()))),
                 );
-                table_row(cells, 60., None).into_any_element()
+                list_row(
+                    (i, count),
+                    Some(leading),
+                    content,
+                    vec![
+                        traffic.into_any_element(),
+                        close.into_any_element(),
+                    ],
+                )
+                .into_any_element()
             })
             .collect();
-        els.push(table(header, rows).into_any_element());
+        els.push(segment_rows(rows).into_any_element());
         if total > SHOWN {
             els.push(
                 footnote(format!("仅显示前 {SHOWN} 条活动连接（共 {total} 条）。"))

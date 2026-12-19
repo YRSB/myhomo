@@ -4,14 +4,16 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui_kit::base::input::{InputEvent, InputState};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{prelude::*, *};
 use gpui_kit_material::color::Scheme;
 use gpui_kit_material::color::themes::{Contrast, ThemeId, ThemeMode};
 use gpui_kit_material::motion::{MotionScheme, set_motion_scheme};
 use gpui_kit_material::prelude::*;
 use gpui_kit_material::theme;
+use gpui_kit_material::tokens::{elevation, shape::RADIUS_LARGE};
 
-use crate::backend::api::{Connections, LogEntry, ProxyInfo, RuleItem};
+use crate::backend::api::{Connections, LogEntry, ProxyInfo, RuleItem, RuleProvider};
 use crate::backend::config::{
     Profile, Settings, data_dir, download_profile, load_profiles, load_settings, save_profiles,
     save_settings,
@@ -36,13 +38,38 @@ pub(crate) const PAGES: [PageDef; 6] = [
     PageDef { id: "settings", label: "设置", icon: "settings" },
 ];
 
-pub(crate) const THEME_CHOICES: [(ThemeId, &'static str); 6] = [
+/// The preset themes the appearance settings offer, with their places in
+/// the settings file. The first six are the ones the first release had, in
+/// its order, so a saved place still names the same theme; the rest follow
+/// the library's order.
+pub(crate) const THEMES: [(ThemeId, &str); 20] = [
     (ThemeId::Baseline, "Baseline"),
     (ThemeId::Ocean, "Ocean"),
     (ThemeId::Forest, "Forest"),
     (ThemeId::Sunset, "Sunset"),
     (ThemeId::Vibrant, "Vibrant"),
     (ThemeId::Monochrome, "Monochrome"),
+    (ThemeId::Autumn, "Autumn"),
+    (ThemeId::Brownbeige, "Brownbeige"),
+    (ThemeId::Content, "Content"),
+    (ThemeId::Desert, "Desert"),
+    (ThemeId::Expressive, "Expressive"),
+    (ThemeId::Fidelity, "Fidelity"),
+    (ThemeId::FruitSalad, "FruitSalad"),
+    (ThemeId::Highcontrast, "Highcontrast"),
+    (ThemeId::Neutral, "Neutral"),
+    (ThemeId::Rainbow, "Rainbow"),
+    (ThemeId::Sageivory, "Sageivory"),
+    (ThemeId::Spring, "Spring"),
+    (ThemeId::Summer, "Summer"),
+    (ThemeId::Tealcaramel, "Tealcaramel"),
+];
+
+/// The theme of a window's pages: the system's, or one of the two.
+pub(crate) const APPEARANCES: [(&str, &str, &str); 3] = [
+    ("system", "跟随系统", "brightness_auto"),
+    ("light", "浅色", "light_mode"),
+    ("dark", "深色", "dark_mode"),
 ];
 
 /// The outbound modes the kernel takes, with their names and symbols.
@@ -161,6 +188,11 @@ pub struct Myhomo {
     pub(crate) width: f32,
     pub(crate) height: f32,
     theme_frame_pending: bool,
+    /// Whether the expanded rail floats over the content: what its menu
+    /// button opens in a window too narrow to keep it beside the content.
+    rail_modal: bool,
+    /// Whether the accent menu is open.
+    pub(crate) theme_menu_open: bool,
 
     pub(crate) core: Arc<Core>,
     pub(crate) settings: Settings,
@@ -194,6 +226,12 @@ pub struct Myhomo {
     pub(crate) collapsed_groups: HashSet<String>,
     pub(crate) rules: Vec<RuleItem>,
     pub(crate) rules_loaded: bool,
+    /// The rule sets the rules refer to, in the order the rules first use them.
+    pub(crate) rule_providers: Vec<RuleProvider>,
+    pub(crate) rule_providers_loaded: bool,
+    /// The rule set being fetched again, and those waiting for their turn.
+    pub(crate) rule_set_updating: Option<String>,
+    rule_set_queue: Vec<String>,
     pub(crate) conns: Connections,
     /// Throughput in bytes per second, smoothed over the last polls.
     pub(crate) rate_down: f64,
@@ -214,6 +252,8 @@ pub struct Myhomo {
     pub(crate) profile_error: Option<String>,
 
     pub(crate) confirm_delete: Option<Profile>,
+    /// Whether the removal of the Helper service is being confirmed.
+    pub(crate) confirm_uninstall_helper: bool,
     pub(crate) snackbar: Option<(String, u64)>,
     pub(crate) snackbar_seq: u64,
 
@@ -224,6 +264,8 @@ pub struct Myhomo {
     /// The pane, if any, whose scroll position the page last showed.
     pub(crate) pane_shown: Option<SettingsPane>,
     pub(crate) scrolls: Scrolls,
+    /// The floating rail, which holds the focus while it is open.
+    rail_focus: FocusHandle,
 
     _subs: Vec<Subscription>,
 }
@@ -263,6 +305,13 @@ impl Myhomo {
                     _ => {}
                 },
             ),
+            cx.observe_window_appearance(window, |this, window, cx| {
+                // The system's dark or light matters only while followed.
+                if this.settings.follow_system {
+                    this.prepare_theme(window, cx);
+                    cx.notify();
+                }
+            }),
         ];
 
         let mut this = Self {
@@ -271,6 +320,8 @@ impl Myhomo {
             width: 0.,
             height: 0.,
             theme_frame_pending: false,
+            rail_modal: false,
+            theme_menu_open: false,
             core,
             settings,
             profiles,
@@ -296,6 +347,10 @@ impl Myhomo {
             collapsed_groups: HashSet::new(),
             rules: Vec::new(),
             rules_loaded: false,
+            rule_providers: Vec::new(),
+            rule_providers_loaded: false,
+            rule_set_updating: None,
+            rule_set_queue: Vec::new(),
             conns: Connections::default(),
             rate_down: 0.,
             rate_up: 0.,
@@ -310,12 +365,14 @@ impl Myhomo {
             updating_profile: None,
             profile_error: None,
             confirm_delete: None,
+            confirm_uninstall_helper: false,
             snackbar: None,
             snackbar_seq: 0,
             settings_pane: SettingsPane::Kernel,
             settings_pane_open: false,
             pane_shown: None,
             scrolls: Scrolls::default(),
+            rail_focus: cx.focus_handle(),
             _subs: subs,
         };
 
@@ -337,21 +394,45 @@ impl Myhomo {
         this
     }
 
-    fn target_scheme(&self) -> Scheme {
-        let (id, _) = THEME_CHOICES[self.settings.theme.min(THEME_CHOICES.len() - 1)];
-        id.scheme(
-            if self.settings.dark {
-                ThemeMode::Dark
-            } else {
-                ThemeMode::Light
-            },
-            Contrast::Standard,
-        )
+    /// The theme's place in `THEMES`, whatever the settings file says.
+    pub(crate) fn theme_place(&self) -> usize {
+        self.settings.theme.min(THEMES.len() - 1)
+    }
+
+    /// The appearance setting: `system`, `light` or `dark`.
+    pub(crate) fn appearance(&self) -> &'static str {
+        if self.settings.follow_system {
+            "system"
+        } else if self.settings.dark {
+            "dark"
+        } else {
+            "light"
+        }
+    }
+
+    /// The scheme the interface is drawn in: the one chosen, or the system's.
+    pub(crate) fn theme_mode(&self, cx: &App) -> ThemeMode {
+        let dark = if self.settings.follow_system {
+            theme::system_dark(cx)
+        } else {
+            self.settings.dark
+        };
+        if dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        }
+    }
+
+    fn target_scheme(&self, cx: &App) -> Scheme {
+        THEMES[self.theme_place()]
+            .0
+            .scheme(self.theme_mode(cx), Contrast::Standard)
     }
 
     fn prepare_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         set_motion_scheme(MotionScheme::Expressive);
-        let scheme = self.target_scheme();
+        let scheme = self.target_scheme(cx);
         let running = theme::advance_component_theme(scheme, 1.0, window, cx);
         if running && !self.theme_frame_pending {
             self.theme_frame_pending = true;
@@ -371,9 +452,23 @@ impl Myhomo {
         cx.notify();
     }
 
-    pub(crate) fn set_dark(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.dark != dark {
-            self.settings.dark = dark;
+    /// `appearance` is one of `APPEARANCES`: the system's, or a fixed one.
+    pub(crate) fn set_appearance(
+        &mut self,
+        appearance: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (follow_system, dark) = match appearance {
+            "dark" => (false, true),
+            "light" => (false, false),
+            _ => (true, false),
+        };
+        if self.appearance() != appearance {
+            self.settings.follow_system = follow_system;
+            if !follow_system {
+                self.settings.dark = dark;
+            }
             self.retheme(window, cx);
         }
     }
@@ -384,8 +479,8 @@ impl Myhomo {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.settings.theme != index {
-            self.settings.theme = index.min(THEME_CHOICES.len() - 1);
+        if self.theme_place() != index {
+            self.settings.theme = index.min(THEMES.len() - 1);
             self.retheme(window, cx);
         }
     }
@@ -496,6 +591,31 @@ impl Myhomo {
         cx.notify();
     }
 
+    /// Removes the Helper service once the user confirmed it. TUN goes off
+    /// with it, and the kernel the service hosted stops.
+    pub(crate) fn uninstall_helper(&mut self, cx: &mut Context<Self>) {
+        if self.helper_busy {
+            self.show_snackbar("正在等待 Helper 管理员授权，请先确认 UAC 提示");
+            cx.notify();
+            return;
+        }
+        self.helper_busy = true;
+        self.settings.tun = false;
+        self.persist_settings();
+        let tx = self.core.events.clone();
+        std::thread::spawn(move || {
+            let message = helper::uninstall().err();
+            send_event(
+                &tx,
+                CoreEvent::HelperRemoved {
+                    ok: message.is_none(),
+                    message,
+                },
+            );
+        });
+        cx.notify();
+    }
+
     pub(crate) fn refresh_configs(&self) {
         if let Some(api) = self.core.api() {
             let tx = self.core.events.clone();
@@ -526,6 +646,94 @@ impl Myhomo {
         }
     }
 
+    pub(crate) fn refresh_rule_providers(&self) {
+        if let Some(api) = self.core.api() {
+            let tx = self.core.events.clone();
+            std::thread::spawn(move || match api.rule_providers() {
+                Ok(providers) => send_event(&tx, CoreEvent::RuleProviders(providers)),
+                Err(e) => send_event(&tx, CoreEvent::Error(format!("获取规则集失败：{e}"))),
+            });
+        }
+    }
+
+    /// Parks a rule until the kernel reloads its config, or lets it match
+    /// again. The list changes at once; a refusal puts it back.
+    pub(crate) fn set_rule_disabled(
+        &mut self,
+        index: usize,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(rule) = self.rules.iter_mut().find(|rule| rule.index == index) else {
+            return;
+        };
+        if rule.extra.disabled == disabled {
+            return;
+        }
+        rule.extra.disabled = disabled;
+        cx.notify();
+        let Some(api) = self.core.api() else {
+            return;
+        };
+        let tx = self.core.events.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = api.set_rules_disabled(&[(index, disabled)]) {
+                send_event(&tx, CoreEvent::Error(format!("切换规则失败：{e}")));
+            }
+            // Either way, the list takes the kernel's own state.
+            if let Ok(rules) = api.rules() {
+                send_event(&tx, CoreEvent::Rules(rules));
+            }
+        });
+    }
+
+    /// Fetches a rule set again: from its URL, or from its file. Returns
+    /// whether it started; one set is fetched at a time.
+    pub(crate) fn update_rule_set(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
+        if self.rule_set_updating.is_some() {
+            return false;
+        }
+        let Some(api) = self.core.api() else {
+            return false;
+        };
+        self.rule_set_updating = Some(name.to_owned());
+        let tx = self.core.events.clone();
+        let name = name.to_owned();
+        std::thread::spawn(move || {
+            let message = api.update_rule_provider(&name).err();
+            send_event(&tx, CoreEvent::RuleSetUpdated { name, message });
+            // A set that changed takes its rules with it.
+            if let Ok(providers) = api.rule_providers() {
+                send_event(&tx, CoreEvent::RuleProviders(providers));
+            }
+            if let Ok(rules) = api.rules() {
+                send_event(&tx, CoreEvent::Rules(rules));
+            }
+        });
+        cx.notify();
+        true
+    }
+
+    /// Fetches every remote rule set, one after another.
+    pub(crate) fn update_rule_sets(&mut self, cx: &mut Context<Self>) {
+        self.rule_set_queue = self
+            .rule_providers
+            .iter()
+            .filter(|provider| provider.is_remote())
+            .map(|provider| provider.name.clone())
+            .collect();
+        self.update_next_rule_set(cx);
+    }
+
+    fn update_next_rule_set(&mut self, cx: &mut Context<Self>) {
+        while !self.rule_set_queue.is_empty() && self.rule_set_updating.is_none() {
+            let name = self.rule_set_queue.remove(0);
+            if self.update_rule_set(&name, cx) {
+                return;
+            }
+        }
+    }
+
     pub(crate) fn refresh_connections(&self) {
         if let Some(api) = self.core.api() {
             let tx = self.core.events.clone();
@@ -540,6 +748,7 @@ impl Myhomo {
         self.refresh_configs();
         self.refresh_proxies();
         self.refresh_rules();
+        self.refresh_rule_providers();
     }
 
     /// The order the subscription lists its proxy groups in, read from the
@@ -983,6 +1192,48 @@ impl Myhomo {
                 self.rules_loaded = true;
                 notify = self.page == "rules";
             }
+            CoreEvent::RuleProviders(providers) => {
+                // In the order the rules first use them; the kernel's map
+                // has none of its own.
+                let first_use = |name: &str| {
+                    self.rules
+                        .iter()
+                        .position(|rule| rule.kind == "RuleSet" && rule.payload == name)
+                };
+                let mut providers = providers;
+                providers.sort_by(|a, b| {
+                    match (first_use(&a.name), first_use(&b.name)) {
+                        (Some(x), Some(y)) => x.cmp(&y),
+                        (Some(_), None) => std::cmp::Ordering::Less,
+                        (None, Some(_)) => std::cmp::Ordering::Greater,
+                        (None, None) => natural_cmp(sort_name(&a.name), sort_name(&b.name)),
+                    }
+                });
+                self.rule_providers = providers;
+                self.rule_providers_loaded = true;
+                notify = self.page == "rules";
+            }
+            CoreEvent::RuleSetUpdated { name, message } => {
+                self.rule_set_updating = None;
+                match message {
+                    Some(text) => self.show_snackbar(format!(
+                        "更新规则集「{name}」失败：{}",
+                        truncate(&text, 120)
+                    )),
+                    None => self.show_snackbar(format!("已更新规则集「{name}」")),
+                }
+                self.update_next_rule_set(cx);
+            }
+            CoreEvent::HelperRemoved { ok, message } => {
+                self.helper_busy = false;
+                self.helper_ready = helper::is_ready();
+                if ok {
+                    self.show_snackbar("Helper 服务已卸载");
+                } else {
+                    let text = message.unwrap_or_else(|| "未知错误".into());
+                    self.show_snackbar(format!("卸载 Helper 失败：{}", truncate(&text, 120)));
+                }
+            }
             CoreEvent::Connections(mut conns) => {
                 self.measure_traffic(&conns);
                 // Newest first, so the rows keep their places between polls.
@@ -1020,6 +1271,7 @@ impl Myhomo {
             CoreEvent::Reloaded => {
                 self.proxies_loaded = false;
                 self.rules_loaded = false;
+                self.rule_providers_loaded = false;
                 self.delays.clear();
                 self.load_group_order();
                 self.show_snackbar("配置已重新加载");
@@ -1094,7 +1346,90 @@ impl Myhomo {
         }
     }
 
-    fn render_rail(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Whether the expanded rail sits beside the content of a window this
+    /// wide.
+    fn rail_docked(&self, window: f32) -> bool {
+        window >= RAIL_DOCKS_AT && self.settings.rail_expanded
+    }
+
+    /// What the rail takes beyond its collapsed width, which the pages'
+    /// breakpoints leave out.
+    fn rail_extra(&self, window: f32) -> f32 {
+        if self.rail_docked(window) {
+            RAIL_EXPANDED_WIDTH - RAIL_WIDTH
+        } else {
+            0.
+        }
+    }
+
+    /// The rail beside the content.
+    fn render_rail(&mut self, viewport: Size<Pixels>, cx: &mut Context<Self>) -> AnyElement {
+        // A window widened past the breakpoint docks the rail instead.
+        if f32::from(viewport.width) >= RAIL_DOCKS_AT && self.rail_modal {
+            self.rail_modal = false;
+        }
+        self.rail_column(false, viewport, cx)
+            .into_any_element()
+    }
+
+    /// The expanded rail floating over the content of a window too narrow
+    /// to keep it beside the content, on a scrim.
+    fn render_floating_rail(
+        &self,
+        viewport: Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.rail_modal {
+            return None;
+        }
+        let close = cx.listener(|this, _: &(), window, cx| {
+            this.rail_modal = false;
+            window.focus(&this.focus, cx);
+            cx.notify();
+        });
+        let close = std::rc::Rc::new(close);
+        let (scrim_close, key_close) = (close.clone(), close);
+        Some(
+            div()
+                .id("nav-overlay")
+                .absolute()
+                .inset_0()
+                // The page under it takes neither the pointer nor the
+                // wheel; a press on the scrim only closes the rail.
+                .occlude()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .child(navigation_scrim("nav-scrim", move |window, cx| {
+                    scrim_close(&(), window, cx)
+                }))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .bg(color(ColorRole::SURFACE_CONTAINER))
+                        .rounded_r(RADIUS_LARGE)
+                        .shadow(elevation::level(2))
+                        .overflow_hidden()
+                        .track_focus(&self.rail_focus)
+                        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                            if event.keystroke.key == "escape" {
+                                cx.stop_propagation();
+                                key_close(&(), window, cx);
+                            }
+                        })
+                        .child(self.rail_column(true, viewport, cx)),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// One rail, in a column that scrolls when its destinations do not fit
+    /// (the kit's rail clips them).
+    fn rail_column(&self, floating: bool, viewport: Size<Pixels>, cx: &mut Context<Self>) -> Div {
+        let window_width = f32::from(viewport.width);
+        let docks = window_width >= RAIL_DOCKS_AT;
+        let expanded = floating || self.rail_docked(window_width);
         let connections = self.conns.connections.len();
         let items = PAGES
             .iter()
@@ -1107,40 +1442,144 @@ impl Myhomo {
                 }
             })
             .collect::<Vec<_>>();
-        let running = self.kernel_running;
-        // The power button of the kernel: inviting while it is stopped,
-        // quiet while it runs.
-        let fab = Fab::new(
-            "power",
-            symbol("power_settings_new", false),
-            if running { "停止内核" } else { "启动内核" },
+        // The kit's geometry: its top inset, the menu, the FAB and the gap
+        // under them; then the destinations and the bottom inset.
+        let item_height = if expanded { 56. } else { 68. };
+        let need = 44. + 48. + 4. + 56. + 40. + items.len() as f32 * item_height + 20.;
+        let room = f32::from(viewport.height) - TITLE_BAR_HEIGHT;
+        // A short window takes back most of the kit's top inset, made for a
+        // window without a title bar, and the bottom one under the last
+        // label; what still does not fit scrolls.
+        let (lift, drop) = if need > room { (28., 16.) } else { (0., 0.) };
+        let rail = NavigationRail::new(
+            if floating { "modal-rail" } else { "myhomo-rail" },
+            "主导航",
         )
-        .color(if running {
-            FabColor::Surface
+        .container(ColorRole::SURFACE_CONTAINER)
+        .items(items)
+        .selected(self.page)
+        .expanded(expanded)
+        .expanded_width(RAIL_EXPANDED_WIDTH)
+        .modal(floating)
+        .menu(self.rail_menu(
+            expanded,
+            docks,
+            if floating { "modal-rail-menu" } else { "rail-menu" },
+            cx,
+        ))
+        .fab(self.power_fab(expanded, floating, cx))
+        .on_change(cx.listener(|this, value: &SharedString, window, cx| {
+            // Choosing a place closes the floating rail.
+            if this.rail_modal {
+                this.rail_modal = false;
+                window.focus(&this.focus, cx);
+            }
+            let page = PAGES
+                .iter()
+                .find(|p| p.id == value.as_ref())
+                .map(|p| p.id);
+            if let Some(page) = page {
+                this.go(page, cx);
+            }
+        }));
+        div()
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id(if floating { "modal-rail-scroll" } else { "rail-scroll" })
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(
+                        div()
+                            .h(rem(room.max(need)))
+                            .mt(rem(-lift))
+                            .mb(rem(-drop))
+                            .flex()
+                            .child(rail),
+                    ),
+            )
+    }
+
+    /// The menu button: it collapses or expands a docked rail, and opens or
+    /// closes the floating one.
+    fn rail_menu(
+        &self,
+        expanded: bool,
+        docks: bool,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> IconButton {
+        let (icon, label) = if expanded {
+            ("menu_open", "收起导航栏")
+        } else {
+            ("menu", "展开导航栏")
+        };
+        IconButton::new(id, sym(icon), label).on_click(cx.listener(
+            move |this, _: &ClickEvent, window, cx| {
+                if docks {
+                    this.settings.rail_expanded = !this.settings.rail_expanded;
+                    this.rail_modal = false;
+                    this.persist_settings();
+                } else {
+                    this.rail_modal = !this.rail_modal;
+                    if this.rail_modal {
+                        // Escape goes to the focused element, so the
+                        // floating rail takes the focus to close on it.
+                        window.focus(&this.rail_focus, cx);
+                    }
+                }
+                cx.notify();
+            },
+        ))
+    }
+
+    /// The kernel's button: a play that starts it, a stop that ends it.
+    /// Starting is what a stopped app waits for, in the primary tonal
+    /// colour; stopping is to be thought about, in the warmer tertiary one.
+    fn power_fab(&self, expanded: bool, floating: bool, cx: &mut Context<Self>) -> AnyElement {
+        let id = |name: &'static str| -> ElementId {
+            if floating {
+                (name, 1usize).into()
+            } else {
+                name.into()
+            }
+        };
+        let running = self.kernel_running;
+        let (icon, label) = if running {
+            ("stop", "停止内核")
+        } else {
+            ("play_arrow", "启动内核")
+        };
+        let color = if running {
+            FabColor::TertiaryContainer
         } else {
             FabColor::PrimaryContainer
-        })
-        .disabled(self.kernel_starting)
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+        };
+        let click = cx.listener(|this, _: &ClickEvent, _, cx| {
             if this.kernel_running {
                 this.stop_kernel();
             } else {
                 this.start_kernel();
             }
             cx.notify();
-        }));
-        NavigationRail::new("myhomo-rail", "主导航")
-            .container(ColorRole::SURFACE_CONTAINER)
-            .items(items)
-            .selected(self.page)
-            .fab(fab)
-            .on_change(cx.listener(|this, value: &SharedString, _, cx| {
-                let page = PAGES.iter().find(|p| p.id == value.as_ref()).map(|p| p.id);
-                if let Some(page) = page {
-                    this.go(page, cx);
-                }
-            }))
-            .into_any_element()
+        });
+        if expanded {
+            ExtendedFab::new(id("power"), symbol(icon, true), label)
+                .color(color)
+                .disabled(self.kernel_starting)
+                .on_click(click)
+                .into_any_element()
+        } else {
+            Fab::new(id("power"), symbol(icon, true), label)
+                .color(color)
+                .disabled(self.kernel_starting)
+                .on_click(click)
+                .into_any_element()
+        }
     }
 
     fn render_snackbar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1152,6 +1591,13 @@ impl Myhomo {
             latin(div().absolute().inset_0())
                 .child(
                     Snackbar::new(("myhomo-snackbar", *seq), message.clone())
+                        // A line to glance at leaves in four seconds, an
+                        // error to read in ten.
+                        .duration(if message.chars().count() > 24 {
+                            SnackbarDuration::Long
+                        } else {
+                            SnackbarDuration::Short
+                        })
                         .position(SnackbarPosition::Center)
                         .close("关闭", {
                             let view = view.clone();
@@ -1194,6 +1640,7 @@ impl Myhomo {
                     let _ = view.update(cx, |this, cx| {
                         this.import_open = false;
                         this.confirm_delete = None;
+                        this.confirm_uninstall_helper = false;
                         this.profile_error = None;
                         cx.notify();
                     });
@@ -1282,6 +1729,34 @@ impl Myhomo {
                     ),
             )
             .into_any_element()
+        } else if self.confirm_uninstall_helper {
+            framed(
+                MaterialDialog::new("uninstall-helper-dialog")
+                    .icon(icon("delete", 24., ColorRole::ERROR))
+                    .headline("卸载 Helper 服务？")
+                    .supporting_text(
+                        "TUN 模式会随之关闭，由 Helper 托管的内核会停止。之后需要时可以重新安装，再授权一次即可。",
+                    )
+                    .width(440.)
+                    .action(
+                        material_button("uninstall-helper-cancel", ButtonVariant::Text)
+                            .label("取消")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.confirm_uninstall_helper = false;
+                                cx.notify();
+                            })),
+                    )
+                    .action(
+                        material_button("uninstall-helper-confirm", ButtonVariant::Filled)
+                            .tone(ButtonTone::Danger)
+                            .label("卸载")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.confirm_uninstall_helper = false;
+                                this.uninstall_helper(cx);
+                            })),
+                    ),
+            )
+            .into_any_element()
         } else {
             return None;
         };
@@ -1316,7 +1791,10 @@ fn parse_port(value: &str) -> Option<u16> {
 impl Render for Myhomo {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
-        self.width = f32::from(viewport.width) - RAIL_WIDTH - PANE_MARGIN;
+        self.width = f32::from(viewport.width)
+            - RAIL_WIDTH
+            - self.rail_extra(f32::from(viewport.width))
+            - PANE_MARGIN;
         self.height = f32::from(viewport.height) - TITLE_BAR_HEIGHT - PANE_MARGIN;
         if self.import_focus {
             // The dialog moves the focus to its own surface on the frame it
@@ -1328,7 +1806,8 @@ impl Render for Myhomo {
             });
         }
         let page = self.render_current_page(cx);
-        let rail = self.render_rail(cx);
+        let rail = self.render_rail(viewport, cx);
+        let floating_rail = self.render_floating_rail(viewport, cx);
         let snackbar = self.render_snackbar(cx);
         let dialog = self.render_dialogs(cx);
         let over_dialog = dialog.is_some();
@@ -1379,6 +1858,7 @@ impl Render for Myhomo {
                             .child(page)
                             .children(snackbar),
                     )
+                    .children(floating_rail)
                     .children(dialog),
             )
     }

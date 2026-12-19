@@ -42,6 +42,11 @@ pub fn authorize(data_dir: &Path) -> Result<(), String> {
     imp::authorize(data_dir)
 }
 
+/// 卸载 Helper 服务及其程序文件：先结束它托管的内核，再以一次 UAC 提权移除服务。
+pub fn uninstall() -> Result<(), String> {
+    imp::uninstall()
+}
+
 pub fn start_kernel() -> Result<u32, String> {
     imp::start_kernel()
 }
@@ -864,12 +869,21 @@ mod imp {
     }
 
     fn run_elevated_installer(data_dir: &Path) -> Result<(), String> {
-        let exe = std::env::current_exe().map_err(|e| format!("读取程序路径失败：{e}"))?;
         let params = format!(
             "--install-helper --owner-pid {} --data-dir {}",
             std::process::id(),
             quote_arg(data_dir.as_os_str())
         );
+        run_elevated(params, "安装")
+    }
+
+    fn run_elevated_uninstaller() -> Result<(), String> {
+        run_elevated("--uninstall-helper".to_owned(), "卸载")
+    }
+
+    /// 以管理员身份运行本程序执行一条 Helper 命令，等待它结束并报告退出码。
+    fn run_elevated(params: String, action: &str) -> Result<(), String> {
+        let exe = std::env::current_exe().map_err(|e| format!("读取程序路径失败：{e}"))?;
         let verb = wide("runas");
         let file = wide(&exe.to_string_lossy());
         let parameters = wide(&params);
@@ -899,15 +913,25 @@ mod imp {
             CloseHandle(process);
         }
         if wait == WAIT_TIMEOUT {
-            return Err("等待 Helper 安装程序超时".into());
+            return Err(format!("等待 Helper {action}超时"));
         }
         if code != 0 {
             let tail = log_tail(&helper_log_path(), 500);
             return Err(if tail.is_empty() {
-                format!("安装 Helper 失败（退出码 {code}）")
+                format!("{action} Helper 失败（退出码 {code}）")
             } else {
-                format!("安装 Helper 失败（退出码 {code}）：{tail}")
+                format!("{action} Helper 失败（退出码 {code}）：{tail}")
             });
+        }
+        Ok(())
+    }
+
+    pub fn uninstall() -> Result<(), String> {
+        // 服务会连带结束它托管的内核；先正常停止，让界面与内核状态一致。
+        let _ = stop_kernel();
+        run_elevated_uninstaller()?;
+        if is_ready() {
+            return Err("Helper 服务仍在运行".into());
         }
         Ok(())
     }
@@ -1135,6 +1159,10 @@ mod imp {
     }
 
     pub fn authorize(_data_dir: &Path) -> Result<(), String> {
+        Err("仅 Windows 支持 Helper 服务".into())
+    }
+
+    pub fn uninstall() -> Result<(), String> {
         Err("仅 Windows 支持 Helper 服务".into())
     }
 

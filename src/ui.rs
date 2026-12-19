@@ -4,14 +4,19 @@ use std::{cell::RefCell, collections::HashMap};
 
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{prelude::*, *};
+use gpui_kit_material::color::themes::{Contrast, ThemeId, ThemeMode};
 use gpui_kit_material::icons::{Icon, Style, Symbol};
 use gpui_kit_material::prelude::*;
 use gpui_kit_material::tokens::state;
 
 /// The height of the title bar the window draws itself.
 pub const TITLE_BAR_HEIGHT: f32 = 40.;
-/// The navigation rail's width.
+/// The navigation rail's width (collapsed; the kit's `RAIL_EXPANDED_WIDTH`
+/// is the other one).
 pub const RAIL_WIDTH: f32 = 96.;
+/// The window width from which an expanded rail sits beside the content; a
+/// narrower one shows it floating over the content instead.
+pub const RAIL_DOCKS_AT: f32 = 1000.;
 /// The margin between the content pane and the window's edges.
 pub const PANE_MARGIN: f32 = 8.;
 /// A page's inset from the pane's edges.
@@ -735,6 +740,235 @@ pub fn truncate(text: &str, max_chars: usize) -> String {
     out
 }
 
+// Segmented rows with a trailing element of the caller's.
+
+/// A two-line row of a segmented list. The kit's list item takes only its
+/// own leading and trailing kinds; this one takes any element, for a row
+/// that carries figures or a button. `place` is the row's index and the
+/// list's length, which pick its corners.
+pub fn list_row(
+    place: (usize, usize),
+    leading: Option<AnyElement>,
+    content: AnyElement,
+    trailing: Vec<AnyElement>,
+) -> Div {
+    let (index, count) = place;
+    // 16dp round the list's ends, 4dp where two of its rows meet.
+    let top = if index == 0 {
+        LIST_SEGMENT_RADIUS
+    } else {
+        LIST_SEGMENT_INNER_RADIUS
+    };
+    let bottom = if index + 1 == count {
+        LIST_SEGMENT_RADIUS
+    } else {
+        LIST_SEGMENT_INNER_RADIUS
+    };
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(rem(16.))
+        .px(rem(16.))
+        .py(rem(8.))
+        .min_h(rem(72.))
+        .bg(color(card_role()))
+        .rounded_tl(rem(f32::from(top)))
+        .rounded_tr(rem(f32::from(top)))
+        .rounded_bl(rem(f32::from(bottom)))
+        .rounded_br(rem(f32::from(bottom)))
+        .children(leading)
+        .child(div().flex_1().min_w_0().child(content))
+        .children(trailing)
+}
+
+/// A [`list_row`]'s text: its headline over one supporting line, each cut
+/// with an ellipsis where it does not fit.
+pub fn list_text(headline: impl Into<SharedString>, supporting: Option<SharedString>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(rem(2.))
+        .child(name_line(TypeRole::BodyLarge, ColorRole::ON_SURFACE, headline))
+        .when_some(supporting, |d, text| {
+            d.child(line(TypeRole::BodyMedium, ColorRole::ON_SURFACE_VARIANT, text))
+        })
+}
+
+/// A list row's leading figure, as the kit's `ListLeading::Monogram`: a
+/// number or letter in a round primary-container circle.
+pub fn monogram(figure: impl Into<SharedString>) -> Div {
+    type_role(div(), TypeRole::TitleMedium)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(rem(40.))
+        .rounded_full()
+        .bg(color(ColorRole::PRIMARY_CONTAINER))
+        .text_color(color(ColorRole::ON_PRIMARY_CONTAINER))
+        .child(figure.into())
+}
+
+/// A quiet label beside a name, as what kind of thing it is: small text in
+/// a hairline box, taking no colour from the theme.
+pub fn tag(label: impl Into<SharedString>) -> Div {
+    type_role(div(), TypeRole::LabelMedium)
+        .flex_none()
+        .px(rem(6.))
+        .py(rem(1.))
+        .rounded(RADIUS_SMALL)
+        .border_1()
+        .border_color(color(ColorRole::OUTLINE_VARIANT))
+        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+        .child(label.into())
+}
+
+/// A count with its thousands set off: `68,312`.
+pub fn thousands(count: u64) -> String {
+    let digits = count.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// A subheader over its list: the kit's 48dp heading, then the list close
+/// under it, whatever a page's gaps are.
+pub fn subheaded(heading: impl IntoElement, list: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(rem(4.))
+        .child(heading)
+        .child(list)
+}
+
+/// The rows of one segmented list, 2dp apart.
+pub fn segment_rows(rows: Vec<AnyElement>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .gap(LIST_SEGMENT_GAP)
+        .children(rows)
+}
+
+// Themes.
+
+/// One colour family of themes.
+pub struct ThemeFamily {
+    pub label: &'static str,
+    /// Places in `THEMES`.
+    pub themes: Vec<usize>,
+}
+
+const THEME_FAMILIES: [&str; 8] = ["中性", "棕色", "红色", "暖色", "绿色", "青色", "蓝色", "紫色"];
+
+/// A theme's primary in the light scheme, as hue in degrees and saturation
+/// and lightness from 0 to 1.
+fn theme_hsl(theme: ThemeId) -> (f32, f32, f32) {
+    let primary = gpui_kit_material::theme::rgba(
+        theme
+            .scheme(ThemeMode::Light, Contrast::Standard)
+            .get(ColorRole::PRIMARY),
+    );
+    let (r, g, b) = (primary.r, primary.g, primary.b);
+    let high = r.max(g).max(b);
+    let low = r.min(g).min(b);
+    let lightness = (high + low) / 2.;
+    let span = high - low;
+    if span < f32::EPSILON {
+        return (0., 0., lightness);
+    }
+    let saturation = if lightness > 0.5 {
+        span / (2. - high - low)
+    } else {
+        span / (high + low)
+    };
+    let hue = if high == r {
+        (g - b) / span + if g < b { 6. } else { 0. }
+    } else if high == g {
+        (b - r) / span + 2.
+    } else {
+        (r - g) / span + 4.
+    };
+    (hue * 60., saturation, lightness)
+}
+
+/// The themes by the colour of their primary: greys first, then round the
+/// colour wheel from red to violet, with muted warm colours as browns. Read
+/// off the schemes, so a theme the library adds falls into place by itself.
+/// Families without a theme are left out.
+pub fn theme_families() -> &'static [ThemeFamily] {
+    static FAMILIES: std::sync::OnceLock<Vec<ThemeFamily>> = std::sync::OnceLock::new();
+    FAMILIES.get_or_init(|| {
+        let count = crate::app::THEMES.len();
+        let mut places: Vec<Vec<usize>> = vec![Vec::new(); THEME_FAMILIES.len()];
+        for place in 0..count {
+            let (hue, saturation, _) = theme_hsl(crate::app::THEMES[place].0);
+            let family = if saturation < 0.12 {
+                0
+            } else if hue < 60. && saturation < 0.5 {
+                1
+            } else if hue < 15. {
+                2
+            } else if hue < 60. {
+                3
+            } else if hue < 165. {
+                4
+            } else if hue < 195. {
+                5
+            } else if hue < 245. {
+                6
+            } else {
+                7
+            };
+            places[family].push(place);
+        }
+        places
+            .into_iter()
+            .zip(THEME_FAMILIES)
+            .filter(|(themes, _)| !themes.is_empty())
+            .map(|(themes, label)| ThemeFamily {
+                label,
+                themes,
+            })
+            .collect()
+    })
+}
+
+/// A theme's primary in the given scheme.
+fn theme_primary(place: usize, mode: ThemeMode) -> Rgba {
+    let themes = &crate::app::THEMES;
+    gpui_kit_material::theme::rgba(
+        themes[place.min(themes.len() - 1)]
+            .0
+            .scheme(mode, Contrast::Standard)
+            .get(ColorRole::PRIMARY),
+    )
+}
+
+/// A theme's primary as a round swatch.
+pub fn theme_dot(place: usize, mode: ThemeMode, size: f32) -> Div {
+    div()
+        .flex_none()
+        .size(rem(size))
+        .rounded_full()
+        .bg(theme_primary(place, mode))
+}
+
+/// [`theme_dot`] for a slot that takes an icon, as a button's.
+pub fn theme_dot_icon(place: usize, mode: ThemeMode, size: f32) -> Icon {
+    symbol("circle", true)
+        .size(rem(size))
+        .color(theme_primary(place, mode))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -752,6 +986,7 @@ mod tests {
             "swap_vert",
             "receipt_long",
             "settings",
+            "settings_ethernet",
             "power_settings_new",
             "play_arrow",
             "stop",
@@ -794,9 +1029,38 @@ mod tests {
             "history",
             "bolt",
             "tune",
+            "stop_circle",
+            "brightness_auto",
+            "menu",
+            "menu_open",
+            "circle",
+            "arrow_drop_down",
+            "cloud",
+            "sync",
+            "apps",
+            "dns",
+            "web",
+            "download",
+            "upload",
+            "arrow_right",
+            "terminal",
+            "domain",
+            "package",
         ] {
             assert!(Symbol::named(name).is_some(), "{name}");
         }
+    }
+
+    /// Every theme is in one family, and the order of the menu is the
+    /// order of the wheel.
+    #[test]
+    fn theme_families_hold_every_theme_once() {
+        let families = theme_families();
+        let listed: Vec<usize> = families.iter().flat_map(|family| family.themes.clone()).collect();
+        let mut sorted = listed.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..crate::app::THEMES.len()).collect::<Vec<_>>());
+        assert!(families.iter().any(|family| family.label == "中性"));
     }
 
     #[test]

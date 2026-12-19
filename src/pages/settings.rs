@@ -1,8 +1,7 @@
 use gpui_kit::{prelude::*, *};
-use gpui_kit_material::color::themes::{Contrast, ThemeMode};
 use gpui_kit_material::prelude::*;
 
-use crate::app::{Myhomo, SettingsPane, THEME_CHOICES};
+use crate::app::{APPEARANCES, Myhomo, SettingsPane, THEMES};
 use crate::backend::config::EMBEDDED_KERNEL_VERSION;
 use crate::backend::helper;
 use crate::ui::*;
@@ -54,34 +53,14 @@ impl Myhomo {
     }
 
     fn settings_index(&self, two_panes: bool, list_w: f32, cx: &mut Context<Self>) -> AnyElement {
-        let running = self.kernel_running;
-        let port = self.settings.mixed_port;
-        let (_, theme_name) = THEME_CHOICES[self.settings.theme.min(THEME_CHOICES.len() - 1)];
-        let on_off = |on: bool| if on { "开" } else { "关" };
-        let subtitle = |pane: SettingsPane| -> SharedString {
+        // What a pane holds, rather than its present state: the index reads
+        // the same whatever the kernel or the theme is doing.
+        let subtitle = |pane: SettingsPane| -> &'static str {
             match pane {
-                SettingsPane::Kernel => {
-                    if running {
-                        format!("运行中 · PID {} · 端口 {port}", self.kernel_pid)
-                    } else {
-                        format!("已停止 · 端口 {port}")
-                    }
-                    .into()
-                }
-                SettingsPane::System => format!(
-                    "系统代理 {} · TUN {}",
-                    on_off(self.settings.system_proxy),
-                    on_off(self.settings.tun)
-                )
-                .into(),
-                SettingsPane::Appearance => format!(
-                    "{theme_name} · {}",
-                    if self.settings.dark { "深色" } else { "浅色" }
-                )
-                .into(),
-                SettingsPane::About => {
-                    format!("myhomo {}", env!("CARGO_PKG_VERSION")).into()
-                }
+                SettingsPane::Kernel => "启停内核，设置端口与启动行为",
+                SettingsPane::System => "系统代理、TUN 模式与 Helper 服务",
+                SettingsPane::Appearance => "深浅色、强调色与配色方案",
+                SettingsPane::About => "版本信息与数据目录",
             }
         };
         let item = |pane: SettingsPane| {
@@ -108,14 +87,19 @@ impl Myhomo {
             .py(rem(16.))
             .flex()
             .flex_col()
-            .gap(rem(16.))
+            // The subheads carry the space around their lists.
             .child(
                 text(TypeRole::HeadlineSmall, ColorRole::ON_SURFACE, "设置")
                     .px(rem(8.))
-                    .pt(rem(8.)),
+                    .pt(rem(8.))
+                    .pb(rem(4.)),
             )
-            .child(segmented_list(vec![item(SettingsPane::Kernel)]))
-            .child(segmented_list(vec![item(SettingsPane::System)]))
+            .child(list_subheader("settings-group-proxy", "代理"))
+            .child(segmented_list(vec![
+                item(SettingsPane::Kernel),
+                item(SettingsPane::System),
+            ]))
+            .child(list_subheader("settings-group-general", "通用"))
             .child(segmented_list(vec![
                 item(SettingsPane::Appearance),
                 item(SettingsPane::About),
@@ -283,30 +267,47 @@ impl Myhomo {
             ));
         }
 
-        let ports = div()
-            .flex()
-            .flex_wrap()
-            .items_start()
-            .gap(rem(12.))
-            .child(
-                div().w(rem(200.)).child(
+        // Each port on a row of its own in a segmented list, its field at
+        // the trailing edge; the two are saved together below.
+        let ports = segment_rows(vec![
+            setting_row(
+                "swap_horiz",
+                "混合代理端口",
+                Some("HTTP / SOCKS 混合端口".into()),
+                Some(
                     TextField::new("mixed-port", &self.mixed_port_input)
                         .variant(TextFieldVariant::Outlined)
-                        .label("混合代理端口")
-                        .supporting_text("HTTP / SOCKS 混合端口"),
+                        .density(TextFieldDensity::Compact)
+                        .input_type(TextFieldInputType::Number)
+                        .placeholder("1–65535")
+                        .w(rem(140.))
+                        .into_any_element(),
                 ),
-            )
-            .child(
-                div().w(rem(200.)).child(
+            ),
+            setting_row(
+                "settings_ethernet",
+                "控制端口",
+                Some("仅监听 127.0.0.1".into()),
+                Some(
                     TextField::new("controller-port", &self.controller_port_input)
                         .variant(TextFieldVariant::Outlined)
-                        .label("控制端口")
-                        .supporting_text("仅监听 127.0.0.1"),
+                        .density(TextFieldDensity::Compact)
+                        .input_type(TextFieldInputType::Number)
+                        .placeholder("1–65535")
+                        .w(rem(140.))
+                        .into_any_element(),
                 ),
-            )
-            .child(
-                // Centred on the 56dp fields beside it.
-                div().pt(rem(8.)).child(
+            ),
+        ]);
+        let mut ports_section = section("端口").child(ports).child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(rem(12.))
+                .child(footnote("修改端口后点击保存，内核会按新端口重启。"))
+                .child(
                     material_button("apply-ports", ButtonVariant::Filled)
                         .icon(icon("check", 18., ColorRole::ON_PRIMARY))
                         .label("保存端口")
@@ -315,14 +316,7 @@ impl Myhomo {
                             cx.notify();
                         })),
                 ),
-            );
-        let mut ports_section =
-            section("端口").child(group(vec![setting_row_stacked(
-                "input",
-                "监听端口",
-                Some("修改后保存会重启内核；控制端口仅绑定 127.0.0.1。".into()),
-                ports,
-            )]));
+        );
         if let Some(error) = &self.port_error {
             ports_section = ports_section.child(notice_banner(
                 "settings-port-error",
@@ -394,19 +388,36 @@ impl Myhomo {
 
         let helper_ready = self.helper_ready;
         let helper_supporting = if helper_ready {
-            "已就绪：以 LocalSystem 运行的 Windows 服务，校验所有者后托管内核与 TUN。"
+            "已就绪：以 LocalSystem 运行的 Windows 服务，校验所有者后托管内核与 TUN。卸载会关闭 TUN 并停止它托管的内核。"
         } else {
             "未安装。首次开启 TUN 或点击安装时请求一次 UAC，应用不会重启。"
         };
         let helper_trailing = if helper_ready {
-            status_chip(StatusKind::Success)
-                .child("已就绪")
+            div()
+                .flex()
+                .items_center()
+                .gap(rem(4.))
+                .child(status_chip(StatusKind::Success).child("已就绪"))
+                .child(
+                    material_button("uninstall-helper", ButtonVariant::Text)
+                        .tone(ButtonTone::Danger)
+                        .button_size(ButtonSize::Small)
+                        .icon(icon("delete", 18., ColorRole::ERROR))
+                        .label("卸载")
+                        .disabled(self.helper_busy)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            // The service is the kernel's host: asked twice.
+                            this.confirm_uninstall_helper = true;
+                            cx.notify();
+                        })),
+                )
                 .into_any_element()
         } else {
             material_button("install-helper", ButtonVariant::Tonal)
                 .button_size(ButtonSize::Small)
                 .icon(icon("admin_panel_settings", 18., ColorRole::PRIMARY))
                 .label("安装并授权")
+                .disabled(self.helper_busy)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.install_helper(false, cx);
                 }))
@@ -448,74 +459,80 @@ impl Myhomo {
     }
 
     fn pane_appearance(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mode = ConnectedButtonGroup::new("theme-mode", "深浅色")
-            .options([("light", "浅色"), ("dark", "深色")])
-            .icon("light", symbol("light_mode", false))
-            .icon("dark", symbol("dark_mode", false))
-            .selected(if self.settings.dark { "dark" } else { "light" })
+        // The system's own light or dark, or one of them fixed.
+        let mut mode = ConnectedButtonGroup::new("theme-mode", "外观").options(
+            APPEARANCES
+                .iter()
+                .map(|(id, label, _)| (*id, *label)),
+        );
+        for (id, _, name) in APPEARANCES {
+            mode = mode.icon(id, symbol(name, false));
+        }
+        let mode = mode
+            .selected(self.appearance())
             .on_change(cx.listener(|this, value: &SharedString, window, cx| {
-                this.set_dark(value.as_ref() == "dark", window, cx);
+                this.set_appearance(value.as_ref(), window, cx);
             }));
-        let theme_mode = if self.settings.dark {
-            ThemeMode::Dark
-        } else {
-            ThemeMode::Light
-        };
-        let swatches = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(rem(12.))
-            .py(rem(8.))
-            .children(THEME_CHOICES.iter().enumerate().map(|(ix, (id, name))| {
-                let selected = self.settings.theme == ix;
-                let swatch = div()
-                    .id(("theme", ix))
-                    .role(Role::RadioButton)
-                    .aria_label(*name)
-                    .aria_selected(selected)
-                    .size(rem(44.))
-                    .rounded_full()
-                    .bg(gpui_kit_material::theme::rgba(
-                        id.scheme(theme_mode, Contrast::Standard).get(ColorRole::PRIMARY),
-                    ))
-                    .border_3()
-                    // A transparent edge keeps every swatch one size.
-                    .border_color(if selected {
-                        color(ColorRole::ON_SURFACE)
-                    } else {
-                        gpui_kit::transparent_black().into()
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .when(selected, |d| {
-                        d.child(symbol("check", false).size(rem(20.)).color(gpui_kit::white()))
-                    })
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.set_theme(ix, window, cx);
-                    }));
-                MaterialTooltip::plain(("theme-tip", ix), *name).trigger(swatch)
+
+        // The themes in a menu, by the colour of their accent.
+        let place = self.theme_place();
+        let theme_mode = self.theme_mode(cx);
+        let mut menu = MaterialMenu::new("theme-menu");
+        for family in theme_families() {
+            menu = menu.group(
+                MenuGroup::new()
+                    .label(family.label)
+                    .items(family.themes.iter().map(|&other| {
+                        let view = cx.weak_entity();
+                        let mut item = MaterialMenuItem::new(THEMES[other].1)
+                            .leading(theme_dot(other, theme_mode, 20.))
+                            .selected(other == place);
+                        if other == place {
+                            item = item.trailing(symbol("check", false));
+                        }
+                        item.on_click(move |_, window, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.set_theme(other, window, cx);
+                            });
+                        })
+                    })),
+            );
+        }
+        let trigger = material_button("theme-picker", ButtonVariant::Outlined)
+            .icon(theme_dot_icon(place, theme_mode, 20.))
+            .label(THEMES[place].1)
+            .child(
+                // The menu's arrow, after the label.
+                div().flex_none().ml(rem(4.)).child(
+                    symbol("arrow_drop_down", false)
+                        .size(rem(24.))
+                        .color(color(ColorRole::ON_SURFACE_VARIANT)),
+                ),
+            );
+        let picker = MenuPopup::new("theme-popup", trigger, menu)
+            .open(self.theme_menu_open)
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.theme_menu_open = *open;
+                cx.notify();
             }));
         vec![
-            section("深浅色")
+            section("外观")
                 .child(group(vec![setting_row_stacked(
                     "contrast",
                     "深浅色",
-                    None,
+                    Some("跟随系统时，随 Windows 的应用模式在浅色与深色之间切换。".into()),
                     mode,
                 )]))
                 .into_any_element(),
-            section("配色方案")
+            section("配色")
                 .child(group(vec![setting_row_stacked(
                     "palette",
                     "强调色",
-                    None,
-                    swatches,
+                    Some("Material 3 配色方案，按强调色的色系分组。".into()),
+                    picker,
                 )]))
                 .into_any_element(),
-            footnote("深浅色与配色会即时生效，并保存到设置。").into_any_element(),
+            footnote("外观会即时生效，并保存到设置。").into_any_element(),
         ]
     }
 

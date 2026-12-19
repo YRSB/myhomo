@@ -11,7 +11,7 @@ use async_channel::Sender;
 
 use serde::Deserialize;
 
-use super::api::{Api, Configs, Connections, LogEntry, ProxyInfo, RuleItem};
+use super::api::{Api, Configs, Connections, LogEntry, ProxyInfo, RuleItem, RuleProvider};
 use super::config::{Profile, Settings, write_runtime_config};
 use super::helper;
 
@@ -87,6 +87,12 @@ pub enum CoreEvent {
     Configs(Configs),
     Proxies(HashMap<String, ProxyInfo>),
     Rules(Vec<RuleItem>),
+    RuleProviders(Vec<RuleProvider>),
+    /// 一次规则集更新的结束；`message` 有值即失败原因。
+    RuleSetUpdated {
+        name: String,
+        message: Option<String>,
+    },
     Connections(Connections),
     Log(LogEntry),
     Delay {
@@ -114,6 +120,11 @@ pub enum CoreEvent {
         ok: bool,
         message: Option<String>,
         enable_tun: bool,
+    },
+    /// Helper 服务卸载的结果；`message` 有值即失败原因。
+    HelperRemoved {
+        ok: bool,
+        message: Option<String>,
     },
 }
 

@@ -21,9 +21,13 @@ pub struct Settings {
     pub tun: bool,
     pub system_proxy: bool,
     pub dark: bool,
+    /// 深浅色跟随系统，此时不使用 `dark`。
+    pub follow_system: bool,
     pub theme: usize,
     pub selected_profile: Option<String>,
     pub auto_start: bool,
+    /// 导航栏在宽窗口中展开显示文字。
+    pub rail_expanded: bool,
 }
 
 impl Default for Settings {
@@ -39,9 +43,11 @@ impl Default for Settings {
             tun: false,
             system_proxy: false,
             dark: false,
+            follow_system: false,
             theme: 0,
             selected_profile: None,
             auto_start: true,
+            rail_expanded: false,
         }
     }
 }
@@ -126,6 +132,65 @@ pub fn ago_text(ts: u64) -> String {
     } else {
         format!("{} 天前", delta / 86_400)
     }
+}
+
+/// RFC 3339 时间（内核给出的 `2026-12-19T08:01:02Z`，可带小数秒与时区）转为 Unix 秒。
+/// 无法解析，或时间早于 1970 年（如 Go 的零值时间）时返回 `None`。
+pub fn rfc3339_to_unix(text: &str) -> Option<u64> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !matches!(bytes[10], b'T' | b't')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    let (year, month, day) = (digits(text, 0, 4)?, digits(text, 5, 7)?, digits(text, 8, 10)?);
+    let (hour, minute, second) = (
+        digits(text, 11, 13)?,
+        digits(text, 14, 16)?,
+        digits(text, 17, 19)?,
+    );
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let mut zone = &text[19..];
+    // 小数秒可省略；时区为 Z 或 ±HH:MM。
+    if let Some(rest) = zone.strip_prefix('.') {
+        let len = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if len == 0 {
+            return None;
+        }
+        zone = &rest[len..];
+    }
+    let offset = match zone.as_bytes() {
+        [b'Z'] | [b'z'] => 0,
+        [sign @ (b'+' | b'-'), _, _, b':', _, _] => {
+            let sign = if *sign == b'+' { 1 } else { -1 };
+            sign * (digits(zone, 1, 3)? * 3600 + digits(zone, 4, 6)? * 60)
+        }
+        _ => return None,
+    };
+    // 公历日期转自 1970-01-01 的天数。
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    u64::try_from(days * 86_400 + hour * 3600 + minute * 60 + second - offset).ok()
+}
+
+/// `text[from..to]` 处的十进制整数。
+fn digits(text: &str, from: usize, to: usize) -> Option<i64> {
+    let part = text.get(from..to)?;
+    if !part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    part.parse().ok()
 }
 
 /// A throughput in bytes per second, as "1.2 MB/s".

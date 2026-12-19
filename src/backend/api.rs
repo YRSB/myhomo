@@ -50,6 +50,14 @@ pub struct ProxyInfo {
     pub history: Vec<DelayHistory>,
     pub alive: Option<bool>,
     pub udp: Option<bool>,
+    /// 该组自己的测速地址；为空时用默认地址。
+    #[serde(rename = "testUrl")]
+    pub test_url: Option<String>,
+    /// 只有可固定选择的组（URLTest、Fallback、Smart）才有这个字段：
+    /// 空字符串表示未固定，否则是首选的节点名。
+    pub fixed: Option<String>,
+    /// 配置里标记为隐藏的组不列出。
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -329,15 +337,19 @@ impl Api {
         Self::check(self.auth(req).send().map_err(|e| format!("请求内核失败：{e}"))?).map(|_| ())
     }
 
-    pub fn group_delay(
-        &self,
-        group: &str,
-        url: &str,
-        timeout_ms: u32,
-    ) -> Result<HashMap<String, u32>, String> {
+    /// 取消可固定选择的组（URLTest、Fallback、Smart）的首选节点，恢复自动选择。
+    pub fn unfix_proxy(&self, group: &str) -> Result<(), String> {
+        let req = self
+            .client
+            .delete(format!("{}/proxies/{}", self.base, Self::encode(group)));
+        Self::check(self.auth(req).send().map_err(|e| format!("请求内核失败：{e}"))?).map(|_| ())
+    }
+
+    /// 测试单个节点的延迟：成功返回毫秒数，超时或失败返回错误。
+    pub fn proxy_delay(&self, name: &str, url: &str, timeout_ms: u32) -> Result<u32, String> {
         let path = format!(
-            "/group/{}/delay?url={}&timeout={}",
-            Self::encode(group),
+            "/proxies/{}/delay?url={}&timeout={}",
+            Self::encode(name),
             Self::encode(url),
             timeout_ms
         );
@@ -345,19 +357,11 @@ impl Api {
         let text = resp.text().map_err(|e| format!("读取测速响应失败：{e}"))?;
         let value: serde_json::Value =
             serde_json::from_str(&text).map_err(|e| format!("解析测速响应失败：{e}"))?;
-        let obj = value
-            .as_object()
-            .ok_or_else(|| format!("测速响应格式异常：{}", text.trim()))?;
-        let mut delays = HashMap::new();
-        for (name, v) in obj {
-            let delay = v
-                .as_u64()
-                .or_else(|| v.get("delay").and_then(|d| d.as_u64()));
-            if let Some(d) = delay {
-                delays.insert(name.clone(), d.min(u32::MAX as u64) as u32);
-            }
-        }
-        Ok(delays)
+        Ok(value
+            .get("delay")
+            .and_then(|delay| delay.as_u64())
+            .unwrap_or(0)
+            .min(u32::MAX as u64) as u32)
     }
 
     pub fn logs(&self, level: &str) -> Result<reqwest::blocking::Response, String> {

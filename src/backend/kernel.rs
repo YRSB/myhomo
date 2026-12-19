@@ -95,13 +95,16 @@ pub enum CoreEvent {
     },
     Connections(Connections),
     Log(LogEntry),
-    Delay {
-        group: String,
-        delays: HashMap<String, u32>,
+    /// 单个节点延迟测试的结果：`delay` 为 0 表示超时或失败。
+    NodeDelay {
+        name: String,
+        delay: u32,
     },
-    DelayFailed {
+    /// 一个代理组延迟测试结束：`results` 以节点名为键，
+    /// 包含组内每个被测节点，超时或失败为 0。
+    GroupTested {
         group: String,
-        message: String,
+        results: HashMap<String, u32>,
     },
     Reloaded,
     Error(String),
@@ -111,10 +114,6 @@ pub enum CoreEvent {
     },
     Updated {
         profile: Profile,
-    },
-    ProxySelected {
-        group: String,
-        name: String,
     },
     HelperResult {
         ok: bool,

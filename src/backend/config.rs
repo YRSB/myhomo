@@ -28,6 +28,10 @@ pub struct Settings {
     pub auto_start: bool,
     /// 导航栏在宽窗口中展开显示文字。
     pub rail_expanded: bool,
+    /// 代理组页节点排序：`default`、`delay` 或 `name`。
+    pub group_sort: String,
+    /// 代理组页隐藏测速超时的节点。
+    pub hide_timeout: bool,
 }
 
 impl Default for Settings {
@@ -48,6 +52,8 @@ impl Default for Settings {
             selected_profile: None,
             auto_start: true,
             rail_expanded: false,
+            group_sort: "default".into(),
+            hide_timeout: false,
         }
     }
 }

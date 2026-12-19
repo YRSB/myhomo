@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_yaml::{Mapping, Value};
 
-pub const EMBEDDED_KERNEL_VERSION: &str = "v1.19.32";
+pub const EMBEDDED_KERNEL_VERSION: &str = "v0.1.0";
 
 /// 持久化的应用设置。所有字段都有默认值，旧版本设置文件缺字段时按默认补齐。
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -128,22 +128,46 @@ pub fn ago_text(ts: u64) -> String {
     }
 }
 
-pub fn format_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
-    let mut value = bytes as f64;
+/// A throughput in bytes per second, as "1.2 MB/s".
+pub fn format_speed(bytes_per_sec: f64) -> String {
+    format!("{}/s", format_amount(bytes_per_sec))
+}
+
+/// An amount of bytes split into its figure and unit, for a figure set large
+/// beside a small unit.
+pub fn split_bytes(bytes: u64) -> (String, &'static str) {
+    split_amount(bytes as f64)
+}
+
+/// A throughput split into its figure and unit ("MB/s").
+pub fn split_speed(bytes_per_sec: f64) -> (String, String) {
+    let (value, unit) = split_amount(bytes_per_sec);
+    (value, format!("{unit}/s"))
+}
+
+const BYTE_UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+
+fn split_amount(bytes: f64) -> (String, &'static str) {
+    let mut value = bytes;
     let mut unit = 0usize;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
+    while value >= 1024.0 && unit < BYTE_UNITS.len() - 1 {
         value /= 1024.0;
         unit += 1;
     }
-    if unit == 0 {
-        format!("{bytes} B")
+    let text = if unit == 0 {
+        format!("{value:.0}")
     } else {
-        format!("{value:.1} {}", UNITS[unit])
-    }
+        format!("{value:.1}")
+    };
+    (text, BYTE_UNITS[unit])
 }
 
-/// 下载 Clash/mihomo YAML 订阅并写入 `<data_dir>/profiles/<id>.yaml`。
+fn format_amount(bytes: f64) -> String {
+    let (value, unit) = split_amount(bytes);
+    format!("{value} {unit}")
+}
+
+/// 下载 Concord 可加载的 YAML 订阅并写入 `<data_dir>/profiles/<id>.yaml`。
 /// `existing` 存在时沿用其 id 与显示名，用于“更新订阅”。
 pub fn download_profile(
     data_dir: &Path,
@@ -161,7 +185,7 @@ pub fn download_profile(
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(30))
         .connect_timeout(Duration::from_secs(10))
-        .user_agent("clash.meta (mihomo; myhomo)")
+        .user_agent("clash.meta (Concord; myhomo)")
         .build()
         .map_err(|e| format!("创建下载客户端失败：{e}"))?;
     let resp = client
@@ -176,7 +200,7 @@ pub fn download_profile(
     let yaml: Value = serde_yaml::from_str(&text).map_err(|e| format!("订阅不是有效的 YAML：{e}"))?;
     let map = yaml
         .as_mapping()
-        .ok_or("订阅不是有效的 Clash/mihomo 配置（顶层应为映射）")?;
+        .ok_or("订阅不是有效的 Concord 配置（顶层应为映射）")?;
     let proxies = map
         .get("proxies")
         .and_then(Value::as_sequence)
@@ -234,9 +258,16 @@ const DROP_KEYS: &[&str] = &[
     "tun",
     "profile",
     "listeners",
+    "external-controller-cors",
+    "tunnels",
+    "ss-config",
+    "vmess-config",
+    "tuic-server",
+    "iptables",
+    "ntp",
 ];
 
-/// 将订阅 YAML 与应用的端口、控制接口、模式等设置合并生成 mihomo 运行配置。
+/// 将订阅 YAML 与应用的端口、控制接口、模式等设置合并生成 Concord 运行配置。
 /// 订阅自带的 port/external-controller 等键会被移除，防止额外暴露监听端口。
 pub fn write_runtime_config(
     data_dir: &Path,
@@ -285,16 +316,39 @@ pub fn write_runtime_config(
     profile_map.insert("store-fake-ip".into(), Value::from(true));
     map.insert("profile".into(), Value::Mapping(profile_map));
 
-    let mut tun_map = map
-        .get("tun")
-        .and_then(Value::as_mapping)
-        .cloned()
-        .unwrap_or_default();
+    let mut tun_map = Mapping::new();
     tun_map.insert("enable".into(), Value::from(settings.tun));
     if settings.tun {
-        tun_map.insert("stack".into(), Value::from("gvisor"));
         tun_map.insert("auto-route".into(), Value::from(true));
         tun_map.insert("auto-detect-interface".into(), Value::from(true));
+        tun_map.insert(
+            "dns-hijack".into(),
+            Value::Sequence(vec![Value::from("any:53")]),
+        );
+        // Concord 的 TUN 不提供 gvisor/mips 选择，固定使用 sing-tun；开启 TUN 时
+        // 若订阅没有可用 DNS，则补一份 fake-ip 基线，避免系统 DNS 查询落到本地失败。
+        let mut dns_map = map
+            .get("dns")
+            .and_then(Value::as_mapping)
+            .cloned()
+            .unwrap_or_default();
+        dns_map.insert("enable".into(), Value::from(true));
+        if !dns_map.contains_key("enhanced-mode") {
+            dns_map.insert("enhanced-mode".into(), Value::from("fake-ip"));
+        }
+        if !dns_map.contains_key("fake-ip-range") {
+            dns_map.insert("fake-ip-range".into(), Value::from("198.18.0.1/16"));
+        }
+        if !dns_map.contains_key("nameserver") {
+            dns_map.insert(
+                "nameserver".into(),
+                Value::Sequence(vec![
+                    Value::from("223.5.5.5"),
+                    Value::from("119.29.29.29"),
+                ]),
+            );
+        }
+        map.insert("dns".into(), Value::Mapping(dns_map));
     }
     map.insert("tun".into(), Value::Mapping(tun_map));
 
@@ -312,9 +366,9 @@ pub fn write_runtime_config(
 
     let yaml = serde_yaml::to_string(&Value::Mapping(map))
         .map_err(|e| format!("序列化运行配置失败：{e}"))?;
-    let text = format!("# 由 MyHomo 自动生成，修改会在下次生成时被覆盖。\n{yaml}");
+    let text = format!("# 由 myhomo 自动生成，修改会在下次生成时被覆盖。\n{yaml}");
     fs::create_dir_all(data_dir).map_err(|e| format!("创建数据目录失败：{e}"))?;
-    let path = data_dir.join("config.yaml");
+    let path = data_dir.join("runtime.yaml");
     fs::write(&path, text).map_err(|e| format!("写入运行配置失败：{e}"))?;
     Ok(path)
 }

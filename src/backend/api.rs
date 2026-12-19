@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
-/// mihomo 外部控制 API 的同步客户端。只监听 127.0.0.1，且显式禁用系统代理，
+/// Concord 外部控制 REST API 的同步客户端。只监听 127.0.0.1，且显式禁用系统代理，
 /// 避免开启系统代理后控制请求回环进入代理。
 #[derive(Clone)]
 pub struct Api {
@@ -91,9 +91,23 @@ pub struct ConnMetadata {
     pub process: String,
 }
 
+fn string_or_number<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::String(text) => text,
+        serde_json::Value::Number(number) => number.to_string(),
+        serde_json::Value::Null => String::new(),
+        other => other.to_string(),
+    })
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct Connection {
+    #[serde(default, deserialize_with = "string_or_number")]
     pub id: String,
     pub upload: u64,
     pub download: u64,

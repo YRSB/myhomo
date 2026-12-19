@@ -1,0 +1,1152 @@
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+pub const SERVICE_NAME: &str = "MyHomoHelperService";
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HelperStatus {
+    pub running: bool,
+    pub pid: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+struct HelperRequest {
+    cmd: String,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct HelperResponse {
+    ok: bool,
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    running: bool,
+    #[serde(default)]
+    pid: u32,
+}
+
+/// 处理 Helper 相关命令行模式（服务安装/卸载、SCM 服务入口）。
+/// 返回 `Some(exit_code)` 表示当前进程只应执行 Helper 任务并退出，不启动 GUI。
+pub fn try_run_cli() -> Option<i32> {
+    imp::try_run_cli()
+}
+
+/// 检查已安装的 Helper 服务是否能通过本地命名管道响应。
+pub fn is_ready() -> bool {
+    imp::is_ready()
+}
+
+/// 确保 Helper 服务可用：未安装时以一次 UAC 提权只安装服务，GUI 本身不重启。
+pub fn authorize(data_dir: &Path) -> Result<(), String> {
+    imp::authorize(data_dir)
+}
+
+pub fn start_kernel() -> Result<u32, String> {
+    imp::start_kernel()
+}
+
+pub fn stop_kernel() -> Result<(), String> {
+    imp::stop_kernel()
+}
+
+pub fn status() -> Result<HelperStatus, String> {
+    imp::status()
+}
+
+#[cfg(windows)]
+mod imp {
+    use std::ffi::{OsStr, OsString};
+    use std::fs::{self, OpenOptions};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::os::windows::process::CommandExt;
+    use std::path::{Component, Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+    use std::ptr::null;
+    use std::sync::{Arc, Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    use super::{HelperRequest, HelperResponse, HelperStatus, SERVICE_NAME};
+    use windows_service::service::{
+        ServiceAccess, ServiceControlAccept, ServiceErrorControl, ServiceExitCode, ServiceInfo, ServiceStartType,
+        ServiceState, ServiceStatus, ServiceType,
+    };
+    use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
+    use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+    use windows_service::{define_windows_service, service_dispatcher};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, LocalFree, ERROR_FILE_NOT_FOUND, ERROR_PIPE_CONNECTED, GENERIC_READ,
+        GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, STILL_ACTIVE, WAIT_TIMEOUT,
+    };
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+        TOKEN_USER,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FlushFileBuffers, ReadFile, WriteFile, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
+    };
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use windows_sys::Win32::System::Pipes::{
+        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
+        PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken, WaitForSingleObject,
+        CREATE_NO_WINDOW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows_sys::Win32::UI::Shell::{
+        ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+    const DISPLAY_NAME: &str = "MyHomo Helper Service";
+    const HELPER_EXE_NAME: &str = "myhomo-helper.exe";
+    const PIPE_NAME: &str = r"\\.\pipe\myhomo-helper";
+    const EMBEDDED_KERNEL: &[u8] = include_bytes!("../../resources/bin/concord.exe");
+    const ERROR_CANCELLED: u32 = 1223;
+
+    static RUNTIME: OnceLock<Arc<HelperRuntime>> = OnceLock::new();
+
+    fn wide(value: &str) -> Vec<u16> {
+        value.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn program_data_dir() -> PathBuf {
+        PathBuf::from(std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into()))
+    }
+
+    fn program_files_dir() -> PathBuf {
+        PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_else(|| r"C:\Program Files".into()))
+    }
+
+    fn helper_log_path() -> PathBuf {
+        program_data_dir().join("MyHomo").join("helper.log")
+    }
+
+    fn helper_log(message: &str) {
+        let path = helper_log_path();
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+            use std::io::Write;
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or_default();
+            let _ = writeln!(file, "[{stamp}] pid={} {message}", std::process::id());
+        }
+    }
+
+    fn log_tail(path: &Path, max_chars: usize) -> String {
+        let Ok(text) = fs::read_to_string(path) else {
+            return String::new();
+        };
+        let total = text.chars().count();
+        let tail: String = if total > max_chars {
+            text.chars().skip(total - max_chars).collect()
+        } else {
+            text
+        };
+        tail.trim().replace(['\r', '\n'], " | ")
+    }
+
+    fn arg_value(args: &[String], key: &str) -> Option<String> {
+        let mut index = 0;
+        while index < args.len() {
+            let arg = &args[index];
+            if arg == key {
+                return args.get(index + 1).cloned();
+            }
+            if let Some(rest) = arg.strip_prefix(&format!("{key}=")) {
+                return Some(rest.to_string());
+            }
+            index += 1;
+        }
+        None
+    }
+
+    fn quote_arg(value: &OsStr) -> String {
+        let text = value.to_string_lossy();
+        let mut quoted = String::with_capacity(text.len() + 2);
+        quoted.push('"');
+        let mut backslashes = 0usize;
+        for ch in text.chars() {
+            if ch == '\\' {
+                backslashes += 1;
+            } else if ch == '"' {
+                quoted.extend(std::iter::repeat_n('\\', backslashes + 1));
+                quoted.push('"');
+                backslashes = 0;
+            } else {
+                if backslashes > 0 {
+                    quoted.extend(std::iter::repeat_n('\\', backslashes));
+                    backslashes = 0;
+                }
+                quoted.push(ch);
+            }
+        }
+        quoted.extend(std::iter::repeat_n('\\', backslashes * 2));
+        quoted.push('"');
+        quoted
+    }
+
+    fn current_user_sid() -> Result<String, String> {
+        unsafe {
+            let mut token: HANDLE = std::ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return Err(format!("打开当前进程令牌失败（错误 {}）", GetLastError()));
+            }
+            let result = token_user_sid(token);
+            CloseHandle(token);
+            result
+        }
+    }
+
+    fn process_user_sid(pid: u32) -> Result<String, String> {
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() {
+                return Err(format!("打开进程 {pid} 失败（错误 {}）", GetLastError()));
+            }
+            let mut token: HANDLE = std::ptr::null_mut();
+            let ok = OpenProcessToken(process, TOKEN_QUERY, &mut token);
+            let open_error = GetLastError();
+            CloseHandle(process);
+            if ok == 0 {
+                return Err(format!("打开进程令牌失败（错误 {open_error}）"));
+            }
+            let result = token_user_sid(token);
+            CloseHandle(token);
+            result
+        }
+    }
+
+    unsafe fn token_user_sid(token: HANDLE) -> Result<String, String> {
+        let mut needed = 0u32;
+        unsafe {
+            GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed);
+        }
+        if needed == 0 {
+            return Err(format!("读取令牌用户 SID 失败（错误 {}）", unsafe { GetLastError() }));
+        }
+        let mut buffer = vec![0u8; needed as usize];
+        let ok = unsafe {
+            GetTokenInformation(
+                token,
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                needed,
+                &mut needed,
+            )
+        };
+        if ok == 0 {
+            return Err(format!("读取令牌用户 SID 失败（错误 {}）", unsafe { GetLastError() }));
+        }
+        let user = unsafe { &*(buffer.as_ptr() as *const TOKEN_USER) };
+        sid_to_string(user.User.Sid)
+    }
+
+    fn sid_to_string(sid: PSID) -> Result<String, String> {
+        let mut raw: *mut u16 = std::ptr::null_mut();
+        if unsafe { ConvertSidToStringSidW(sid, &mut raw) } == 0 {
+            return Err(format!("转换 SID 失败（错误 {}）", unsafe { GetLastError() }));
+        }
+        let mut len = 0usize;
+        unsafe {
+            while *raw.add(len) != 0 {
+                len += 1;
+            }
+        }
+        let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(raw, len) });
+        unsafe {
+            LocalFree(raw.cast());
+        }
+        Ok(text)
+    }
+
+    fn normalized_components(path: &Path) -> Vec<String> {
+        path.components()
+            .filter_map(|component| match component {
+                Component::Prefix(prefix) => Some(
+                    prefix
+                        .as_os_str()
+                        .to_string_lossy()
+                        .trim_start_matches(r"\\?\")
+                        .to_lowercase(),
+                ),
+                Component::RootDir => Some("\\".to_string()),
+                Component::Normal(part) => Some(part.to_string_lossy().to_lowercase()),
+                Component::CurDir | Component::ParentDir => None,
+            })
+            .collect()
+    }
+
+    fn path_starts_with(path: &Path, parent: &Path) -> bool {
+        let path = normalized_components(path);
+        let parent = normalized_components(parent);
+        !parent.is_empty() && path.len() >= parent.len() && path[..parent.len()] == parent[..]
+    }
+
+    fn user_profile_dir() -> Option<PathBuf> {
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            let path = PathBuf::from(profile);
+            if path.is_dir() {
+                return Some(path);
+            }
+        }
+        let appdata = PathBuf::from(std::env::var_os("APPDATA")?);
+        appdata.parent()?.parent().map(Path::to_path_buf)
+    }
+
+    fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+        let text = path.as_os_str().to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            PathBuf::from(format!(r"\\{rest}"))
+        } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+            PathBuf::from(rest)
+        } else {
+            path
+        }
+    }
+
+    fn validated_data_dir(data_dir: &Path) -> Result<PathBuf, String> {
+        let canonical_data = fs::canonicalize(data_dir)
+            .map_err(|e| format!("无法解析数据目录 {}：{e}", data_dir.display()))?;
+        let Some(profile) = user_profile_dir() else {
+            return Err("无法确定当前用户配置文件目录".into());
+        };
+        let canonical_profile = fs::canonicalize(&profile).unwrap_or(profile);
+        if !path_starts_with(&canonical_data, &canonical_profile) {
+            return Err(format!(
+                "数据目录必须位于当前用户配置文件目录内：{}",
+                canonical_data.display()
+            ));
+        }
+        Ok(strip_verbatim_prefix(canonical_data))
+    }
+
+    fn attach_kill_on_close_job(child: &Child) -> Option<OwnedHandle> {
+        use std::ffi::c_void;
+        unsafe {
+            let job = CreateJobObjectW(null(), null());
+            if job.is_null() {
+                return None;
+            }
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let configured = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast::<c_void>(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+            let assigned = AssignProcessToJobObject(job, child.as_raw_handle() as HANDLE);
+            if configured == 0 || assigned == 0 {
+                CloseHandle(job);
+                return None;
+            }
+            Some(OwnedHandle::from_raw_handle(job as _))
+        }
+    }
+
+    fn ensure_helper_kernel(install_dir: &Path) -> Result<PathBuf, String> {
+        let dir = install_dir.join("bin");
+        fs::create_dir_all(&dir).map_err(|e| format!("创建 Helper 内核目录失败：{e}"))?;
+        let path = dir.join(format!("concord-{}.exe", EMBEDDED_KERNEL.len()));
+        let up_to_date = fs::metadata(&path)
+            .map(|meta| meta.len() == EMBEDDED_KERNEL.len() as u64)
+            .unwrap_or(false);
+        if up_to_date {
+            return Ok(path);
+        }
+        let tmp = dir.join(format!("concord-{}.extracting", std::process::id()));
+        fs::write(&tmp, EMBEDDED_KERNEL).map_err(|e| format!("写入 Helper 内核失败：{e}"))?;
+        if fs::rename(&tmp, &path).is_err() {
+            let _ = fs::remove_file(&path);
+            if let Err(e) = fs::rename(&tmp, &path) {
+                let _ = fs::remove_file(&tmp);
+                return Err(format!("替换 Helper 内核失败：{e}"));
+            }
+        }
+        Ok(path)
+    }
+
+    struct RunningKernel {
+        child: Child,
+        _job: Option<OwnedHandle>,
+    }
+
+    struct HelperRuntime {
+        owner_sid: String,
+        data_dir: PathBuf,
+        kernel_exe: PathBuf,
+        kernel: Mutex<Option<RunningKernel>>,
+        kernel_owner: Mutex<Option<u32>>,
+    }
+
+    impl HelperRuntime {
+        fn new(owner_sid: String, data_dir: PathBuf) -> Result<Self, String> {
+            let exe = std::env::current_exe().map_err(|e| format!("读取 Helper 程序路径失败：{e}"))?;
+            let install_dir = exe
+                .parent()
+                .ok_or_else(|| "无法确定 Helper 安装目录".to_string())?;
+            let kernel_exe = ensure_helper_kernel(install_dir)?;
+            Ok(Self {
+                owner_sid,
+                data_dir,
+                kernel_exe,
+                kernel: Mutex::new(None),
+                kernel_owner: Mutex::new(None),
+            })
+        }
+
+        fn start_kernel(&self, owner_pid: u32) -> Result<u32, String> {
+            let mut slot = self.kernel.lock().unwrap_or_else(|e| e.into_inner());
+            stop_running(&mut slot);
+            let config = self.data_dir.join("runtime.yaml");
+            if !config.exists() {
+                return Err(format!(
+                    "未找到运行配置：{}（请先在 myhomo 中配置订阅）",
+                    config.display()
+                ));
+            }
+            let log_path = self.data_dir.join("concord.log");
+            let log = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&log_path)
+                .map_err(|e| format!("无法打开内核日志文件：{e}"))?;
+            let log_err = log.try_clone().map_err(|e| format!("无法复制日志句柄：{e}"))?;
+            let mut command = Command::new(&self.kernel_exe);
+            command
+                .arg("run")
+                .arg("-d")
+                .arg(&self.data_dir)
+                .arg("-f")
+                .arg(&config)
+                .stdin(Stdio::null())
+                .stdout(Stdio::from(log))
+                .stderr(Stdio::from(log_err))
+                .creation_flags(CREATE_NO_WINDOW);
+            let child = command
+                .spawn()
+                .map_err(|e| format!("启动 Concord 内核失败：{e}"))?;
+            let pid = child.id();
+            let job = attach_kill_on_close_job(&child);
+            *slot = Some(RunningKernel { child, _job: job });
+            if let Ok(mut owner) = self.kernel_owner.lock() {
+                *owner = Some(owner_pid);
+            }
+            Ok(pid)
+        }
+
+        fn stop_kernel(&self) {
+            let mut slot = self.kernel.lock().unwrap_or_else(|e| e.into_inner());
+            stop_running(&mut slot);
+            if let Ok(mut owner) = self.kernel_owner.lock() {
+                *owner = None;
+            }
+        }
+
+        fn current_owner(&self) -> Option<u32> {
+            self.kernel_owner.lock().ok().and_then(|owner| *owner)
+        }
+
+        fn status(&self) -> HelperStatus {
+            let mut slot = self.kernel.lock().unwrap_or_else(|e| e.into_inner());
+            match slot.as_mut() {
+                Some(running) => match running.child.try_wait() {
+                    Ok(Some(_)) | Err(_) => {
+                        slot.take();
+                        HelperStatus::default()
+                    }
+                    Ok(None) => HelperStatus {
+                        running: true,
+                        pid: running.child.id(),
+                    },
+                },
+                None => HelperStatus::default(),
+            }
+        }
+    }
+
+    fn stop_running(slot: &mut Option<RunningKernel>) {
+        if let Some(mut running) = slot.take() {
+            let _ = running.child.kill();
+            let _ = running.child.wait();
+        }
+    }
+
+    fn handle_request(runtime: &HelperRuntime, request: HelperRequest, client_pid: u32) -> HelperResponse {
+        match request.cmd.as_str() {
+            "ping" => {
+                let status = runtime.status();
+                HelperResponse {
+                    ok: true,
+                    message: "pong".into(),
+                    running: status.running,
+                    pid: status.pid,
+                }
+            }
+            "start" => match runtime.start_kernel(client_pid) {
+                Ok(pid) => HelperResponse {
+                    ok: true,
+                    message: String::new(),
+                    running: true,
+                    pid,
+                },
+                Err(message) => HelperResponse {
+                    ok: false,
+                    message,
+                    running: false,
+                    pid: 0,
+                },
+            },
+            "stop" => {
+                runtime.stop_kernel();
+                HelperResponse {
+                    ok: true,
+                    message: String::new(),
+                    running: false,
+                    pid: 0,
+                }
+            }
+            "status" => {
+                let status = runtime.status();
+                HelperResponse {
+                    ok: true,
+                    message: String::new(),
+                    running: status.running,
+                    pid: status.pid,
+                }
+            }
+            other => HelperResponse {
+                ok: false,
+                message: format!("未知 Helper 指令：{other}"),
+                running: false,
+                pid: 0,
+            },
+        }
+    }
+
+    fn read_pipe_request(pipe: HANDLE) -> Option<String> {
+        let mut request = Vec::new();
+        let mut buffer = [0u8; 1024];
+        loop {
+            let mut read = 0u32;
+            let ok = unsafe {
+                ReadFile(
+                    pipe,
+                    buffer.as_mut_ptr(),
+                    buffer.len() as u32,
+                    &mut read,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 || read == 0 {
+                break;
+            }
+            request.extend_from_slice(&buffer[..read as usize]);
+            if request.contains(&b'\n') || request.len() > 64 * 1024 {
+                break;
+            }
+        }
+        String::from_utf8(request).ok()
+    }
+
+    fn write_pipe_response(pipe: HANDLE, response: &HelperResponse) -> bool {
+        let Ok(mut payload) = serde_json::to_string(response) else {
+            return false;
+        };
+        payload.push('\n');
+        let mut written = 0u32;
+        let ok = unsafe {
+            WriteFile(
+                pipe,
+                payload.as_ptr(),
+                payload.len() as u32,
+                &mut written,
+                std::ptr::null_mut(),
+            )
+        };
+        unsafe {
+            FlushFileBuffers(pipe);
+        }
+        ok != 0 && written as usize == payload.len()
+    }
+
+    fn pipe_server_loop(runtime: Arc<HelperRuntime>) -> Result<(), String> {
+        let sddl = wide("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)");
+        let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        let mut descriptor_size = 0u32;
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                &mut descriptor_size,
+            )
+        };
+        if ok == 0 {
+            return Err(format!("创建管道安全描述符失败（错误 {}）", unsafe { GetLastError() }));
+        }
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor,
+            bInheritHandle: 0,
+        };
+        let name = wide(PIPE_NAME);
+        let pipe = unsafe {
+            CreateNamedPipeW(
+                name.as_ptr(),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                PIPE_UNLIMITED_INSTANCES,
+                4096,
+                4096,
+                0,
+                &attributes,
+            )
+        };
+        let create_error = unsafe { GetLastError() };
+        unsafe {
+            LocalFree(descriptor.cast());
+        }
+        if pipe == INVALID_HANDLE_VALUE {
+            return Err(format!("创建 Helper 命名管道失败（错误 {create_error}）"));
+        }
+        loop {
+            let connected = unsafe { ConnectNamedPipe(pipe, std::ptr::null_mut()) };
+            if connected == 0 {
+                let error = unsafe { GetLastError() };
+                if error != ERROR_PIPE_CONNECTED {
+                    helper_log(&format!("ConnectNamedPipe failed: {error}"));
+                    unsafe {
+                        CloseHandle(pipe);
+                    }
+                    return Err(format!("等待 Helper 客户端连接失败（错误 {error}）"));
+                }
+            }
+            let mut client_pid = 0u32;
+            let allowed = unsafe { GetNamedPipeClientProcessId(pipe, &mut client_pid) } != 0
+                && process_user_sid(client_pid)
+                    .map(|sid| sid == runtime.owner_sid)
+                    .unwrap_or(false);
+            if allowed {
+                if let Some(line) = read_pipe_request(pipe) {
+                    let request = serde_json::from_str::<HelperRequest>(line.trim()).unwrap_or(HelperRequest {
+                        cmd: String::new(),
+                    });
+                    let response = handle_request(&runtime, request, client_pid);
+                    write_pipe_response(pipe, &response);
+                }
+            }
+            unsafe {
+                DisconnectNamedPipe(pipe);
+            }
+        }
+    }
+
+    define_windows_service!(ffi_service_main, service_main);
+
+    fn service_main(_arguments: Vec<OsString>) {
+        if let Err(error) = run_service() {
+            helper_log(&format!("service stopped with error: {error}"));
+        }
+    }
+
+    fn run_service() -> windows_service::Result<()> {
+        let Some(runtime) = RUNTIME.get().cloned() else {
+            helper_log("service runtime missing");
+            return Ok(());
+        };
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        let event_handler = move |event| match event {
+            windows_service::service::ServiceControl::Stop
+            | windows_service::service::ServiceControl::Shutdown => {
+                let _ = stop_tx.send(());
+                ServiceControlHandlerResult::NoError
+            }
+            windows_service::service::ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
+            _ => ServiceControlHandlerResult::NotImplemented,
+        };
+        let status_handle = service_control_handler::register(SERVICE_NAME, event_handler)?;
+        let pipe_runtime = runtime.clone();
+        std::thread::spawn(move || {
+            if let Err(error) = pipe_server_loop(pipe_runtime) {
+                helper_log(&format!("pipe server ended: {error}"));
+            }
+        });
+        let watch_runtime = runtime.clone();
+        std::thread::spawn(move || owner_watch_loop(watch_runtime));
+        status_handle.set_service_status(ServiceStatus {
+            service_type: ServiceType::OWN_PROCESS,
+            current_state: ServiceState::Running,
+            controls_accepted: ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
+            exit_code: ServiceExitCode::Win32(0),
+            checkpoint: 0,
+            wait_hint: Duration::default(),
+            process_id: None,
+        })?;
+        helper_log("service running");
+        let _ = stop_rx.recv();
+        let _ = status_handle.set_service_status(ServiceStatus {
+            service_type: ServiceType::OWN_PROCESS,
+            current_state: ServiceState::StopPending,
+            controls_accepted: ServiceControlAccept::empty(),
+            exit_code: ServiceExitCode::Win32(0),
+            checkpoint: 1,
+            wait_hint: Duration::from_secs(5),
+            process_id: None,
+        });
+        runtime.stop_kernel();
+        let _ = status_handle.set_service_status(ServiceStatus {
+            service_type: ServiceType::OWN_PROCESS,
+            current_state: ServiceState::Stopped,
+            controls_accepted: ServiceControlAccept::empty(),
+            exit_code: ServiceExitCode::Win32(0),
+            checkpoint: 0,
+            wait_hint: Duration::default(),
+            process_id: None,
+        });
+        helper_log("service stopped");
+        Ok(())
+    }
+
+    fn process_alive(pid: u32) -> bool {
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if process.is_null() {
+            return false;
+        }
+        let mut code = 0u32;
+        let ok = unsafe { GetExitCodeProcess(process, &mut code) };
+        unsafe {
+            CloseHandle(process);
+        }
+        ok != 0 && code == STILL_ACTIVE as u32
+    }
+
+    fn owner_watch_loop(runtime: Arc<HelperRuntime>) {
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            let Some(owner) = runtime.current_owner() else {
+                continue;
+            };
+            if !process_alive(owner) {
+                helper_log("owner GUI exited; stopping helper kernel");
+                runtime.stop_kernel();
+            }
+        }
+    }
+
+    fn remove_service(manager: &ServiceManager) -> Result<(), String> {
+        let service = match manager.open_service(
+            SERVICE_NAME,
+            ServiceAccess::STOP | ServiceAccess::QUERY_STATUS | ServiceAccess::DELETE,
+        ) {
+            Ok(service) => service,
+            Err(_) => return Ok(()),
+        };
+        let _ = service.stop();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            match service.query_status() {
+                Ok(status) if status.current_state == ServiceState::Stopped => break,
+                _ => std::thread::sleep(Duration::from_millis(100)),
+            }
+        }
+        service
+            .delete()
+            .map_err(|e| format!("删除旧的 Helper 服务失败：{e}"))?;
+        drop(service);
+        for _ in 0..30 {
+            if manager
+                .open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS)
+                .is_err()
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
+    }
+
+    fn install_helper(owner_pid: u32, data_dir: &Path) -> Result<(), String> {
+        let owner_sid = process_user_sid(owner_pid).map_err(|e| format!("读取请求账户失败：{e}"))?;
+        let my_sid = current_user_sid()?;
+        if owner_sid != my_sid {
+            return Err("请求账户与安装账户不一致".into());
+        }
+        let data_dir = validated_data_dir(data_dir)?;
+        let install_dir = program_files_dir().join("MyHomo");
+        let destination = install_dir.join(HELPER_EXE_NAME);
+        let manager = ServiceManager::local_computer(
+            None::<&str>,
+            ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE,
+        )
+        .map_err(|e| format!("打开服务管理器失败：{e}"))?;
+        remove_service(&manager)?;
+        fs::create_dir_all(&install_dir).map_err(|e| format!("创建 Helper 目录失败：{e}"))?;
+        let source = std::env::current_exe().map_err(|e| format!("读取安装程序路径失败：{e}"))?;
+        if source != destination {
+            if destination.exists() {
+                let _ = fs::remove_file(&destination);
+            }
+            fs::copy(&source, &destination).map_err(|e| format!("复制 Helper 程序失败：{e}"))?;
+        }
+        let launch_arguments = vec![
+            OsString::from("--helper-service"),
+            OsString::from("--owner-sid"),
+            OsString::from(owner_sid),
+            OsString::from("--data-dir"),
+            data_dir.as_os_str().to_os_string(),
+        ];
+        let info = ServiceInfo {
+            name: OsString::from(SERVICE_NAME),
+            display_name: OsString::from(DISPLAY_NAME),
+            service_type: ServiceType::OWN_PROCESS,
+            start_type: ServiceStartType::AutoStart,
+            error_control: ServiceErrorControl::Normal,
+            executable_path: destination,
+            launch_arguments,
+            dependencies: Vec::new(),
+            account_name: None,
+            account_password: None,
+        };
+        let service = manager
+            .create_service(
+                &info,
+                ServiceAccess::START | ServiceAccess::QUERY_STATUS | ServiceAccess::STOP,
+            )
+            .map_err(|e| format!("注册 Helper 服务失败：{e}"))?;
+        service
+            .start::<&OsStr>(&[])
+            .map_err(|e| format!("启动 Helper 服务失败：{e}"))?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match service.query_status() {
+                Ok(status) if status.current_state == ServiceState::Running => break,
+                Ok(status) if status.current_state == ServiceState::Stopped => {
+                    return Err(format!(
+                        "Helper 服务启动后立即停止：{}",
+                        log_tail(&helper_log_path(), 500)
+                    ));
+                }
+                _ => {}
+            }
+            if Instant::now() >= deadline {
+                return Err("Helper 服务启动超时".into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        helper_log("helper installed and started");
+        Ok(())
+    }
+
+    fn uninstall_helper() -> Result<(), String> {
+        let manager = ServiceManager::local_computer(
+            None::<&str>,
+            ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE,
+        )
+        .map_err(|e| format!("打开服务管理器失败：{e}"))?;
+        remove_service(&manager)?;
+        let install_dir = program_files_dir().join("MyHomo");
+        let _ = fs::remove_dir_all(install_dir);
+        Ok(())
+    }
+
+    fn run_elevated_installer(data_dir: &Path) -> Result<(), String> {
+        let exe = std::env::current_exe().map_err(|e| format!("读取程序路径失败：{e}"))?;
+        let params = format!(
+            "--install-helper --owner-pid {} --data-dir {}",
+            std::process::id(),
+            quote_arg(data_dir.as_os_str())
+        );
+        let verb = wide("runas");
+        let file = wide(&exe.to_string_lossy());
+        let parameters = wide(&params);
+        let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = file.as_ptr();
+        info.lpParameters = parameters.as_ptr();
+        info.nShow = SW_HIDE;
+        let started = unsafe { ShellExecuteExW(&mut info) };
+        if started == 0 {
+            let error = unsafe { GetLastError() };
+            if error == ERROR_CANCELLED {
+                return Err("已取消管理员授权".into());
+            }
+            return Err(format!("请求管理员授权失败（错误 {error}）"));
+        }
+        if info.hProcess.is_null() {
+            return Ok(());
+        }
+        let process = info.hProcess;
+        let wait = unsafe { WaitForSingleObject(process, 20_000) };
+        let mut code = 0u32;
+        unsafe {
+            GetExitCodeProcess(process, &mut code);
+            CloseHandle(process);
+        }
+        if wait == WAIT_TIMEOUT {
+            return Err("等待 Helper 安装程序超时".into());
+        }
+        if code != 0 {
+            let tail = log_tail(&helper_log_path(), 500);
+            return Err(if tail.is_empty() {
+                format!("安装 Helper 失败（退出码 {code}）")
+            } else {
+                format!("安装 Helper 失败（退出码 {code}）：{tail}")
+            });
+        }
+        Ok(())
+    }
+
+    fn request_pipe(request: &HelperRequest, wait_ms: u32) -> Result<HelperResponse, String> {
+        let name = wide(PIPE_NAME);
+        let mut handle = INVALID_HANDLE_VALUE;
+        for attempt in 0..3 {
+            let connected = unsafe { windows_sys::Win32::System::Pipes::WaitNamedPipeW(name.as_ptr(), wait_ms) };
+            if connected == 0 {
+                let error = unsafe { GetLastError() };
+                if error == ERROR_FILE_NOT_FOUND && attempt < 2 {
+                    std::thread::sleep(Duration::from_millis(20));
+                    continue;
+                }
+                return Err(if error == ERROR_FILE_NOT_FOUND {
+                    "Helper 服务未安装".into()
+                } else {
+                    format!("Helper 服务未就绪（{error}）")
+                });
+            }
+            let candidate = unsafe {
+                CreateFileW(
+                    name.as_ptr(),
+                    GENERIC_READ | GENERIC_WRITE,
+                    0,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    0,
+                    std::ptr::null_mut(),
+                )
+            };
+            if candidate == INVALID_HANDLE_VALUE {
+                let error = unsafe { GetLastError() };
+                if attempt < 2 {
+                    std::thread::sleep(Duration::from_millis(20));
+                    continue;
+                }
+                return Err(format!("连接 Helper 服务失败（{error}）"));
+            }
+            handle = candidate;
+            break;
+        }
+        let result = (|| {
+            let mut payload = serde_json::to_string(request).map_err(|e| e.to_string())?;
+            payload.push('\n');
+            let mut written = 0u32;
+            let ok = unsafe {
+                WriteFile(
+                    handle,
+                    payload.as_ptr(),
+                    payload.len() as u32,
+                    &mut written,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 || written as usize != payload.len() {
+                return Err("向 Helper 发送请求失败".to_string());
+            }
+            let mut response = Vec::new();
+            let mut buffer = [0u8; 4096];
+            loop {
+                let mut read = 0u32;
+                let ok = unsafe {
+                    ReadFile(
+                        handle,
+                        buffer.as_mut_ptr(),
+                        buffer.len() as u32,
+                        &mut read,
+                        std::ptr::null_mut(),
+                    )
+                };
+                if ok == 0 || read == 0 {
+                    break;
+                }
+                response.extend_from_slice(&buffer[..read as usize]);
+                if response.contains(&b'\n') {
+                    break;
+                }
+            }
+            if response.is_empty() {
+                return Err("Helper 未返回响应".into());
+            }
+            serde_json::from_slice::<HelperResponse>(&response)
+                .map_err(|e| format!("解析 Helper 响应失败：{e}"))
+        })();
+        unsafe {
+            CloseHandle(handle);
+        }
+        result
+    }
+
+    pub fn is_ready() -> bool {
+        request_pipe(
+            &HelperRequest {
+                cmd: "ping".into(),
+            },
+            300,
+        )
+        .map(|response| response.ok)
+        .unwrap_or(false)
+    }
+
+    pub fn authorize(data_dir: &Path) -> Result<(), String> {
+        if is_ready() {
+            return Ok(());
+        }
+        run_elevated_installer(data_dir)?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if is_ready() {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                let tail = log_tail(&helper_log_path(), 500);
+                return Err(if tail.is_empty() {
+                    "Helper 服务安装后未就绪".into()
+                } else {
+                    format!("Helper 服务安装后未就绪：{tail}")
+                });
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    pub fn start_kernel() -> Result<u32, String> {
+        let response = request_pipe(
+            &HelperRequest {
+                cmd: "start".into(),
+            },
+            2000,
+        )?;
+        if response.ok {
+            Ok(response.pid)
+        } else {
+            Err(response.message)
+        }
+    }
+
+    pub fn stop_kernel() -> Result<(), String> {
+        let response = request_pipe(
+            &HelperRequest {
+                cmd: "stop".into(),
+            },
+            2000,
+        )?;
+        if response.ok {
+            Ok(())
+        } else {
+            Err(response.message)
+        }
+    }
+
+    pub fn status() -> Result<HelperStatus, String> {
+        let response = request_pipe(
+            &HelperRequest {
+                cmd: "status".into(),
+            },
+            800,
+        )?;
+        if response.ok {
+            Ok(HelperStatus {
+                running: response.running,
+                pid: response.pid,
+            })
+        } else {
+            Err(response.message)
+        }
+    }
+
+    pub fn try_run_cli() -> Option<i32> {
+        let args: Vec<String> = std::env::args().collect();
+        if args.iter().any(|arg| arg == "--install-helper") {
+            let result = (|| {
+                let owner_pid = arg_value(&args, "--owner-pid")
+                    .and_then(|value| value.parse::<u32>().ok())
+                    .ok_or_else(|| "缺少 --owner-pid".to_string())?;
+                let data_dir = arg_value(&args, "--data-dir").ok_or_else(|| "缺少 --data-dir".to_string())?;
+                install_helper(owner_pid, Path::new(&data_dir))
+            })();
+            if let Err(error) = &result {
+                helper_log(&format!("install failed: {error}"));
+            }
+            return Some(if result.is_ok() { 0 } else { 1 });
+        }
+        if args.iter().any(|arg| arg == "--uninstall-helper") {
+            let result = uninstall_helper();
+            if let Err(error) = &result {
+                helper_log(&format!("uninstall failed: {error}"));
+            }
+            return Some(if result.is_ok() { 0 } else { 1 });
+        }
+        if args.iter().any(|arg| arg == "--helper-service") {
+            let result = (|| {
+                let owner_sid = arg_value(&args, "--owner-sid").ok_or_else(|| "缺少 --owner-sid".to_string())?;
+                let data_dir = arg_value(&args, "--data-dir").ok_or_else(|| "缺少 --data-dir".to_string())?;
+                let runtime = HelperRuntime::new(owner_sid, PathBuf::from(data_dir))?;
+                let _ = RUNTIME.set(Arc::new(runtime));
+                service_dispatcher::start(SERVICE_NAME, ffi_service_main)
+                    .map_err(|e| format!("启动服务分发器失败：{e}"))
+            })();
+            if let Err(error) = result {
+                helper_log(&format!("helper service failed: {error}"));
+                return Some(1);
+            }
+            return Some(0);
+        }
+        None
+    }
+
+}
+
+#[cfg(not(windows))]
+mod imp {
+    use std::path::Path;
+
+    use super::HelperStatus;
+
+    pub fn try_run_cli() -> Option<i32> {
+        None
+    }
+
+    pub fn is_ready() -> bool {
+        false
+    }
+
+    pub fn authorize(_data_dir: &Path) -> Result<(), String> {
+        Err("仅 Windows 支持 Helper 服务".into())
+    }
+
+    pub fn start_kernel() -> Result<u32, String> {
+        Err("仅 Windows 支持 Helper 服务".into())
+    }
+
+    pub fn stop_kernel() -> Result<(), String> {
+        Err("仅 Windows 支持 Helper 服务".into())
+    }
+
+    pub fn status() -> Result<HelperStatus, String> {
+        Err("仅 Windows 支持 Helper 服务".into())
+    }
+}

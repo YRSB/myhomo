@@ -5,138 +5,155 @@ use crate::app::Myhomo;
 use crate::backend::config::ago_text;
 use crate::ui::*;
 
+/// The tints the subscription tiles take in turn, so neighbours read apart.
+const TINTS: [Tint; 4] = [Tint::Blue, Tint::Teal, Tint::Purple, Tint::Green];
+
 impl Myhomo {
     pub(crate) fn page_profiles(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let mut els = vec![
-            page_intro("订阅", "导入 Clash / mihomo 订阅链接，切换或更新已有订阅。").into_any_element(),
-        ];
+        let body = self.profiles_body(cx);
+        let import = material_button("import-sub", ButtonVariant::Filled)
+            .icon(icon("add", 18., ColorRole::ON_PRIMARY))
+            .label("导入订阅")
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.open_import(window, cx)
+            }));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(page_header(
+                "订阅",
+                is_scrolled(&self.scrolls.profiles),
+                vec![import.into_any_element()],
+            ))
+            .child(page_body(&self.scrolls.profiles, body))
+            .into_any_element()
+    }
 
-        let importing = self.importing;
-        let import_row = row(vec![
-            div()
-                .flex_1()
-                .min_w(rem(240.))
-                .child(
-                    TextField::new("sub-url", &self.sub_url)
-                        .variant(TextFieldVariant::Outlined)
-                        .label("订阅链接")
-                        .placeholder("https://example.com/subscription.yaml")
-                        .leading_icon(icon("link")),
+    fn profiles_body(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut els = vec![
+            lede("导入 Concord 订阅链接，切换或更新已有订阅；导入后会自动选中。")
+                .into_any_element(),
+        ];
+        if self.profiles.is_empty() {
+            els.push(
+                empty(
+                    "cloud_download",
+                    "还没有订阅",
+                    "点右上角的「导入订阅」，粘贴订阅链接。没有订阅时内核也会直连，仅开启本地代理端口。",
                 )
                 .into_any_element(),
-            material_button("import-sub", ButtonVariant::Filled)
-                .icon(icon("cloud_download"))
-                .loading(importing, "下载中…")
-                .child("导入订阅")
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.import_profile(window, cx);
-                }))
-                .into_any_element(),
-        ]);
-        let mut import_children = vec![
-            import_row.into_any_element(),
-            hint("只接受 Clash / mihomo YAML 订阅；导入后会自动选中并保存到本地，内核运行时立即切换。")
-                .into_any_element(),
+            );
+            return els;
+        }
+        let header: Vec<AnyElement> = vec![
+            head("名称", Col::Rest(260.)).into_any_element(),
+            head("更新时间", Col::Fixed(120.)).into_any_element(),
+            head("状态", Col::Fixed(124.)).into_any_element(),
+            cell(Col::Fixed(108.), div()).into_any_element(),
         ];
-        if let Some(err) = &self.profile_error {
-            import_children.push(
-                typed(err.clone(), TypeRole::BodySmall)
-                    .text_color(color(ColorRole::ERROR))
-                    .into_any_element(),
-            );
-        }
-        els.push(section("导入订阅", import_children));
-
-        let profiles = self.profiles.clone();
-        if profiles.is_empty() {
-            els.push(section(
-                "我的订阅",
-                vec![
-                    hint("还没有订阅。").into_any_element(),
-                    hint("也可以不导入订阅直接启动内核：运行配置会回退为 MATCH,DIRECT，仅开启本地代理端口。")
-                        .into_any_element(),
-                ],
-            ));
-            return page_column(els);
-        }
-
-        let mut list_children = Vec::new();
-        for (i, profile) in profiles.iter().enumerate() {
-            let selected = self.settings.selected_profile.as_deref() == Some(profile.id.as_str());
-            let updating = self.updating_profile.as_deref() == Some(profile.id.as_str());
-            let meta = format!(
-                "{} 个节点 · 更新于 {}",
-                profile.proxies,
-                ago_text(profile.updated_at)
-            );
-
-            let mut actions: Vec<AnyElement> = Vec::new();
-            if selected {
-                actions.push(
-                    typed("使用中", TypeRole::LabelLarge)
-                        .text_color(color(ColorRole::PRIMARY))
-                        .into_any_element(),
+        let rows = self
+            .profiles
+            .iter()
+            .enumerate()
+            .map(|(i, profile)| {
+                let selected =
+                    self.settings.selected_profile.as_deref() == Some(profile.id.as_str());
+                let updating = self.updating_profile.as_deref() == Some(profile.id.as_str());
+                let name = cell(
+                    Col::Rest(260.),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(rem(16.))
+                        .child(tinted_icon(
+                            symbol("cloud_sync", true),
+                            TINTS[i % TINTS.len()],
+                            rem(40.),
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(rem(2.))
+                                .child(name_line(
+                                    TypeRole::BodyLarge,
+                                    ColorRole::ON_SURFACE,
+                                    profile.name.clone(),
+                                ))
+                                .child(text(
+                                    TypeRole::BodyMedium,
+                                    ColorRole::ON_SURFACE_VARIANT,
+                                    format!("{} 个节点", profile.proxies),
+                                )),
+                        ),
                 );
-            } else {
-                actions.push(
-                    material_button(("apply-profile", i), ButtonVariant::Tonal)
-                        .button_size(ButtonSize::Small)
-                        .child("应用")
-                        .on_click(click_action(cx, move |this| this.apply_profile(i)))
-                        .into_any_element(),
+                let updated = ago_text(profile.updated_at);
+                // In a flex row the control hugs its label instead of
+                // filling the column.
+                let state = cell(
+                    Col::Fixed(124.),
+                    div().flex().items_center().child(if selected {
+                        pill("使用中", ColorRole::PRIMARY, ColorRole::ON_PRIMARY).into_any_element()
+                    } else {
+                        material_button(("apply-profile", i), ButtonVariant::Tonal)
+                            .button_size(ButtonSize::Small)
+                            .label("应用")
+                            .on_click(click_action(cx, move |this| this.apply_profile(i)))
+                            .into_any_element()
+                    }),
                 );
-            }
-            actions.push(
-                IconButton::new(("refresh-profile", i), icon("refresh"), "更新订阅")
-                    .variant(IconButtonVariant::Standard)
-                    .disabled(updating)
-                    .on_click(click_action(cx, move |this| this.update_profile(i)))
-                    .into_any_element(),
-            );
-            actions.push(
-                IconButton::new(("delete-profile", i), icon("delete"), "删除订阅")
-                    .variant(IconButtonVariant::Outlined)
+                let update = IconButton::new(
+                    ("refresh-profile", i),
+                    symbol("refresh", false),
+                    "更新订阅",
+                )
+                .disabled(updating)
+                    .on_click(click_action(cx, move |this| this.update_profile(i)));
+                let update = MaterialTooltip::plain(
+                    ("refresh-profile-tip", i),
+                    if updating { "正在更新…" } else { "更新订阅" },
+                )
+                .trigger(update);
+                let delete = IconButton::new(
+                    ("delete-profile", i),
+                    symbol("delete", false),
+                    "删除订阅",
+                )
+                .tone(ButtonTone::Danger)
                     .on_click(click_action(cx, move |this| {
                         let next = this.profiles.get(i).cloned();
                         this.confirm_delete = next;
-                    }))
-                    .into_any_element(),
-            );
-
-            list_children.push(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(rem(12.))
-                    .w_full()
-                    .py(rem(6.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(rem(2.))
-                            .flex_1()
-                            .min_w(rem(220.))
-                            .child(typed(profile.name.clone(), TypeRole::TitleMedium))
-                            .child(caption(meta)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(rem(6.))
-                            .children(actions),
-                    )
-                    .into_any_element(),
-            );
-            if i + 1 < profiles.len() {
-                list_children
-                    .push(MaterialDivider::new(("profile-divider", i)).into_any_element());
-            }
-        }
-        els.push(section("我的订阅", list_children));
-
-        page_column(els)
+                    }));
+                let actions = cell(
+                    Col::Fixed(108.),
+                    div().flex().items_center().gap(rem(4.)).child(update).child(delete),
+                );
+                let tint = selected.then(|| color(ColorRole::SECONDARY_CONTAINER).opacity(0.5));
+                table_row(
+                    vec![
+                        name.into_any_element(),
+                        cell(
+                            Col::Fixed(120.),
+                            text(TypeRole::BodyMedium, ColorRole::ON_SURFACE_VARIANT, updated),
+                        )
+                        .into_any_element(),
+                        state.into_any_element(),
+                        actions.into_any_element(),
+                    ],
+                    72.,
+                    tint,
+                )
+                .into_any_element()
+            })
+            .collect();
+        els.push(section_label(format!("{} 个订阅", self.profiles.len())).into_any_element());
+        els.push(table(header, rows).into_any_element());
+        els.push(
+            footnote("切换订阅会热重载内核；更新会重新下载订阅并统计节点数。").into_any_element(),
+        );
+        els
     }
 }

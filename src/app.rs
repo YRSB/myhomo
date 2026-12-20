@@ -172,6 +172,8 @@ pub(crate) struct LogLine {
 pub(crate) struct Scrolls {
     pub home: ScrollHandle,
     pub groups: ScrollHandle,
+    /// The horizontal strip of group tabs on the paged proxy groups page.
+    pub groups_tabs: ScrollHandle,
     pub profiles: ScrollHandle,
     /// 订阅页内：配置文件查看/编辑、配置提供者、运行时配置。
     pub profile_config: ScrollHandle,
@@ -288,7 +290,11 @@ pub struct Myhomo {
     pub(crate) proxies_loaded: bool,
     /// The groups in the order the subscription lists them.
     pub(crate) group_order: Vec<String>,
-    pub(crate) collapsed_groups: HashSet<String>,
+    /// Groups the user has unfolded on the proxy groups page. They start
+    /// collapsed.
+    pub(crate) expanded_groups: HashSet<String>,
+    /// The group selected on the paged (tab) view of the proxy groups page.
+    pub(crate) groups_tab: String,
     pub(crate) rules: Vec<RuleItem>,
     pub(crate) rules_loaded: bool,
     /// The rule sets the rules refer to, in the order the rules first use them.
@@ -320,6 +326,8 @@ pub struct Myhomo {
     pub(crate) testing_nodes: HashSet<String>,
     /// 等待轮到测速的代理组。
     group_test_queue: Vec<String>,
+    /// 本轮“全部测速”已经测过的叶子节点，避免同一节点被多个组重复测速。
+    all_tested: HashSet<String>,
 
     pub(crate) importing: bool,
     pub(crate) updating_profile: Option<String>,
@@ -450,7 +458,8 @@ impl Myhomo {
             proxies: HashMap::new(),
             proxies_loaded: false,
             group_order: Vec::new(),
-            collapsed_groups: HashSet::new(),
+            expanded_groups: HashSet::new(),
+            groups_tab: String::new(),
             rules: Vec::new(),
             rules_loaded: false,
             rule_providers: Vec::new(),
@@ -471,6 +480,7 @@ impl Myhomo {
             testing: HashSet::new(),
             testing_nodes: HashSet::new(),
             group_test_queue: Vec::new(),
+            all_tested: HashSet::new(),
             importing: false,
             updating_profile: None,
             profile_error: None,
@@ -1042,23 +1052,34 @@ impl Myhomo {
         if self.testing_nodes.contains(&leaf) {
             return;
         }
-        let probeable = self
-            .proxies
-            .get(&leaf)
-            .is_some_and(|info| !is_group(info) && !unprobeable_kind(&info.kind));
-        if !probeable {
+        let Some(info) = self.proxies.get(member).or_else(|| self.proxies.get(&leaf)) else {
+            return;
+        };
+        let group_member = is_group(info);
+        if !group_member && unprobeable_kind(&info.kind) {
             return;
         }
         let Some(api) = self.core.api() else {
             self.show_snackbar("内核未运行，无法测速");
             return;
         };
-        let url = self.group_test_url(group);
+        // 组类型的卡片直接测该组（内核会测它当前拨号的节点）；结果仍记在
+        // 最终叶子节点上，供卡片上的延迟显示使用。
+        let target = if group_member {
+            member.to_string()
+        } else {
+            leaf.clone()
+        };
+        let url = if group_member {
+            self.group_test_url(member)
+        } else {
+            self.group_test_url(group)
+        };
         self.testing_nodes.insert(leaf.clone());
         let tx = self.core.events.clone();
         std::thread::spawn(move || {
             // 超时或失败记为 0：界面显示“超时”，隐藏超时开关据此过滤。
-            let delay = api.proxy_delay(&leaf, &url, DELAY_TIMEOUT_MS).unwrap_or(0);
+            let delay = api.proxy_delay(&target, &url, DELAY_TIMEOUT_MS).unwrap_or(0);
             send_event(&tx, CoreEvent::NodeDelay { name: leaf, delay });
         });
     }
@@ -1068,15 +1089,23 @@ impl Myhomo {
     /// 不用 `/group/{name}/delay`：后者会把自动测速组的首选节点清掉，
     /// 也不会报告超时的节点。
     pub(crate) fn test_group_delay(&mut self, group: String) {
+        self.test_group_delay_inner(group, false);
+    }
+
+    fn test_group_delay_inner(&mut self, group: String, batch: bool) {
         if self.testing.contains(&group) {
             return;
         }
         if !self.kernel_running {
-            self.show_snackbar("内核未运行，无法测速");
+            if !batch {
+                self.show_snackbar("内核未运行，无法测速");
+            }
             return;
         }
         let Some(api) = self.core.api() else {
-            self.show_snackbar("内核未运行，无法测速");
+            if !batch {
+                self.show_snackbar("内核未运行，无法测速");
+            }
             return;
         };
         let Some(info) = self.proxies.get(&group) else {
@@ -1088,13 +1117,21 @@ impl Myhomo {
             let probeable = self
                 .proxies
                 .get(&leaf)
-                .is_some_and(|info| !is_group(info) && !unprobeable_kind(&info.kind));
-            if probeable && !targets.contains(&leaf) {
+                .is_some_and(|info| is_group(info) || !unprobeable_kind(&info.kind));
+            // 全部测速时不同代理组常共享同一节点，每个叶子节点只测一次。
+            if probeable
+                && !targets.contains(&leaf)
+                && !(batch
+                    && (self.all_tested.contains(&leaf)
+                        || self.testing_nodes.contains(&leaf)))
+            {
                 targets.push(leaf);
             }
         }
         if targets.is_empty() {
-            self.show_snackbar("这个代理组没有可测速的节点");
+            if !batch {
+                self.show_snackbar("这个代理组没有可测速的节点");
+            }
             return;
         }
         let url = self.group_test_url(&group);
@@ -1133,9 +1170,10 @@ impl Myhomo {
         });
     }
 
-    /// 测速当前列表中的全部代理组，一组接一组。
+    /// 测速当前列表中的全部代理组，一组接一组；同一个叶子节点只测一次。
     pub(crate) fn test_all_groups(&mut self, cx: &mut Context<Self>) {
         let query = self.proxies_query.read(cx).value().to_lowercase();
+        self.all_tested.clear();
         self.group_test_queue = self
             .proxy_groups()
             .into_iter()
@@ -1150,16 +1188,17 @@ impl Myhomo {
             let Some(name) = (!self.group_test_queue.is_empty())
                 .then(|| self.group_test_queue.remove(0))
             else {
+                self.all_tested.clear();
                 break;
             };
-            self.test_group_delay(name);
+            self.test_group_delay_inner(name, true);
         }
         cx.notify();
     }
 
     pub(crate) fn toggle_group(&mut self, group: &str, cx: &mut Context<Self>) {
-        if !self.collapsed_groups.remove(group) {
-            self.collapsed_groups.insert(group.to_owned());
+        if !self.expanded_groups.remove(group) {
+            self.expanded_groups.insert(group.to_owned());
         }
         cx.notify();
     }
@@ -1643,6 +1682,7 @@ impl Myhomo {
                 self.testing.clear();
                 self.testing_nodes.clear();
                 self.group_test_queue.clear();
+                self.all_tested.clear();
                 self.load_group_order();
                 if self.settings.system_proxy {
                     if let Err(e) = system_proxy::apply(true, self.settings.mixed_port) {
@@ -1666,6 +1706,7 @@ impl Myhomo {
                 self.testing.clear();
                 self.testing_nodes.clear();
                 self.group_test_queue.clear();
+                self.all_tested.clear();
                 self.show_snackbar(format!("内核启动失败：{}", truncate(&message, 120)));
             }
             CoreEvent::KernelStopped { message } => {
@@ -1684,6 +1725,7 @@ impl Myhomo {
                 self.testing.clear();
                 self.testing_nodes.clear();
                 self.group_test_queue.clear();
+                self.all_tested.clear();
                 self.rate_down = 0.;
                 self.rate_up = 0.;
                 self.traffic_mark = None;
@@ -1845,6 +1887,7 @@ impl Myhomo {
             }
             CoreEvent::NodeDelay { name, delay } => {
                 self.testing_nodes.remove(&name);
+                self.all_tested.insert(name.clone());
                 self.delays.insert(name, delay);
                 notify = self.page == "groups";
             }
@@ -1852,6 +1895,7 @@ impl Myhomo {
                 self.testing.remove(&group);
                 for (name, delay) in results {
                     self.testing_nodes.remove(&name);
+                    self.all_tested.insert(name.clone());
                     self.delays.insert(name, delay);
                 }
                 self.run_next_group_test(cx);
@@ -1867,6 +1911,7 @@ impl Myhomo {
                 self.testing.clear();
                 self.testing_nodes.clear();
                 self.group_test_queue.clear();
+                self.all_tested.clear();
                 self.load_group_order();
                 self.show_snackbar("配置已重新加载");
                 self.refresh_all();

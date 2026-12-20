@@ -28,10 +28,14 @@ pub struct Settings {
     pub auto_start: bool,
     /// 导航栏在宽窗口中展开显示文字。
     pub rail_expanded: bool,
+    /// 代理组页显示形式：`list`（手风琴列表）或 `tab`（分组标签分页）。
+    pub group_view: String,
     /// 代理组页节点排序：`default`、`delay` 或 `name`。
     pub group_sort: String,
     /// 代理组页隐藏测速超时的节点。
     pub hide_timeout: bool,
+    /// 代理组页显示配置里标记为 hidden 的代理组。
+    pub show_hidden_groups: bool,
 }
 
 impl Default for Settings {
@@ -52,8 +56,10 @@ impl Default for Settings {
             selected_profile: None,
             auto_start: true,
             rail_expanded: false,
+            group_view: "list".into(),
             group_sort: "default".into(),
             hide_timeout: false,
+            show_hidden_groups: false,
         }
     }
 }

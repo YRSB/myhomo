@@ -448,8 +448,10 @@ pub fn page_body(
 }
 
 /// [`page_body`] whose every item is a direct child of the scroll area,
-/// inset the same way. The handle knows where each item lies, so
-/// `scroll_to_item` can bring one into view.
+/// inset horizontally the same way. Vertical spacing belongs to each item,
+/// so related items (e.g. rows of one grid) can share a continuous surface.
+/// The handle knows where each item lies, so `scroll_to_item` can bring one
+/// into view.
 pub fn page_body_items(
     handle: &ScrollHandle,
     items: impl IntoIterator<Item = AnyElement>,
@@ -462,11 +464,7 @@ pub fn page_body_items(
         .track_scroll(handle)
         .overflow_y_scroll()
         .children(items.into_iter().map(|item| {
-            div()
-                .w_full()
-                .px(rem(PAGE_PAD))
-                .pt(rem(16.))
-                .child(item)
+            div().w_full().px(rem(PAGE_PAD)).child(item)
         }))
         .child(div().h(rem(16.)));
     div()
@@ -638,50 +636,6 @@ pub fn delay_text(delay: Option<u32>) -> String {
         Some(ms) => format!("{ms} ms"),
     }
 }
-
-/// A latency as the tables show it: the milliseconds, then a bar comparing
-/// them on a scale of `slowest` (when `bar`).
-pub fn latency(delay: Option<u32>, slowest: u32, bar: bool) -> Div {
-    // A measured figure wears its health's colour; an unmeasured one stays
-    // quiet.
-    let ink = match delay {
-        None => ColorRole::ON_SURFACE_VARIANT,
-        Some(ms) => latency_role(Some(ms)),
-    };
-    let mut cell = div().flex().flex_none().items_center().gap(rem(12.)).child(
-        latin(text(TypeRole::BodyMedium, ink, delay_text(delay)))
-            .flex_none()
-            .whitespace_nowrap()
-            .w(rem(64.)),
-    );
-    if bar {
-        cell = cell.child(
-            div()
-                .w(rem(72.))
-                .h(rem(4.))
-                .rounded_full()
-                .bg(color(ColorRole::SURFACE_CONTAINER_HIGHEST))
-                .when_some(delay.filter(|ms| *ms > 0), |track, ms| {
-                    let fraction = (ms as f32 / slowest.max(1) as f32).clamp(0.04, 1.);
-                    track.child(
-                        div()
-                            .h_full()
-                            .w(relative(fraction))
-                            .rounded_full()
-                            .bg(color(latency_role(Some(ms)))),
-                    )
-                }),
-        );
-    }
-    cell
-}
-
-/// The width of the text of a [`latency`], for a column header to line up.
-pub const LATENCY_TEXT: f32 = 64.;
-/// The width of a [`latency`]'s bar.
-pub const LATENCY_BAR: f32 = 72.;
-/// The gap between the two.
-pub const LATENCY_GAP: f32 = 12.;
 
 // Ordering.
 

@@ -36,6 +36,13 @@ pub struct Settings {
     pub hide_timeout: bool,
     /// 代理组页显示配置里标记为 hidden 的代理组。
     pub show_hidden_groups: bool,
+    /// 上次窗口的位置与大小（逻辑像素）；缺少时居中打开。
+    pub window_x: Option<f32>,
+    pub window_y: Option<f32>,
+    pub window_width: Option<f32>,
+    pub window_height: Option<f32>,
+    /// 上次窗口是否最大化。
+    pub window_maximized: bool,
 }
 
 impl Default for Settings {
@@ -60,6 +67,11 @@ impl Default for Settings {
             group_sort: "default".into(),
             hide_timeout: false,
             show_hidden_groups: false,
+            window_x: None,
+            window_y: None,
+            window_width: None,
+            window_height: None,
+            window_maximized: false,
         }
     }
 }

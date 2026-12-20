@@ -348,6 +348,11 @@ pub struct Myhomo {
     pub(crate) scrolls: Scrolls,
     /// The floating rail, which holds the focus while it is open.
     rail_focus: FocusHandle,
+    /// 窗口位置与大小有变化，等待合并写入设置文件。
+    window_geom_dirty: bool,
+    window_geom_scheduled: bool,
+    /// 触屏指针监听，随视图存活。
+    _touch_hook: crate::backend::touch::TouchHook,
 
     _subs: Vec<Subscription>,
 }
@@ -411,6 +416,7 @@ impl Myhomo {
             }),
         ];
 
+        let touch_hook = crate::backend::touch::attach(window, cx);
         let mut this = Self {
             focus: cx.focus_handle(),
             page: "home",
@@ -493,8 +499,23 @@ impl Myhomo {
             pane_shown: None,
             scrolls: Scrolls::default(),
             rail_focus: cx.focus_handle(),
+            window_geom_dirty: false,
+            window_geom_scheduled: false,
+            _touch_hook: touch_hook,
             _subs: subs,
         };
+
+        let geom_sub = cx.observe_window_bounds(window, |this, window, cx| {
+            this.remember_window_bounds(window, cx, false);
+        });
+        this._subs.push(geom_sub);
+        let view = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.remember_window_bounds(window, cx, true);
+            });
+            true
+        });
 
         cx.spawn(async move |this, cx| {
             while let Ok(event) = rx.recv().await {
@@ -608,6 +629,69 @@ impl Myhomo {
     pub(crate) fn persist_settings(&mut self) {
         if let Err(e) = save_settings(&self.core.data_dir, &self.settings) {
             self.show_snackbar(e);
+        }
+    }
+
+    /// 记下窗口当前的位置与大小，供下次启动恢复；`save_now` 用于关闭前立即落盘，
+    /// 平时合并移动/缩放过程中的连续变化，稍后再写设置文件。
+    pub(crate) fn remember_window_bounds(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        save_now: bool,
+    ) {
+        // 最小化时窗口放置会报告普通位置，不应覆盖此前保存的最大化状态。
+        if !window.is_visible() || window_is_minimized(window) {
+            return;
+        }
+        let (bounds, maximized) = match window.window_bounds() {
+            WindowBounds::Windowed(bounds) => (bounds, false),
+            WindowBounds::Maximized(bounds) => (bounds, true),
+            WindowBounds::Fullscreen(bounds) => (bounds, false),
+        };
+        let x = bounds.origin.x.as_f32();
+        let y = bounds.origin.y.as_f32();
+        let width = bounds.size.width.as_f32();
+        let height = bounds.size.height.as_f32();
+        if ![x, y, width, height].iter().all(|value| value.is_finite()) {
+            return;
+        }
+        let changed = self.settings.window_x != Some(x)
+            || self.settings.window_y != Some(y)
+            || self.settings.window_width != Some(width)
+            || self.settings.window_height != Some(height)
+            || self.settings.window_maximized != maximized;
+        if !changed {
+            if save_now && self.window_geom_dirty {
+                self.window_geom_dirty = false;
+                self.persist_settings();
+            }
+            return;
+        }
+        self.settings.window_x = Some(x);
+        self.settings.window_y = Some(y);
+        self.settings.window_width = Some(width);
+        self.settings.window_height = Some(height);
+        self.settings.window_maximized = maximized;
+        self.window_geom_dirty = true;
+        if save_now {
+            self.window_geom_dirty = false;
+            self.persist_settings();
+        } else if !self.window_geom_scheduled {
+            self.window_geom_scheduled = true;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(400))
+                    .await;
+                let _ = this.update(cx, |this, _| {
+                    this.window_geom_scheduled = false;
+                    if this.window_geom_dirty {
+                        this.window_geom_dirty = false;
+                        this.persist_settings();
+                    }
+                });
+            })
+            .detach();
         }
     }
 
@@ -2529,6 +2613,19 @@ fn window_hwnd(window: &Window) -> isize {
 #[cfg(not(windows))]
 fn window_hwnd(_window: &Window) -> isize {
     0
+}
+
+/// 窗口最小化时 `window_bounds()` 报的是恢复后的普通位置，不应当作当前几何保存。
+#[cfg(windows)]
+fn window_is_minimized(window: &Window) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsIconic;
+    let hwnd = window_hwnd(window);
+    hwnd != 0 && unsafe { IsIconic(hwnd as _) } != 0
+}
+
+#[cfg(not(windows))]
+fn window_is_minimized(_window: &Window) -> bool {
+    false
 }
 
 impl Render for Myhomo {

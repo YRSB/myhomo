@@ -96,6 +96,7 @@ fn main() {
             gpui_kit_material::init(cx);
             set_motion_scheme(MotionScheme::Expressive);
             std::mem::forget(cx.on_app_quit(|_| {
+                backend::tray::shutdown();
                 backend::shutdown();
                 async {}
             }));

@@ -353,6 +353,8 @@ pub struct Myhomo {
     window_geom_scheduled: bool,
     /// 触屏指针监听，随视图存活。
     _touch_hook: crate::backend::touch::TouchHook,
+    /// 主窗口的托盘钩子：最小化改为隐藏到托盘。
+    _tray_hook: crate::backend::tray::TrayHook,
 
     _subs: Vec<Subscription>,
 }
@@ -417,6 +419,7 @@ impl Myhomo {
         ];
 
         let touch_hook = crate::backend::touch::attach(window, cx);
+        let tray_hook = crate::backend::tray::attach(window);
         let mut this = Self {
             focus: cx.focus_handle(),
             page: "home",
@@ -502,6 +505,7 @@ impl Myhomo {
             window_geom_dirty: false,
             window_geom_scheduled: false,
             _touch_hook: touch_hook,
+            _tray_hook: tray_hook,
             _subs: subs,
         };
 
@@ -514,8 +518,32 @@ impl Myhomo {
             let _ = view.update(cx, |this, cx| {
                 this.remember_window_bounds(window, cx, true);
             });
-            true
+            // 关闭按钮与 Alt+F4 都只隐藏到托盘；退出由托盘菜单或系统注销触发。
+            crate::backend::tray::hide_window(window);
+            false
         });
+
+        let tray_events = crate::backend::tray::start();
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(event) = tray_events.recv().await {
+                match event {
+                    crate::backend::tray::TrayEvent::Show => {
+                        let _ = cx.update(|window, _| crate::backend::tray::show_window(window));
+                    }
+                    crate::backend::tray::TrayEvent::Quit => {
+                        let _ = cx.update(|window, app| {
+                            let _ = this.update(app, |this, cx| {
+                                this.remember_window_bounds(window, cx, true);
+                                this.persist_settings();
+                            });
+                            app.quit();
+                        });
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
 
         cx.spawn(async move |this, cx| {
             while let Ok(event) = rx.recv().await {

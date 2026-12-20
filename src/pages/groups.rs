@@ -93,17 +93,16 @@ fn member_kind_label(info: Option<&ProxyInfo>) -> String {
     }
 }
 
-/// A group's second line: what it currently dials through, and its size.
+/// A group's second line: its type and current choice, in the same short
+/// English terms the node cards use. Its latency follows this and the group
+/// size closes the line.
 fn group_summary(group: &Group) -> String {
-    let current = match group.pinned() {
-        Some(name) => format!("首选：{name}"),
-        None => match (group.kind.as_str(), group.now.as_deref()) {
-            ("LoadBalance", _) => "均衡分配".to_string(),
-            ("Selector", now) => format!("当前：{}", now.unwrap_or("—")),
-            (_, now) => format!("自动选择：{}", now.unwrap_or("—")),
-        },
-    };
-    format!("{current} · {} 个节点", group.members.len())
+    let label = group_type_label(&group.kind);
+    match group.pinned().or(group.now.as_deref()) {
+        Some(name) => format!("{label}: {name}"),
+        None if group.kind == "LoadBalance" => label.to_string(),
+        None => format!("{label}: —"),
+    }
 }
 
 impl Myhomo {
@@ -176,16 +175,16 @@ impl Myhomo {
         groups
     }
 
-    /// A node's last measured latency: this session's test of the leaf it
-    /// resolves to, else the kernel's own history.
+    /// A node's last measured latency: the leaf's latest entry in the
+    /// kernel's history (this session's tests write there at once); a leaf
+    /// the kernel does not list falls back to the local record.
     fn node_delay(&self, member: &str) -> Option<u32> {
         let leaf = self.resolve_leaf(member);
-        self.delays.get(&leaf).copied().or_else(|| {
-            self.proxies
-                .get(&leaf)
-                .and_then(|info| info.history.last())
-                .map(|h| h.delay)
-        })
+        self.proxies
+            .get(&leaf)
+            .and_then(|info| info.history.last())
+            .map(|h| h.delay)
+            .or_else(|| self.delays.get(&leaf).copied())
     }
 
     /// The members a group shows for `query`: filtered by search, minus
@@ -263,7 +262,11 @@ impl Myhomo {
             div()
                 .w(rem(280.))
                 .max_w_full()
-                .child(field)
+                .child(input_context_menu(
+                    "input-menu-proxy-search",
+                    self.proxies_query.clone(),
+                    field,
+                ))
                 .into_any_element(),
         );
 
@@ -1028,11 +1031,59 @@ impl Myhomo {
                                         ColorRole::ON_SECONDARY_CONTAINER,
                                     )),
                             )
-                            .child(line(
-                                TypeRole::BodySmall,
-                                ColorRole::ON_SURFACE_VARIANT,
-                                group_summary(group),
-                            )),
+                            .child({
+                                let delay = group
+                                    .pinned()
+                                    .or(group.now.as_deref())
+                                    .map(|target| self.node_delay(target));
+                                let mut row = div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(rem(6.))
+                                    .child(
+                                        div().min_w_0().child(latin(line(
+                                            TypeRole::BodySmall,
+                                            ColorRole::ON_SURFACE_VARIANT,
+                                            group_summary(group),
+                                        ))),
+                                    );
+                                if let Some(delay) = delay {
+                                    let ink = match delay {
+                                        None => ColorRole::ON_SURFACE_VARIANT,
+                                        Some(ms) => latency_role(Some(ms)),
+                                    };
+                                    row = row
+                                        .child(
+                                            text(TypeRole::BodySmall, ColorRole::OUTLINE, "·")
+                                                .flex_none()
+                                                .whitespace_nowrap(),
+                                        )
+                                        .child(
+                                            latin(text(
+                                                TypeRole::LabelMedium,
+                                                ink,
+                                                delay_text(delay),
+                                            ))
+                                            .flex_none()
+                                            .whitespace_nowrap(),
+                                        );
+                                }
+                                row
+                                    .child(
+                                        text(TypeRole::BodySmall, ColorRole::OUTLINE, "·")
+                                            .flex_none()
+                                            .whitespace_nowrap(),
+                                    )
+                                    .child(
+                                        text(
+                                            TypeRole::BodySmall,
+                                            ColorRole::ON_SURFACE_VARIANT,
+                                            format!("{} 个节点", group.members.len()),
+                                        )
+                                        .flex_none()
+                                        .whitespace_nowrap(),
+                                    )
+                            }),
                     ),
             )
             .child(controls);

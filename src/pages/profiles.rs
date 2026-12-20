@@ -486,7 +486,11 @@ impl Myhomo {
                                 error,
                             ))
                         })
-                        .child(editor)
+                        .child(input_context_menu(
+                            "input-menu-profile-editor",
+                            self.editor_text.clone(),
+                            editor,
+                        ))
                         .child(footnote(
                             "保存前会用内嵌内核预检；若当前正在使用该配置且内核运行中，保存后会立即热重载。",
                         )),

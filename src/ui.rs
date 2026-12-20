@@ -395,8 +395,18 @@ pub fn page_header(
             ColorRole::ON_SURFACE,
             title,
         )))
-        // The actions wrap together.
-        .child(div().flex().items_center().gap(rem(8.)).children(actions))
+        // The actions wrap together, and inside themselves when the pane is
+        // too narrow for one line.
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(rem(8.))
+                .min_w_0()
+                .max_w_full()
+                .children(actions),
+        )
 }
 
 /// Whether a page has been scrolled under its header.
@@ -976,6 +986,115 @@ pub fn theme_dot_icon(place: usize, mode: ThemeMode, size: f32) -> Icon {
         .color(theme_primary(place, mode))
 }
 
+/// Wraps a text field with the app's Material context menu instead of the
+/// native OS menu, offering cut, copy, paste and select all.
+pub fn input_context_menu<M: gpui_kit::base::input::InputModeKind + 'static>(
+    id: &'static str,
+    state: Entity<gpui_kit::base::input::InputBaseState<M>>,
+    field: impl IntoElement + 'static,
+) -> Div {
+    let menu_state = state.clone();
+    let menu_id = format!("{id}-items");
+    let handle = ContextMenuHandle::default();
+    let follow_handle = handle.clone();
+    let follow_input = state.clone();
+    let menu = MaterialContextMenu::new(id, move |window, cx| {
+        if follow_handle.is_open(cx) {
+            let input = follow_input.read(cx);
+            let input_focus = input.presentation().focus_handle().clone();
+            if window.focused(cx).as_ref() == Some(&input_focus) {
+                follow_menu_focus(window, follow_input.clone(), follow_handle.clone(), 0);
+            }
+        }
+        let input = menu_state.read(cx);
+        let capabilities = input.context_menu_capabilities();
+        let editable = capabilities.is_editable();
+        let copyable = capabilities.is_copyable();
+        let selectable = !input.value().is_empty() && input.selected_value() != input.value();
+        let focus = input.presentation().focus_handle().clone();
+
+        let cut_state = menu_state.clone();
+        let cut_focus = focus.clone();
+        let copy_state = menu_state.clone();
+        let copy_focus = focus.clone();
+        let paste_state = menu_state.clone();
+        let paste_focus = focus.clone();
+        let all_state = menu_state.clone();
+        let all_focus = focus.clone();
+
+        MaterialMenu::new(menu_id.clone())
+            .item(
+                MaterialMenuItem::new("剪切")
+                    .leading(symbol("content_cut", false))
+                    .trailing_text("Ctrl+X")
+                    .disabled(!(editable && copyable))
+                    .on_click(move |_, window, cx| {
+                        cut_state.update(cx, |input, cx| input.focus(window, cx));
+                        cut_focus.dispatch_action(&gpui_kit::base::input::Cut, window, cx);
+                    }),
+            )
+            .item(
+                MaterialMenuItem::new("复制")
+                    .leading(symbol("content_copy", false))
+                    .trailing_text("Ctrl+C")
+                    .disabled(!copyable)
+                    .on_click(move |_, window, cx| {
+                        copy_state.update(cx, |input, cx| input.focus(window, cx));
+                        copy_focus.dispatch_action(&gpui_kit::base::input::Copy, window, cx);
+                    }),
+            )
+            .item(
+                MaterialMenuItem::new("粘贴")
+                    .leading(symbol("content_paste", false))
+                    .trailing_text("Ctrl+V")
+                    .disabled(!editable)
+                    .on_click(move |_, window, cx| {
+                        paste_state.update(cx, |input, cx| input.focus(window, cx));
+                        paste_focus.dispatch_action(&gpui_kit::base::input::Paste, window, cx);
+                    }),
+            )
+            .item(
+                MaterialMenuItem::new("全选")
+                    .leading(symbol("select_all", false))
+                    .trailing_text("Ctrl+A")
+                    .disabled(!selectable)
+                    .on_click(move |_, window, cx| {
+                        all_state.update(cx, |input, cx| input.focus(window, cx));
+                        all_focus.dispatch_action(&gpui_kit::base::input::SelectAll, window, cx);
+                    }),
+            )
+    })
+    .handle(&handle);
+    div().relative().child(field).child(menu)
+}
+
+/// Keeps the input's selected text highlighted while the context menu owns
+/// focus: wait for the popup to take focus over the next frames, then make it
+/// the input's selection focus.
+fn follow_menu_focus<M: gpui_kit::base::input::InputModeKind + 'static>(
+    window: &mut Window,
+    input: Entity<gpui_kit::base::input::InputBaseState<M>>,
+    handle: ContextMenuHandle,
+    attempts: usize,
+) {
+    window.on_next_frame(move |window, cx| {
+        if !handle.is_open(cx) {
+            return;
+        }
+        let input_focus = input.read(cx).presentation().focus_handle().clone();
+        let menu_focus = window
+            .focused(cx)
+            .filter(|focus| *focus != input_focus && attempts > 0);
+        if let Some(focus) = menu_focus {
+            if !input.read(cx).has_selection_focus(window, cx) {
+                input.update(cx, |input, cx| input.set_selection_focus(Some(focus), cx));
+            }
+        } else if attempts < 60 {
+            follow_menu_focus(window, input, handle, attempts + 1);
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1071,7 +1190,18 @@ mod tests {
             "progress_activity",
             "brightness_auto",
             "edit",
+            "save",
             "arrow_back",
+            "filter_alt",
+            "regular_expression",
+            "block",
+            "pause",
+            "pause_circle",
+            "content_cut",
+            "content_copy",
+            "content_paste",
+            "select_all",
+            "copy_all",
         ] {
             assert!(Symbol::named(name).is_some(), "{name}");
         }

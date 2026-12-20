@@ -4,6 +4,7 @@ pub mod file_dialog;
 pub mod helper;
 pub mod kernel;
 pub mod system_proxy;
+pub mod touch;
 
 pub fn shutdown() {
     kernel::stop_global();

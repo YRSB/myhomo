@@ -431,7 +431,8 @@ impl Core {
         drop(guard);
 
         spawn_logs(self.clone(), session, api.clone());
-        spawn_monitor(self.clone(), session, api);
+        spawn_monitor(self.clone(), session, api.clone());
+        spawn_proxy_monitor(self.clone(), session, api);
         spawn_watchdog(self.clone(), session);
     }
 
@@ -487,6 +488,27 @@ fn spawn_monitor(core: Arc<Core>, session: u64, api: Api) {
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(250));
+            }
+        }
+    });
+}
+
+/// 定期读取 `/proxies`，让界面跟上内核自动测速组（如按 `interval`
+/// 定时测速的 url-test）更新后的延迟历史和当前节点。
+fn spawn_proxy_monitor(core: Arc<Core>, session: u64, api: Api) {
+    std::thread::spawn(move || {
+        while core.session.load(Ordering::SeqCst) == session {
+            for _ in 0..12 {
+                if core.session.load(Ordering::SeqCst) != session {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            if let Ok(proxies) = api.proxies() {
+                if core.session.load(Ordering::SeqCst) != session {
+                    return;
+                }
+                core.emit(CoreEvent::Proxies(proxies));
             }
         }
     });

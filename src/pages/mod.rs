@@ -1,7 +1,7 @@
 mod connections;
 mod groups;
 mod home;
-mod logs;
+pub(crate) mod logs;
 mod profiles;
 mod rules;
 mod settings;

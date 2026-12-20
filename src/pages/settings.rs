@@ -267,56 +267,132 @@ impl Myhomo {
             ));
         }
 
-        // Each port on a row of its own in a segmented list, its field at
-        // the trailing edge; the two are saved together below.
-        let ports = segment_rows(vec![
-            setting_row(
-                "swap_horiz",
-                "混合代理端口",
-                Some("HTTP / SOCKS 混合端口".into()),
-                Some(
-                    TextField::new("mixed-port", &self.mixed_port_input)
-                        .variant(TextFieldVariant::Outlined)
-                        .density(TextFieldDensity::Compact)
-                        .input_type(TextFieldInputType::Number)
-                        .placeholder("1–65535")
-                        .w(rem(140.))
-                        .into_any_element(),
+        // Ports are read-only rows until edited; editing shows both fields
+        // and a third row carrying cancel and save.
+        let ports = if self.ports_editing {
+            let mixed_field = input_context_menu(
+                "input-menu-mixed-port",
+                self.mixed_port_input.clone(),
+                TextField::new("mixed-port", &self.mixed_port_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .input_type(TextFieldInputType::Number)
+                    .placeholder("1–65535")
+                    .w(rem(140.)),
+            )
+            .into_any_element();
+            let controller_field = input_context_menu(
+                "input-menu-controller-port",
+                self.controller_port_input.clone(),
+                TextField::new("controller-port", &self.controller_port_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .input_type(TextFieldInputType::Number)
+                    .placeholder("1–65535")
+                    .w(rem(140.)),
+            )
+            .into_any_element();
+            group(vec![
+                setting_row(
+                    "swap_horiz",
+                    "混合代理端口",
+                    Some("HTTP / SOCKS 混合端口".into()),
+                    Some(mixed_field),
                 ),
-            ),
-            setting_row(
-                "settings_ethernet",
-                "控制端口",
-                Some("仅监听 127.0.0.1".into()),
-                Some(
-                    TextField::new("controller-port", &self.controller_port_input)
-                        .variant(TextFieldVariant::Outlined)
-                        .density(TextFieldDensity::Compact)
-                        .input_type(TextFieldInputType::Number)
-                        .placeholder("1–65535")
-                        .w(rem(140.))
-                        .into_any_element(),
+                setting_row(
+                    "settings_ethernet",
+                    "控制端口",
+                    Some("仅监听 127.0.0.1".into()),
+                    Some(controller_field),
                 ),
-            ),
-        ]);
-        let mut ports_section = section("端口").child(ports).child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(rem(12.))
-                .child(footnote("修改端口后点击保存，内核会按新端口重启。"))
-                .child(
-                    material_button("apply-ports", ButtonVariant::Filled)
-                        .icon(icon("check", 18., ColorRole::ON_PRIMARY))
-                        .label("保存端口")
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.apply_ports(cx);
-                            cx.notify();
+                setting_row(
+                    "save",
+                    "保存端口",
+                    Some("保存后内核会按新端口重启。".into()),
+                    Some(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(rem(8.))
+                            .child(
+                                material_button("cancel-ports", ButtonVariant::Text)
+                                    .button_size(ButtonSize::Small)
+                                    .label("取消")
+                                    .on_click(cx.listener(
+                                        |this, _: &ClickEvent, window, cx| {
+                                            this.cancel_port_edit(window, cx);
+                                        },
+                                    )),
+                            )
+                            .child(
+                                material_button("apply-ports", ButtonVariant::Filled)
+                                    .button_size(ButtonSize::Small)
+                                    .icon(icon("check", 18., ColorRole::ON_PRIMARY))
+                                    .label("保存")
+                                    .on_click(cx.listener(
+                                        |this, _: &ClickEvent, _, cx| {
+                                            this.apply_ports(cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                            )
+                            .into_any_element(),
+                    ),
+                ),
+            ])
+        } else {
+            let trailing = |port: u16, edit: AnyElement| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(rem(4.))
+                    .child(
+                        mono(port.to_string())
+                            .flex_none()
+                            .min_w(rem(48.))
+                            .text_right()
+                            .text_color(color(ColorRole::ON_SURFACE_VARIANT)),
+                    )
+                    .child(edit)
+                    .into_any_element()
+            };
+            let mixed_edit = MaterialTooltip::plain("edit-mixed-port-tip", "编辑端口")
+                .trigger(
+                    IconButton::new("edit-mixed-port", symbol("edit", false), "编辑端口")
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.begin_port_edit(window, cx);
                         })),
+                )
+                .into_any_element();
+            let controller_edit =
+                MaterialTooltip::plain("edit-controller-port-tip", "编辑端口")
+                    .trigger(
+                        IconButton::new(
+                            "edit-controller-port",
+                            symbol("edit", false),
+                            "编辑端口",
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.begin_port_edit(window, cx);
+                        })),
+                    )
+                    .into_any_element();
+            group(vec![
+                setting_row(
+                    "swap_horiz",
+                    "混合代理端口",
+                    Some("HTTP / SOCKS 混合端口".into()),
+                    Some(trailing(self.settings.mixed_port, mixed_edit)),
                 ),
-        );
+                setting_row(
+                    "settings_ethernet",
+                    "控制端口",
+                    Some("仅监听 127.0.0.1".into()),
+                    Some(trailing(self.settings.controller_port, controller_edit)),
+                ),
+            ])
+        };
+        let mut ports_section = section("端口").child(ports);
         if let Some(error) = &self.port_error {
             ports_section = ports_section.child(notice_banner(
                 "settings-port-error",
@@ -332,6 +408,7 @@ impl Myhomo {
                 None,
                 Some(
                     MaterialSwitch::new("sw-auto-start", "启动应用时自动启动内核")
+                        .icons(SwitchIcons::Both)
                         .checked(self.settings.auto_start)
                         .on_change(cx.listener(|this, on: &bool, _, cx| {
                             this.settings.auto_start = *on;
@@ -347,6 +424,7 @@ impl Myhomo {
                 Some("监听 0.0.0.0，局域网设备可连接代理端口；修改后重启内核。".into()),
                 Some(
                     MaterialSwitch::new("sw-allow-lan", "允许局域网连接")
+                        .icons(SwitchIcons::Both)
                         .checked(self.settings.allow_lan)
                         .on_change(cx.listener(|this, on: &bool, _, cx| {
                             this.set_allow_lan(*on);
@@ -374,6 +452,7 @@ impl Myhomo {
                 ),
                 Some(
                     MaterialSwitch::new("sw-system-proxy", "系统代理")
+                        .icons(SwitchIcons::Both)
                         .checked(self.settings.system_proxy)
                         .on_change(cx.listener(|this, on: &bool, _, cx| {
                             this.set_system_proxy(*on);
@@ -433,6 +512,7 @@ impl Myhomo {
                 ),
                 Some(
                     MaterialSwitch::new("sw-tun", "TUN 模式")
+                        .icons(SwitchIcons::Both)
                         .checked(self.settings.tun)
                         .on_change(cx.listener(|this, on: &bool, window, cx| {
                             this.set_tun(*on, cx, window);

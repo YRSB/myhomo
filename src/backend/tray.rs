@@ -1,9 +1,8 @@
-//! Windows 系统托盘：应用没有托盘图标，关闭主窗口只能退出。
+//! Windows 系统托盘：关闭主窗口时隐藏到托盘，最小化保持普通最小化。
 //!
 //! 这里在独立线程上创建隐藏的消息窗口与通知区图标，右键菜单提供“显示主窗口”
-//! 与“退出”，左键点击恢复主窗口。窗口关闭或最小化到托盘由主窗口的窗口过程
-//! 子类处理：关闭时隐藏而非销毁，最小化时在 `WM_SIZE(SIZE_MINIMIZED)` 后
-//! 立即隐藏。托盘线程只负责系统窗口与菜单，通过通道把操作送回 GPUI。
+//! 与“退出”，左键点击恢复主窗口。关闭时隐藏而非销毁由主窗口的关闭回调处理。
+//! 托盘线程只负责系统窗口与菜单，通过通道把操作送回 GPUI。
 
 #[cfg(not(windows))]
 use gpui_kit::Window;
@@ -24,7 +23,6 @@ mod imp {
     use std::mem::size_of;
     use std::ptr::{null, null_mut};
     use std::slice;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{self, Sender};
     use std::sync::Mutex;
     use std::thread::{self, JoinHandle};
@@ -41,20 +39,20 @@ mod imp {
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Shell::{
-                DefSubclassProc, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
-                NOTIFYICONDATAW, RemoveWindowSubclass, SetWindowSubclass, Shell_NotifyIconW,
+                NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+                Shell_NotifyIconW,
             },
             WindowsAndMessaging::{
                 AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW,
                 DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW,
-                GetCursorPos, GetMessageW, GetWindowPlacement, ICONINFO, IDI_APPLICATION, LoadIconW,
-                MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
-                RegisterWindowMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED,
-                SetForegroundWindow, SetMenuDefaultItem, ShowWindowAsync, TPM_BOTTOMALIGN,
-                TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, UnregisterClassW,
-                WINDOWPLACEMENT, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY,
-                WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_SIZE, WNDCLASSEXW,
-                WS_OVERLAPPED, WPF_RESTORETOMAXIMIZED, HICON,
+                GetCursorPos, GetMessageW, GetWindowPlacement, ICONINFO, IDI_APPLICATION, IsIconic,
+                IsWindowVisible, LoadIconW, MF_SEPARATOR, MF_STRING, MSG, PostMessageW,
+                PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SW_HIDE, SW_RESTORE,
+                SW_SHOW, SW_SHOWMAXIMIZED, SetForegroundWindow, SetMenuDefaultItem,
+                ShowWindowAsync, TPM_BOTTOMALIGN, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
+                UnregisterClassW, WINDOWPLACEMENT, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY,
+                WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW, WS_OVERLAPPED,
+                WPF_RESTORETOMAXIMIZED, HICON,
             },
         },
     };
@@ -66,8 +64,6 @@ mod imp {
     const WM_TRAY_SHUTDOWN: u32 = WM_APP + 2;
     const MENU_SHOW: u32 = 1;
     const MENU_QUIT: u32 = 2;
-
-    const HOOK_SUBCLASS_ID: usize = 0x6D79_6874; // "myht"
 
     struct TrayWindowState {
         events: async_channel::Sender<TrayEvent>,
@@ -87,89 +83,28 @@ mod imp {
 
     static RUNTIME: Mutex<Option<TrayRuntime>> = Mutex::new(None);
 
-    /// 窗口是从最小化状态隐藏的；恢复时按原来的最大化状态显示。
-    static HIDDEN_MINIMIZED: AtomicBool = AtomicBool::new(false);
-    static HIDDEN_TO_MAXIMIZED: AtomicBool = AtomicBool::new(false);
-
-    /// 主窗口的托盘钩子：拦截最小化并改为隐藏到托盘。
-    pub struct TrayHook {
-        hwnd: Option<isize>,
-    }
-
-    impl Drop for TrayHook {
-        fn drop(&mut self) {
-            if let Some(hwnd) = self.hwnd.take() {
-                unsafe {
-                    RemoveWindowSubclass(hwnd as HWND, Some(subclass_proc), HOOK_SUBCLASS_ID);
-                }
-            }
-        }
-    }
-
-    pub fn attach(window: &Window) -> TrayHook {
-        let Some(hwnd) = window_hwnd(window) else {
-            return TrayHook { hwnd: None };
-        };
-        let installed = unsafe {
-            SetWindowSubclass(
-                hwnd as HWND,
-                Some(subclass_proc),
-                HOOK_SUBCLASS_ID,
-                0,
-            )
-        };
-        TrayHook {
-            hwnd: (installed != 0).then_some(hwnd),
-        }
-    }
-
-    unsafe extern "system" fn subclass_proc(
-        hwnd: HWND,
-        msg: u32,
-        wparam: WPARAM,
-        lparam: LPARAM,
-        _id: usize,
-        _refdata: usize,
-    ) -> LRESULT {
-        if msg == WM_SIZE
-            && wparam == windows_sys::Win32::UI::WindowsAndMessaging::SIZE_MINIMIZED as usize
-        {
-            let mut placement: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
-            placement.length = size_of::<WINDOWPLACEMENT>() as u32;
-            let to_maximize = unsafe { GetWindowPlacement(hwnd, &mut placement) } != 0
-                && placement.flags & WPF_RESTORETOMAXIMIZED != 0;
-            HIDDEN_TO_MAXIMIZED.store(to_maximize, Ordering::Release);
-            HIDDEN_MINIMIZED.store(true, Ordering::Release);
-            // 先让 GPUI 处理最小化（停止绘制并在恢复时重建交换链），再隐藏任务栏按钮。
-            let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
-            unsafe { ShowWindowAsync(hwnd, SW_HIDE) };
-            return result;
-        }
-        unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
-    }
-
     /// 把主窗口隐藏到托盘；关闭流程使用，不改变窗口的最大化/还原状态。
     pub fn hide_window(window: &Window) {
         let Some(hwnd) = window_hwnd(window) else {
             return;
         };
-        HIDDEN_MINIMIZED.store(false, Ordering::Release);
-        HIDDEN_TO_MAXIMIZED.store(false, Ordering::Release);
         unsafe { ShowWindowAsync(hwnd as HWND, SW_HIDE) };
     }
 
-    /// 从托盘恢复并激活主窗口。
+    /// 从托盘恢复并激活主窗口；普通最小化到任务栏的窗口也会恢复。
     pub fn show_window(window: &Window) {
         let Some(hwnd) = window_hwnd(window) else {
             return;
         };
         let hwnd = hwnd as HWND;
-        let was_minimized = HIDDEN_MINIMIZED.swap(false, Ordering::AcqRel);
-        let to_maximize = HIDDEN_TO_MAXIMIZED.swap(false, Ordering::AcqRel);
         unsafe {
-            if was_minimized {
+            if IsIconic(hwnd) != 0 {
+                let mut placement: WINDOWPLACEMENT = std::mem::zeroed();
+                placement.length = size_of::<WINDOWPLACEMENT>() as u32;
+                let to_maximize = GetWindowPlacement(hwnd, &mut placement) != 0
+                    && placement.flags & WPF_RESTORETOMAXIMIZED != 0;
                 ShowWindowAsync(hwnd, if to_maximize { SW_SHOWMAXIMIZED } else { SW_RESTORE });
-            } else {
+            } else if IsWindowVisible(hwnd) == 0 {
                 ShowWindowAsync(hwnd, SW_SHOW);
             }
             SetForegroundWindow(hwnd);
@@ -598,15 +533,7 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::{TrayHook, attach, hide_window, show_window, shutdown, start};
-
-#[cfg(not(windows))]
-pub struct TrayHook;
-
-#[cfg(not(windows))]
-pub fn attach(_window: &Window) -> TrayHook {
-    TrayHook
-}
+pub use imp::{hide_window, show_window, shutdown, start};
 
 #[cfg(not(windows))]
 pub fn hide_window(_window: &Window) {}

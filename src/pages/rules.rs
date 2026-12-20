@@ -148,7 +148,11 @@ impl Myhomo {
             div()
                 .w(rem(300.))
                 .max_w_full()
-                .child(search)
+                .child(input_context_menu(
+                    "input-menu-rules-search",
+                    self.rules_query.clone(),
+                    search,
+                ))
                 .into_any_element(),
             MaterialTooltip::plain("refresh-rules-tip", "刷新规则")
                 .trigger(
@@ -230,6 +234,7 @@ impl Myhomo {
                     list_text(text.clone(), Some(rule_line(rule).into())).into_any_element(),
                     vec![
                         MaterialSwitch::new(("rule-switch", index), text)
+                            .icons(SwitchIcons::Both)
                             .checked(!rule.extra.disabled)
                             .on_change(cx.listener(move |this, on: &bool, _, cx| {
                                 this.set_rule_disabled(index, !*on, cx);

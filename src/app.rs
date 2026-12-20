@@ -14,7 +14,7 @@ use gpui_kit_material::theme;
 use gpui_kit_material::tokens::{elevation, shape::RADIUS_LARGE};
 
 use crate::backend::api::{
-    Connections, LogEntry, ProxyInfo, ProxyProvider, RuleItem, RuleProvider,
+    Connections, DelayHistory, LogEntry, ProxyInfo, ProxyProvider, RuleItem, RuleProvider,
 };
 use crate::backend::config::{
     Profile, Settings, data_dir, download_profile, import_local_profile as import_local_file,
@@ -163,14 +163,26 @@ pub(crate) enum ProfilesView {
 /// A line of the kernel's log with the time it reached the app: the kernel
 /// does not stamp its lines.
 pub(crate) struct LogLine {
+    pub id: u64,
     pub at: String,
     pub entry: LogEntry,
 }
 
+/// The range the log retention setting accepts.
+pub(crate) const LOG_LIMIT_MIN: usize = 10;
+pub(crate) const LOG_LIMIT_MAX: usize = 100_000;
+
+/// Parses the retention field: a whole number in the accepted range.
+pub(crate) fn parse_log_limit(text: &str) -> Result<usize, &'static str> {
+    match text.trim().parse::<usize>() {
+        Ok(value) if (LOG_LIMIT_MIN..=LOG_LIMIT_MAX).contains(&value) => Ok(value),
+        _ => Err("请输入 10–100000 之间的整数"),
+    }
+}
+
 /// The scroll position of what each page scrolls, kept between renders.
 #[derive(Default)]
-pub(crate) struct Scrolls {
-    pub home: ScrollHandle,
+pub(crate) struct Scrolls {    pub home: ScrollHandle,
     pub groups: ScrollHandle,
     /// The horizontal strip of group tabs on the paged proxy groups page.
     pub groups_tabs: ScrollHandle,
@@ -247,10 +259,18 @@ pub struct Myhomo {
     pub(crate) editor_text: Entity<TextareaState>,
     pub(crate) rules_query: Entity<InputState>,
     pub(crate) proxies_query: Entity<InputState>,
+    pub(crate) logs_query: Entity<InputState>,
+    /// 日志页“排除匹配”规则输入框。
+    pub(crate) logs_hide_query: Entity<InputState>,
+    /// 日志页保留条数输入框。
+    pub(crate) logs_limit_input: Entity<InputState>,
     /// Whether the proxy-group options menu is open.
     pub(crate) group_options_open: bool,
     pub(crate) mixed_port_input: Entity<InputState>,
     pub(crate) controller_port_input: Entity<InputState>,
+    /// 端口是否处于编辑模式（常态显示当前值，编辑时显示输入框与保存行）。
+    pub(crate) ports_editing: bool,
+    port_focus: bool,
     pub(crate) port_error: Option<String>,
     /// Whether the import dialog is showing, and whether its field still
     /// needs the focus once the dialog is in the tree.
@@ -313,12 +333,31 @@ pub struct Myhomo {
     traffic_mark: Option<(Instant, u64, u64)>,
     pub(crate) logs: VecDeque<LogLine>,
     pub(crate) log_filter: &'static str,
+    /// 日志页设置 Side sheet 是否展开。
+    pub(crate) log_settings_open: bool,
+    /// 日志页来源 Select 是否展开。
+    pub(crate) log_source_open: bool,
+    /// 日志页来源类型筛选；`None` 为全部来源。
+    pub(crate) log_source: Option<String>,
+    /// 日志页是否暂停接收/显示新日志。
+    pub(crate) log_paused: bool,
+    /// 最近一次在日志区右键时选中的文本，供右键菜单复制。
+    pub(crate) log_context_selection: String,
     /// Whether the log console follows its newest lines.
     pub(crate) log_follow: bool,
     /// How many lines the console had drawn when it last read its scroll
     /// position: a line arrived since when the counts differ.
     pub(crate) logs_rendered: usize,
-    /// 节点最近一次测速的延迟（毫秒）；0 表示超时或失败。
+    /// 下一条日志的稳定编号，用于日志行的按键状态与文本选择。
+    logs_next_id: u64,
+    /// The console's scroll offset at its last render: moved without new
+    /// lines, the user scrolled, which decides whether it follows.
+    pub(crate) logs_scroll_y: f32,
+    /// The console's maximum scroll offset at its last render, so layout
+    /// changes (a panel opening, a filter narrowing the list) are not taken
+    /// for the reader scrolling.
+    pub(crate) logs_max_scroll_y: f32,
+    /// 不在内核代理列表里的节点最近一次测速的延迟（毫秒）；0 表示超时或失败。
     pub(crate) delays: HashMap<String, u32>,
     /// 正在测速的代理组；全部测速时排队逐组进行。
     pub(crate) testing: HashSet<String>,
@@ -353,8 +392,6 @@ pub struct Myhomo {
     window_geom_scheduled: bool,
     /// 触屏指针监听，随视图存活。
     _touch_hook: crate::backend::touch::TouchHook,
-    /// 主窗口的托盘钩子：最小化改为隐藏到托盘。
-    _tray_hook: crate::backend::tray::TrayHook,
 
     _subs: Vec<Subscription>,
 }
@@ -374,6 +411,17 @@ impl Myhomo {
         let editor_text = cx.new(|cx| TextareaState::new(window, cx).rows(22));
         let rules_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索域名、类型或策略"));
         let proxies_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索代理组或节点"));
+        let logs_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索日志"));
+        let logs_hide_query = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("排除规则（正则）")
+                .default_value(settings.log_hide_regex.clone())
+        });
+        let logs_limit_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("600")
+                .default_value(settings.log_limit.to_string())
+        });
         let mixed_port_input = cx.new(|cx| {
             InputState::new(window, cx).default_value(settings.mixed_port.to_string())
         });
@@ -386,6 +434,39 @@ impl Myhomo {
         let subs = vec![
             cx.observe(&rules_query, |_, _, cx| cx.notify()),
             cx.observe(&proxies_query, |_, _, cx| cx.notify()),
+            cx.observe(&logs_query, |this, _, cx| {
+                if this.log_follow {
+                    this.scrolls.logs.set_offset(Point::default());
+                }
+                cx.notify();
+            }),
+            cx.observe(&logs_hide_query, |this, _, cx| {
+                let value = this.logs_hide_query.read(cx).value().to_string();
+                if this.settings.log_hide_regex != value {
+                    this.settings.log_hide_regex = value;
+                    this.persist_settings();
+                }
+                if this.log_follow {
+                    this.scrolls.logs.set_offset(Point::default());
+                }
+                cx.notify();
+            }),
+            cx.observe(&logs_limit_input, |this, _, cx| {
+                let value = this.logs_limit_input.read(cx).value().to_string();
+                if let Ok(limit) = parse_log_limit(&value) {
+                    if this.settings.log_limit != limit {
+                        this.settings.log_limit = limit;
+                        while this.logs.len() > limit {
+                            this.logs.pop_back();
+                        }
+                        this.persist_settings();
+                        if this.log_follow && !this.log_paused {
+                            this.scrolls.logs.set_offset(Point::default());
+                        }
+                    }
+                }
+                cx.notify();
+            }),
             cx.subscribe_in(
                 &sub_url,
                 window,
@@ -419,7 +500,6 @@ impl Myhomo {
         ];
 
         let touch_hook = crate::backend::touch::attach(window, cx);
-        let tray_hook = crate::backend::tray::attach(window);
         let mut this = Self {
             focus: cx.focus_handle(),
             page: "home",
@@ -437,9 +517,14 @@ impl Myhomo {
             editor_text,
             rules_query,
             proxies_query,
+            logs_query,
+            logs_hide_query,
+            logs_limit_input,
             group_options_open: false,
             mixed_port_input,
             controller_port_input,
+            ports_editing: false,
+            port_focus: false,
             port_error: None,
             import_open: false,
             import_focus: false,
@@ -483,8 +568,16 @@ impl Myhomo {
             traffic_mark: None,
             logs: VecDeque::new(),
             log_filter: "all",
+            log_settings_open: false,
+            log_source_open: false,
+            log_source: None,
+            log_paused: false,
+            log_context_selection: String::new(),
             log_follow: true,
             logs_rendered: 0,
+            logs_next_id: 0,
+            logs_scroll_y: 0.,
+            logs_max_scroll_y: 0.,
             delays: HashMap::new(),
             testing: HashSet::new(),
             testing_nodes: HashSet::new(),
@@ -505,7 +598,6 @@ impl Myhomo {
             window_geom_dirty: false,
             window_geom_scheduled: false,
             _touch_hook: touch_hook,
-            _tray_hook: tray_hook,
             _subs: subs,
         };
 
@@ -518,7 +610,7 @@ impl Myhomo {
             let _ = view.update(cx, |this, cx| {
                 this.remember_window_bounds(window, cx, true);
             });
-            // 关闭按钮与 Alt+F4 都只隐藏到托盘；退出由托盘菜单或系统注销触发。
+            // 仅关闭按钮与 Alt+F4 隐藏到托盘；最小化保持普通最小化，退出由托盘菜单或系统注销触发。
             crate::backend::tray::hide_window(window);
             false
         });
@@ -752,14 +844,18 @@ impl Myhomo {
         if page != "groups" {
             self.group_options_open = false;
         }
+        if page != "logs" {
+            self.log_settings_open = false;
+            self.log_source_open = false;
+        }
         if page == "profiles" {
             self.profiles_view = ProfilesView::List;
             self.config_editing = false;
             self.config_error = None;
         }
         if page == "logs" {
-            // The newest lines are what the page is opened for.
-            self.scrolls.logs.scroll_to_bottom();
+            // Newest lines sit at the top; that is what the page opens on.
+            self.scrolls.logs.set_offset(Point::default());
         }
         cx.notify();
     }
@@ -1175,13 +1271,8 @@ impl Myhomo {
             self.show_snackbar("内核未运行，无法测速");
             return;
         };
-        // 组类型的卡片直接测该组（内核会测它当前拨号的节点）；结果仍记在
-        // 最终叶子节点上，供卡片上的延迟显示使用。
-        let target = if group_member {
-            member.to_string()
-        } else {
-            leaf.clone()
-        };
+        // 组类型的卡片测它当前拨号的叶子节点，内核会把延迟记在叶子节点上。
+        let target = leaf.clone();
         let url = if group_member {
             self.group_test_url(member)
         } else {
@@ -1621,6 +1712,33 @@ impl Myhomo {
         ));
     }
 
+    /// 进入端口编辑模式：把输入框重置为已保存的端口，并聚焦混合端口。
+    pub(crate) fn begin_port_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mixed = self.settings.mixed_port.to_string();
+        let ctrl = self.settings.controller_port.to_string();
+        self.mixed_port_input
+            .update(cx, |input, cx| input.set_value(mixed, window, cx));
+        self.controller_port_input
+            .update(cx, |input, cx| input.set_value(ctrl, window, cx));
+        self.ports_editing = true;
+        self.port_focus = true;
+        self.port_error = None;
+        cx.notify();
+    }
+
+    /// 退出端口编辑模式，丢弃未保存的输入。
+    pub(crate) fn cancel_port_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mixed = self.settings.mixed_port.to_string();
+        let ctrl = self.settings.controller_port.to_string();
+        self.mixed_port_input
+            .update(cx, |input, cx| input.set_value(mixed, window, cx));
+        self.controller_port_input
+            .update(cx, |input, cx| input.set_value(ctrl, window, cx));
+        self.ports_editing = false;
+        self.port_error = None;
+        cx.notify();
+    }
+
     pub(crate) fn apply_ports(&mut self, cx: &mut Context<Self>) {
         let mixed_raw = self.mixed_port_input.read(cx).value().as_ref().to_string();
         let ctrl_raw = self
@@ -1639,6 +1757,7 @@ impl Myhomo {
             (Some(m), Some(c)) => {
                 self.settings.mixed_port = m;
                 self.settings.controller_port = c;
+                self.ports_editing = false;
                 self.port_error = None;
                 self.persist_settings();
                 if self.settings.system_proxy {
@@ -1770,6 +1889,16 @@ impl Myhomo {
         self.traffic_mark = Some((now, conns.download_total, conns.upload_total));
     }
 
+    /// 记下一次测速结果：节点在内核代理列表里时写入它的延迟历史，与内核
+    /// 随后返回的 `/proxies` 保持一致；不在列表里的叶子退回本地记录。
+    fn record_node_delay(&mut self, name: &str, delay: u32) {
+        if let Some(info) = self.proxies.get_mut(name) {
+            info.history.push(DelayHistory { delay });
+        } else {
+            self.delays.insert(name.to_string(), delay);
+        }
+    }
+
     fn handle_event(&mut self, event: CoreEvent, cx: &mut Context<Self>) {
         let mut notify = true;
         match event {
@@ -1883,9 +2012,12 @@ impl Myhomo {
                 }
             }
             CoreEvent::Proxies(proxies) => {
+                let changed = !self.proxies_loaded || self.proxies != proxies;
+                // 内核已经列出该节点，延迟以它的历史为准。
+                self.delays.retain(|name, _| !proxies.contains_key(name));
                 self.proxies = proxies;
                 self.proxies_loaded = true;
-                notify = matches!(self.page, "home" | "groups");
+                notify = changed && matches!(self.page, "home" | "groups");
             }
             CoreEvent::Rules(rules) => {
                 self.rules = rules;
@@ -1981,26 +2113,34 @@ impl Myhomo {
                 notify = matches!(self.page, "home" | "connections");
             }
             CoreEvent::Log(entry) => {
-                self.logs.push_back(LogLine {
-                    at: clock_text(),
-                    entry,
-                });
-                while self.logs.len() > 600 {
-                    self.logs.pop_front();
-                }
-                if self.page == "logs" {
-                    if self.log_follow {
-                        self.scrolls.logs.scroll_to_bottom();
-                    }
-                    notify = true;
-                } else {
+                if self.log_paused {
                     notify = false;
+                } else {
+                    let id = self.logs_next_id;
+                    self.logs_next_id = self.logs_next_id.wrapping_add(1);
+                    self.logs.push_front(LogLine {
+                        id,
+                        at: clock_text(),
+                        entry,
+                    });
+                    let limit = self.settings.log_limit.max(1);
+                    while self.logs.len() > limit {
+                        self.logs.pop_back();
+                    }
+                    if self.page == "logs" {
+                        if self.log_follow {
+                            self.scrolls.logs.set_offset(Point::default());
+                        }
+                        notify = true;
+                    } else {
+                        notify = false;
+                    }
                 }
             }
             CoreEvent::NodeDelay { name, delay } => {
                 self.testing_nodes.remove(&name);
                 self.all_tested.insert(name.clone());
-                self.delays.insert(name, delay);
+                self.record_node_delay(&name, delay);
                 notify = self.page == "groups";
             }
             CoreEvent::GroupTested { group, results } => {
@@ -2008,7 +2148,7 @@ impl Myhomo {
                 for (name, delay) in results {
                     self.testing_nodes.remove(&name);
                     self.all_tested.insert(name.clone());
-                    self.delays.insert(name, delay);
+                    self.record_node_delay(&name, delay);
                 }
                 self.run_next_group_test(cx);
                 notify = self.page == "groups";
@@ -2388,6 +2528,169 @@ impl Myhomo {
         )
     }
 
+    /// The logs settings side sheet, over the whole window like the dialogs.
+    fn render_log_sheet(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.log_settings_open {
+            return None;
+        }
+        let hide_value = self.logs_hide_query.read(cx).value().to_string();
+        let hide_error = crate::pages::logs::hide_rule_error(&hide_value);
+        let limit_value = self.logs_limit_input.read(cx).value().to_string();
+        let limit_error = parse_log_limit(&limit_value).err();
+        let dismiss = {
+            let view = cx.weak_entity();
+            move |_: &mut Window, cx: &mut App| {
+                let _ = view.update(cx, |this, cx| {
+                    this.log_settings_open = false;
+                    cx.notify();
+                });
+            }
+        };
+        let switch_row =
+            |title: &'static str, supporting: &'static str, switch: AnyElement| -> AnyElement {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(rem(12.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(rem(2.))
+                            .child(text(
+                                TypeRole::BodyLarge,
+                                ColorRole::ON_SURFACE,
+                                title,
+                            ))
+                            .child(text(
+                                TypeRole::BodySmall,
+                                ColorRole::ON_SURFACE_VARIANT,
+                                supporting,
+                            )),
+                    )
+                    .child(switch)
+                    .into_any_element()
+            };
+        let regex_switch = MaterialSwitch::new("log-side-regex", "正则搜索")
+            .icons(SwitchIcons::Both)
+            .checked(self.settings.log_regex)
+            .on_change(cx.listener(|this, on: &bool, _, cx| {
+                this.settings.log_regex = *on;
+                this.persist_settings();
+                cx.notify();
+            }));
+        let hide_switch = MaterialSwitch::new("log-side-hide", "排除匹配")
+            .icons(SwitchIcons::Both)
+            .checked(self.settings.log_hide_enabled)
+            .on_change(cx.listener(|this, on: &bool, _, cx| {
+                this.settings.log_hide_enabled = *on;
+                this.persist_settings();
+                if this.log_follow {
+                    this.scrolls.logs.set_offset(Point::default());
+                }
+                cx.notify();
+            }));
+        let hide_field = TextField::new("log-hide-rule-side", &self.logs_hide_query)
+            .variant(TextFieldVariant::Outlined)
+            .density(TextFieldDensity::Compact)
+            .label("排除规则")
+            .leading_icon(icon("block", 18., ColorRole::ON_SURFACE_VARIANT))
+            .error(hide_error.is_some())
+            .supporting_text(
+                hide_error
+                    .unwrap_or_else(|| "空格分隔多个正则条件，全部命中才隐藏。".into()),
+            )
+            .w_full();
+        let limit_field = TextField::new("log-limit", &self.logs_limit_input)
+            .variant(TextFieldVariant::Outlined)
+            .density(TextFieldDensity::Compact)
+            .label("日志保留条数")
+            .input_type(TextFieldInputType::Number)
+            .error(limit_error.is_some())
+            .supporting_text(
+                limit_error
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| "超过后自动丢弃最早的日志。".into()),
+            )
+            .w_full();
+        let content = div()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .px(rem(24.))
+            .py(rem(8.))
+            .flex()
+            .flex_col()
+            .gap(rem(18.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(rem(12.))
+                    .child(text(
+                        TypeRole::TitleSmall,
+                        ColorRole::ON_SURFACE,
+                        "搜索与筛选",
+                    ))
+                    .child(text(
+                        TypeRole::BodySmall,
+                        ColorRole::ON_SURFACE_VARIANT,
+                        "搜索框输入多个词时需全部命中；在词前加减号表示排除。",
+                    ))
+                    .child(switch_row(
+                        "正则搜索",
+                        "搜索词与排除规则按正则表达式解析。",
+                        regex_switch.into_any_element(),
+                    ))
+                    .child(switch_row(
+                        "排除匹配",
+                        "隐藏命中排除规则的日志行。",
+                        hide_switch.into_any_element(),
+                    ))
+                    .child(input_context_menu(
+                        "input-menu-log-hide",
+                        self.logs_hide_query.clone(),
+                        hide_field,
+                    )),
+            )
+            .child(
+                div()
+                    .h(px(1.))
+                    .w_full()
+                    .bg(color(ColorRole::OUTLINE_VARIANT)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(rem(12.))
+                    .child(text(
+                        TypeRole::TitleSmall,
+                        ColorRole::ON_SURFACE,
+                        "显示",
+                    ))
+                    .child(input_context_menu(
+                        "input-menu-log-limit",
+                        self.logs_limit_input.clone(),
+                        limit_field,
+                    )),
+            );
+        Some(
+            MaterialSideSheet::new("log-settings-sheet")
+                .open(true)
+                .modal(true)
+                .contained(true)
+                .headline("日志设置")
+                .close_button("关闭")
+                .width(rem(380.))
+                .on_dismiss(dismiss)
+                .child(content)
+                .into_any_element(),
+        )
+    }
+
     /// The dialogs, over the whole window including the title bar. Mounted
     /// only while open, so they never animate in from stale content.
     fn render_dialogs(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -2433,7 +2736,11 @@ impl Myhomo {
                             .flex()
                             .flex_col()
                             .gap(rem(12.))
-                            .child(field)
+                            .child(input_context_menu(
+                                "input-menu-sub-url",
+                                self.sub_url.clone(),
+                                field,
+                            ))
                             .when_some(self.profile_error.clone(), |d, error| {
                                 d.child(notice_banner("import-error", NoticeKind::Danger, error))
                             })
@@ -2503,7 +2810,11 @@ impl Myhomo {
                                     .flex()
                                     .items_center()
                                     .gap(rem(8.))
-                                    .child(div().flex_1().min_w_0().child(field))
+                                    .child(div().flex_1().min_w_0().child(input_context_menu(
+                                        "input-menu-local-path",
+                                        self.local_path.clone(),
+                                        field,
+                                    )))
                                     .child(browse),
                             )
                             .when_some(self.local_error.clone(), |d, error| {
@@ -2691,12 +3002,45 @@ impl Render for Myhomo {
                 input.update(cx, |state, cx| state.focus(window, cx));
             });
         }
+        if self.port_focus {
+            self.port_focus = false;
+            let input = self.mixed_port_input.clone();
+            window.on_next_frame(move |window, cx| {
+                input.update(cx, |state, cx| state.focus(window, cx));
+            });
+        }
         let page = self.render_current_page(cx);
         let rail = self.render_rail(viewport, cx);
         let floating_rail = self.render_floating_rail(viewport, cx);
         let snackbar = self.render_snackbar(cx);
         let dialog = self.render_dialogs(cx);
+        let sheet = self.render_log_sheet(cx);
+        let sheet_open = sheet.is_some();
         let over_dialog = dialog.is_some();
+        // The modal log sheet covers the whole window, including the caption
+        // buttons, so the title bar draws no caption controls while it is up.
+        let titlebar = if sheet_open {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(TITLE_BAR_HEIGHT))
+                .px(rem(16.))
+                .bg(color(ColorRole::SURFACE_CONTAINER))
+                .child(text(
+                    TypeRole::TitleSmall,
+                    ColorRole::ON_SURFACE_VARIANT,
+                    "myhomo",
+                ))
+                .into_any_element()
+        } else {
+            TitleBar::new("app-titlebar", px(TITLE_BAR_HEIGHT), caption_labels())
+                .bg(color(ColorRole::SURFACE_CONTAINER))
+                .child(
+                    text(TypeRole::TitleSmall, ColorRole::ON_SURFACE_VARIANT, "myhomo").flex_1(),
+                )
+                .into_any_element()
+        };
         div()
             .track_focus(&self.focus)
             .relative()
@@ -2713,14 +3057,7 @@ impl Render for Myhomo {
                     .when(over_dialog, |d| {
                         d.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     })
-                    .child(
-                        TitleBar::new("app-titlebar", px(TITLE_BAR_HEIGHT), caption_labels())
-                            .bg(color(ColorRole::SURFACE_CONTAINER))
-                            .child(
-                                text(TypeRole::TitleSmall, ColorRole::ON_SURFACE_VARIANT, "myhomo")
-                                    .flex_1(),
-                            ),
-                    ),
+                    .child(titlebar),
             )
             .child(
                 div()
@@ -2747,5 +3084,6 @@ impl Render for Myhomo {
                     .children(floating_rail),
             )
             .children(dialog)
+            .children(sheet)
     }
 }

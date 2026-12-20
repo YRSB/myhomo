@@ -1189,15 +1189,24 @@ impl Myhomo {
                 })
                 .child(
                     symbol("bolt", false)
-                        .size(rem(18.))
+                        .size(rem(20.))
                         .color(color(ColorRole::PRIMARY)),
                 );
-            MaterialTooltip::plain(
-                (ElementId::from("node-delay-tip"), key.clone()),
-                "测试此节点延迟",
-            )
-            .trigger(bolt)
-            .into_any_element()
+            // The button box is 28dp around a 20dp glyph, like the badge at
+            // the top right. Let the box take 4dp of the card's padding so
+            // the glyph's box lines up with the badge's and both share the
+            // same centre line, while the round hit area stays 28dp.
+            div()
+                .flex_none()
+                .mr(rem(-4.))
+                .child(
+                    MaterialTooltip::plain(
+                        (ElementId::from("node-delay-tip"), key.clone()),
+                        "测试此节点延迟",
+                    )
+                    .trigger(bolt),
+                )
+                .into_any_element()
         });
 
         let base = if selected {
@@ -1222,7 +1231,11 @@ impl Myhomo {
             .justify_between()
             .gap(rem(8.))
             .px(rem(14.))
-            .py(rem(12.))
+            .pt(rem(12.))
+            // The 28dp test button centres its glyph 14dp above the row's
+            // bottom, so a 8dp inset keeps its optical edge even with the
+            // top row's padding; cards without the button keep 12dp.
+            .pb(rem(if probeable { 8. } else { 12. }))
             .rounded(rem(16.))
             .border_1()
             .border_color(edge)

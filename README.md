@@ -19,6 +19,8 @@
 
 要求 Rust 1.100+（edition 2024）。仅提供 Windows x64 内嵌内核。Windows 下以 GUI 子系统构建，启动时不显示控制台窗口。
 
+源码仓库不跟踪 `resources/bin/concord.exe`；构建前请将官方 Concord Windows x86_64 可执行文件放到该路径（编译时通过 `include_bytes!` 嵌入）。
+
 ```bash
 cargo run --release
 ```

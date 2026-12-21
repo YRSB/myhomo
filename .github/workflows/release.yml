@@ -1,0 +1,86 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+
+      - name: Fetch latest Concord kernel
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./scripts/fetch-concord.ps1
+
+      - name: Test
+        shell: pwsh
+        run: cargo test --locked
+
+      - name: Build release
+        shell: pwsh
+        run: cargo build --release --locked
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item -Force target\release\myhomo.exe dist\myhomo-windows-x64.exe
+          $hash = (Get-FileHash -Path dist\myhomo-windows-x64.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  myhomo-windows-x64.exe" | Set-Content -Path dist\myhomo-windows-x64.exe.sha256 -Encoding ascii
+          $kernel = (Get-Content resources\kernel-release.txt -Raw).Trim()
+          @(
+            '## myhomo Windows x64 build'
+            ''
+            "- Concord kernel: ``$kernel``"
+            "- SHA256: ``$hash``"
+          ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: myhomo-windows-x64
+          path: dist/*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = '${{ github.ref_name }}'
+          $published = $false
+          try {
+            gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+            $published = ($LASTEXITCODE -eq 0)
+          } catch {
+            $published = $false
+          }
+          if ($published) {
+            gh release upload $tag dist/myhomo-windows-x64.exe dist/myhomo-windows-x64.exe.sha256 --repo $env:GITHUB_REPOSITORY --clobber
+          } else {
+            gh release create $tag dist/myhomo-windows-x64.exe dist/myhomo-windows-x64.exe.sha256 --repo $env:GITHUB_REPOSITORY --title "myhomo $tag" --verify-tag --generate-notes
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

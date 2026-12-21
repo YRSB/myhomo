@@ -326,6 +326,8 @@ pub struct Myhomo {
     pub(crate) kernel_pid: u32,
     pub(crate) kernel_warnings: Vec<String>,
     pub(crate) helper_ready: bool,
+    /// 已安装的 Helper 能响应，但其构建标识与当前应用不同，需要更新。
+    pub(crate) helper_outdated: bool,
     pub(crate) helper_busy: bool,
 
     pub(crate) proxies: HashMap<String, ProxyInfo>,
@@ -531,6 +533,7 @@ impl Myhomo {
         ];
 
         let touch_hook = crate::backend::touch::attach(window, cx);
+        let helper_probe = helper::probe();
         let mut this = Self {
             focus: cx.focus_handle(),
             page: "home",
@@ -580,7 +583,8 @@ impl Myhomo {
             kernel_message: None,
             kernel_pid: 0,
             kernel_warnings: Vec::new(),
-            helper_ready: helper::is_ready(),
+            helper_ready: helper_probe.ready,
+            helper_outdated: helper_probe.ready && !helper_probe.current,
             helper_busy: false,
             proxies: HashMap::new(),
             proxies_loaded: false,
@@ -916,8 +920,10 @@ impl Myhomo {
             cx.notify();
             return;
         }
-        if helper::is_ready() {
+        let probe = helper::probe();
+        if probe.current {
             self.helper_ready = true;
+            self.helper_outdated = false;
             if enable_tun {
                 self.settings.tun = true;
                 self.persist_settings();
@@ -933,8 +939,10 @@ impl Myhomo {
             cx.notify();
             return;
         }
+        let updating = probe.ready;
         self.helper_busy = true;
-        self.helper_ready = false;
+        self.helper_ready = probe.ready;
+        self.helper_outdated = probe.ready;
         let tx = self.core.events.clone();
         let data_dir = self.core.data_dir.clone();
         std::thread::spawn(move || {
@@ -946,6 +954,7 @@ impl Myhomo {
                         ok: true,
                         message: None,
                         enable_tun,
+                        updated: updating,
                     },
                 ),
                 Err(error) => send_event(
@@ -954,6 +963,7 @@ impl Myhomo {
                         ok: false,
                         message: Some(error),
                         enable_tun,
+                        updated: updating,
                     },
                 ),
             }
@@ -970,6 +980,7 @@ impl Myhomo {
             return;
         }
         self.helper_busy = true;
+        self.helper_outdated = false;
         self.settings.tun = false;
         self.persist_settings();
         let tx = self.core.events.clone();
@@ -1833,7 +1844,7 @@ impl Myhomo {
         if self.settings.tun == on {
             return;
         }
-        if on && cfg!(windows) && !helper::is_ready() {
+        if on && cfg!(windows) && !helper::is_current() {
             self.install_helper(true, cx);
             return;
         }
@@ -2017,10 +2028,13 @@ impl Myhomo {
                 ok,
                 message,
                 enable_tun,
+                updated,
             } => {
                 self.helper_busy = false;
-                if ok {
-                    self.helper_ready = true;
+                let probe = helper::probe();
+                self.helper_ready = probe.ready;
+                self.helper_outdated = probe.ready && !probe.current;
+                if ok && probe.current {
                     if enable_tun {
                         self.settings.tun = true;
                         self.persist_settings();
@@ -2028,20 +2042,47 @@ impl Myhomo {
                             self.start_kernel();
                             self.show_snackbar("Helper 已就绪，TUN 模式已开启，正在重启内核…");
                         } else {
-                            self.show_snackbar("Helper 服务已安装并就绪，TUN 模式已开启");
+                            self.show_snackbar(if updated {
+                                "Helper 服务已更新，TUN 模式已开启"
+                            } else {
+                                "Helper 服务已安装并就绪，TUN 模式已开启"
+                            });
                         }
                     } else {
-                        self.show_snackbar("Helper 服务已安装并就绪");
+                        self.show_snackbar(if updated {
+                            "Helper 服务已更新到当前版本"
+                        } else {
+                            "Helper 服务已安装并就绪"
+                        });
                     }
                 } else {
-                    self.helper_ready = helper::is_ready();
                     if enable_tun {
                         self.settings.tun = false;
                         self.persist_settings();
                     }
-                    let text = message.unwrap_or_else(|| "未知错误".into());
-                    self.kernel_message = Some(format!("Helper 服务不可用：{text}"));
+                    let text = message.unwrap_or_else(|| "Helper 更新后版本仍不匹配".into());
+                    if !updated || enable_tun {
+                        self.kernel_message = Some(format!("Helper 服务不可用：{text}"));
+                    }
                     self.show_snackbar(format!("Helper 授权失败：{}", truncate(&text, 120)));
+                }
+            }
+            CoreEvent::HelperUpdateStarted => {
+                self.helper_busy = true;
+                self.helper_ready = true;
+                self.helper_outdated = true;
+                self.show_snackbar("检测到旧版 Helper 服务，正在请求管理员授权更新…");
+            }
+            CoreEvent::HelperUpdated { ok, message } => {
+                self.helper_busy = false;
+                let probe = helper::probe();
+                self.helper_ready = probe.ready;
+                self.helper_outdated = probe.ready && !probe.current;
+                if ok {
+                    self.show_snackbar("Helper 服务已更新，正在使用当前版本内核");
+                } else {
+                    let text = message.unwrap_or_else(|| "未知错误".into());
+                    self.show_snackbar(format!("更新 Helper 服务失败：{}", truncate(&text, 120)));
                 }
             }
             CoreEvent::Configs(configs) => {
@@ -2136,7 +2177,9 @@ impl Myhomo {
             }
             CoreEvent::HelperRemoved { ok, message } => {
                 self.helper_busy = false;
-                self.helper_ready = helper::is_ready();
+                let probe = helper::probe();
+                self.helper_ready = probe.ready;
+                self.helper_outdated = probe.ready && !probe.current;
                 if ok {
                     self.show_snackbar("Helper 服务已卸载");
                 } else {

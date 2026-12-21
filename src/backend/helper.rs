@@ -10,6 +10,14 @@ pub struct HelperStatus {
     pub pid: u32,
 }
 
+/// 已安装 Helper 的探测结果：`ready` 表示命名管道可响应，`current` 表示其
+/// 内嵌构建标识与当前应用一致。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HelperProbe {
+    pub ready: bool,
+    pub current: bool,
+}
+
 #[derive(Serialize, Deserialize)]
 struct HelperRequest {
     cmd: String,
@@ -24,6 +32,9 @@ struct HelperResponse {
     running: bool,
     #[serde(default)]
     pid: u32,
+    /// 当前服务构建的标识；旧版本 Helper 不返回该字段，按空值视为过旧。
+    #[serde(default)]
+    identity: String,
 }
 
 /// 处理 Helper 相关命令行模式（服务安装/卸载、SCM 服务入口）。
@@ -34,7 +45,17 @@ pub fn try_run_cli() -> Option<i32> {
 
 /// 检查已安装的 Helper 服务是否能通过本地命名管道响应。
 pub fn is_ready() -> bool {
-    imp::is_ready()
+    probe().ready
+}
+
+/// 探测已安装 Helper 的就绪与版本匹配状态，只发送一次 ping。
+pub fn probe() -> HelperProbe {
+    imp::probe()
+}
+
+/// 已安装 Helper 是否可响应且与当前应用构建一致。
+pub fn is_current() -> bool {
+    probe().current
 }
 
 /// 确保 Helper 服务可用：未安装时以一次 UAC 提权只安装服务，GUI 本身不重启。
@@ -71,7 +92,8 @@ mod imp {
     use std::sync::{Arc, Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
-    use super::{HelperRequest, HelperResponse, HelperStatus, SERVICE_NAME};
+    use super::{HelperProbe, HelperRequest, HelperResponse, HelperStatus, SERVICE_NAME};
+    use crate::backend::config::{EMBEDDED_KERNEL_FINGERPRINT, HELPER_IDENTITY};
     use windows_service::service::{
         ServiceAccess, ServiceControlAccept, ServiceErrorControl, ServiceExitCode, ServiceInfo, ServiceStartType,
         ServiceState, ServiceStatus, ServiceType,
@@ -364,7 +386,7 @@ mod imp {
     fn ensure_helper_kernel(install_dir: &Path) -> Result<PathBuf, String> {
         let dir = install_dir.join("bin");
         fs::create_dir_all(&dir).map_err(|e| format!("创建 Helper 内核目录失败：{e}"))?;
-        let path = dir.join(format!("concord-{}.exe", EMBEDDED_KERNEL.len()));
+        let path = dir.join(format!("concord-{EMBEDDED_KERNEL_FINGERPRINT}.exe"));
         let up_to_date = fs::metadata(&path)
             .map(|meta| meta.len() == EMBEDDED_KERNEL.len() as u64)
             .unwrap_or(false);
@@ -380,7 +402,28 @@ mod imp {
                 return Err(format!("替换 Helper 内核失败：{e}"));
             }
         }
+        cleanup_helper_kernels(&dir, &path);
         Ok(path)
+    }
+
+    /// 删除旧版本 Helper 留下的内核文件；仍在运行的内核锁定文件时忽略，
+    /// 下次服务启动会再次清理。
+    fn cleanup_helper_kernels(dir: &Path, current: &Path) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path == current {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            let old_kernel = name == "concord.exe" || (name.starts_with("concord-") && name.ends_with(".exe"));
+            let temporary = name.starts_with("concord-") && name.ends_with(".extracting");
+            if old_kernel || temporary {
+                let _ = fs::remove_file(path);
+            }
+        }
     }
 
     struct RunningKernel {
@@ -499,6 +542,7 @@ mod imp {
                     message: "pong".into(),
                     running: status.running,
                     pid: status.pid,
+                    identity: HELPER_IDENTITY.to_string(),
                 }
             }
             "start" => match runtime.start_kernel(client_pid) {
@@ -507,12 +551,14 @@ mod imp {
                     message: String::new(),
                     running: true,
                     pid,
+                    identity: HELPER_IDENTITY.to_string(),
                 },
                 Err(message) => HelperResponse {
                     ok: false,
                     message,
                     running: false,
                     pid: 0,
+                    identity: HELPER_IDENTITY.to_string(),
                 },
             },
             "stop" => {
@@ -522,6 +568,7 @@ mod imp {
                     message: String::new(),
                     running: false,
                     pid: 0,
+                    identity: HELPER_IDENTITY.to_string(),
                 }
             }
             "status" => {
@@ -531,6 +578,7 @@ mod imp {
                     message: String::new(),
                     running: status.running,
                     pid: status.pid,
+                    identity: HELPER_IDENTITY.to_string(),
                 }
             }
             other => HelperResponse {
@@ -538,6 +586,7 @@ mod imp {
                 message: format!("未知 Helper 指令：{other}"),
                 running: false,
                 pid: 0,
+                identity: HELPER_IDENTITY.to_string(),
             },
         }
     }
@@ -784,6 +833,36 @@ mod imp {
         Ok(())
     }
 
+    /// 停止旧服务后，其进程句柄可能还会短暂锁定正在运行的 Helper 程序，
+    /// 因此删除与复制都稍作重试，让升级无需用户手动处理残留文件。
+    fn replace_helper_binary(source: &Path, destination: &Path) -> Result<(), String> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if destination.exists() {
+                match fs::remove_file(destination) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        if Instant::now() >= deadline {
+                            return Err(format!("移除旧 Helper 程序失败：{error}"));
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                        continue;
+                    }
+                }
+            }
+            match fs::copy(source, destination) {
+                Ok(_) => return Ok(()),
+                Err(error) => {
+                    if Instant::now() >= deadline {
+                        return Err(format!("复制 Helper 程序失败：{error}"));
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        }
+    }
+
     fn install_helper(owner_pid: u32, data_dir: &Path) -> Result<(), String> {
         let owner_sid = process_user_sid(owner_pid).map_err(|e| format!("读取请求账户失败：{e}"))?;
         let my_sid = current_user_sid()?;
@@ -802,10 +881,7 @@ mod imp {
         fs::create_dir_all(&install_dir).map_err(|e| format!("创建 Helper 目录失败：{e}"))?;
         let source = std::env::current_exe().map_err(|e| format!("读取安装程序路径失败：{e}"))?;
         if source != destination {
-            if destination.exists() {
-                let _ = fs::remove_file(&destination);
-            }
-            fs::copy(&source, &destination).map_err(|e| format!("复制 Helper 程序失败：{e}"))?;
+            replace_helper_binary(&source, &destination)?;
         }
         let launch_arguments = vec![
             OsString::from("--helper-service"),
@@ -868,13 +944,13 @@ mod imp {
         Ok(())
     }
 
-    fn run_elevated_installer(data_dir: &Path) -> Result<(), String> {
+    fn run_elevated_installer(data_dir: &Path, action: &str) -> Result<(), String> {
         let params = format!(
             "--install-helper --owner-pid {} --data-dir {}",
             std::process::id(),
             quote_arg(data_dir.as_os_str())
         );
-        run_elevated(params, "安装")
+        run_elevated(params, action)
     }
 
     fn run_elevated_uninstaller() -> Result<(), String> {
@@ -930,7 +1006,7 @@ mod imp {
         // 服务会连带结束它托管的内核；先正常停止，让界面与内核状态一致。
         let _ = stop_kernel();
         run_elevated_uninstaller()?;
-        if is_ready() {
+        if probe().ready {
             return Err("Helper 服务仍在运行".into());
         }
         Ok(())
@@ -1024,33 +1100,39 @@ mod imp {
         result
     }
 
-    pub fn is_ready() -> bool {
+    pub fn probe() -> HelperProbe {
         request_pipe(
             &HelperRequest {
                 cmd: "ping".into(),
             },
             300,
         )
-        .map(|response| response.ok)
-        .unwrap_or(false)
+        .ok()
+        .filter(|response| response.ok)
+        .map(|response| HelperProbe {
+            ready: true,
+            current: response.identity == HELPER_IDENTITY,
+        })
+        .unwrap_or_default()
     }
 
     pub fn authorize(data_dir: &Path) -> Result<(), String> {
-        if is_ready() {
+        let initial = probe();
+        if initial.current {
             return Ok(());
         }
-        run_elevated_installer(data_dir)?;
+        run_elevated_installer(data_dir, if initial.ready { "更新" } else { "安装" })?;
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            if is_ready() {
+            if probe().current {
                 return Ok(());
             }
             if Instant::now() >= deadline {
                 let tail = log_tail(&helper_log_path(), 500);
                 return Err(if tail.is_empty() {
-                    "Helper 服务安装后未就绪".into()
+                    "Helper 服务安装后未就绪或版本未更新".into()
                 } else {
-                    format!("Helper 服务安装后未就绪：{tail}")
+                    format!("Helper 服务安装后未就绪或版本未更新：{tail}")
                 });
             }
             std::thread::sleep(Duration::from_millis(200));
@@ -1148,14 +1230,14 @@ mod imp {
 mod imp {
     use std::path::Path;
 
-    use super::HelperStatus;
+    use super::{HelperProbe, HelperStatus};
 
     pub fn try_run_cli() -> Option<i32> {
         None
     }
 
-    pub fn is_ready() -> bool {
-        false
+    pub fn probe() -> HelperProbe {
+        HelperProbe::default()
     }
 
     pub fn authorize(_data_dir: &Path) -> Result<(), String> {
@@ -1176,5 +1258,24 @@ mod imp {
 
     pub fn status() -> Result<HelperStatus, String> {
         Err("仅 Windows 支持 Helper 服务".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_helper_ping_response_has_empty_identity() {
+        let response: HelperResponse =
+            serde_json::from_str(r#"{"ok":true,"message":"pong","running":false,"pid":0}"#).unwrap();
+        assert!(response.ok);
+        assert!(response.identity.is_empty());
+    }
+
+    #[test]
+    fn helper_identity_tracks_embedded_kernel() {
+        use crate::backend::config::{EMBEDDED_KERNEL_FINGERPRINT, HELPER_IDENTITY};
+        assert!(HELPER_IDENTITY.contains(EMBEDDED_KERNEL_FINGERPRINT));
     }
 }

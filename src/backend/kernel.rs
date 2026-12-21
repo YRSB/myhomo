@@ -14,7 +14,7 @@ use serde::Deserialize;
 use super::api::{
     Api, Configs, Connections, LogEntry, ProxyInfo, ProxyProvider, RuleItem, RuleProvider,
 };
-use super::config::{Profile, Settings, write_runtime_config};
+use super::config::{EMBEDDED_KERNEL_FINGERPRINT, Profile, Settings, write_runtime_config};
 use super::helper;
 
 const EMBEDDED_KERNEL: &[u8] = include_bytes!("../../resources/bin/concord.exe");
@@ -141,6 +141,14 @@ pub enum CoreEvent {
         ok: bool,
         message: Option<String>,
         enable_tun: bool,
+        updated: bool,
+    },
+    /// 内核启动时发现已安装的 Helper 版本过旧，正在请求 UAC 自动更新。
+    HelperUpdateStarted,
+    /// 内核启动触发的 Helper 自动更新结束；`message` 有值即失败原因。
+    HelperUpdated {
+        ok: bool,
+        message: Option<String>,
     },
     /// Helper 服务卸载的结果；`message` 有值即失败原因。
     HelperRemoved {
@@ -166,6 +174,7 @@ pub struct Core {
     job: Mutex<Option<JobHandle>>,
     op_lock: Mutex<()>,
     use_helper: AtomicBool,
+    helper_update_declined: AtomicBool,
     pub pid: AtomicU32,
 }
 
@@ -180,6 +189,7 @@ impl Core {
             job: Mutex::new(None),
             op_lock: Mutex::new(()),
             use_helper: AtomicBool::new(false),
+            helper_update_declined: AtomicBool::new(false),
             pid: AtomicU32::new(0),
         });
         if let Ok(mut slot) = GLOBAL_CORE.lock() {
@@ -298,12 +308,52 @@ impl Core {
         };
         let log_path = self.data_dir.join("concord.log");
         let api = Api::new(settings.controller_port, &settings.secret);
-        let via_helper = cfg!(windows) && helper::is_ready();
+        let mut via_helper = false;
+        if cfg!(windows) {
+            let probe = helper::probe();
+            if probe.current {
+                via_helper = true;
+            } else if probe.ready && !self.helper_update_declined.load(Ordering::SeqCst) {
+                // 应用升级后旧的 Helper 服务仍在运行；在后台请求一次 UAC 将其
+                // 替换为当前构建，避免继续由旧服务托管旧内核。
+                self.emit(CoreEvent::HelperUpdateStarted);
+                let result = helper::authorize(&self.data_dir);
+                let after = helper::probe();
+                if result.is_ok() && after.current {
+                    self.emit(CoreEvent::HelperUpdated {
+                        ok: true,
+                        message: None,
+                    });
+                    if self.session.load(Ordering::SeqCst) != session {
+                        return;
+                    }
+                    via_helper = true;
+                } else {
+                    self.helper_update_declined.store(true, Ordering::SeqCst);
+                    let message = result
+                        .err()
+                        .unwrap_or_else(|| "Helper 服务更新后版本仍不匹配".into());
+                    self.emit(CoreEvent::HelperUpdated {
+                        ok: false,
+                        message: Some(message.clone()),
+                    });
+                    if self.session.load(Ordering::SeqCst) != session {
+                        return;
+                    }
+                    if settings.tun {
+                        self.fail(format!("Helper 服务需要更新后才能启用 TUN 模式：{message}"));
+                        return;
+                    }
+                }
+            }
+        }
         if cfg!(windows) && settings.tun && !via_helper {
-            self.fail(
-                "TUN 模式需要 Helper 服务：请在“设置”页点击“安装并授权 Helper”，或先关闭 TUN 模式。"
-                    .into(),
-            );
+            let message = if helper::is_ready() {
+                "Helper 服务版本与当前应用不匹配：请在“设置”页更新 Helper 服务后重试。".into()
+            } else {
+                "TUN 模式需要 Helper 服务：请在“设置”页点击“安装并授权 Helper”，或先关闭 TUN 模式。".into()
+            };
+            self.fail(message);
             return;
         }
         let pid = if via_helper {
@@ -585,25 +635,55 @@ fn spawn_watchdog(core: Arc<Core>, session: u64) {
 fn ensure_kernel(data_dir: &Path) -> Result<PathBuf, String> {
     let dir = data_dir.join("bin");
     fs::create_dir_all(&dir).map_err(|e| format!("创建内核目录失败：{e}"))?;
-    let path = dir.join(if cfg!(windows) { "concord.exe" } else { "concord" });
+    let file_name = if cfg!(windows) {
+        format!("concord-{EMBEDDED_KERNEL_FINGERPRINT}.exe")
+    } else {
+        format!("concord-{EMBEDDED_KERNEL_FINGERPRINT}")
+    };
+    let path = dir.join(file_name);
     let up_to_date = fs::metadata(&path)
         .map(|meta| meta.len() == EMBEDDED_KERNEL.len() as u64)
         .unwrap_or(false);
-    if up_to_date {
-        return Ok(path);
+    if !up_to_date {
+        let tmp = dir.join(format!("concord-{EMBEDDED_KERNEL_FINGERPRINT}.extracting"));
+        fs::write(&tmp, EMBEDDED_KERNEL).map_err(|e| format!("写入内核文件失败：{e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755));
+        }
+        if fs::rename(&tmp, &path).is_err() {
+            let _ = fs::remove_file(&path);
+            fs::rename(&tmp, &path).map_err(|e| format!("替换内核文件失败：{e}"))?;
+        }
     }
-    let tmp = dir.join("concord.extracting");
-    fs::write(&tmp, EMBEDDED_KERNEL).map_err(|e| format!("写入内核文件失败：{e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755));
-    }
-    if fs::rename(&tmp, &path).is_err() {
-        let _ = fs::remove_file(&path);
-        fs::rename(&tmp, &path).map_err(|e| format!("替换内核文件失败：{e}"))?;
-    }
+    cleanup_stale_kernels(&dir, &path);
     Ok(path)
+}
+
+/// Removes previously extracted kernel files and half-written temporaries.
+/// Files still held by an old kernel process are left alone; a later start
+/// cleans them up.
+fn cleanup_stale_kernels(dir: &Path, current: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path == current {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        let old_kernel = name == "concord.exe"
+            || (!cfg!(windows) && name == "concord")
+            || (name.starts_with("concord-")
+                && (name.ends_with(".exe") || (!cfg!(windows) && !name.contains('.'))));
+        let temporary =
+            name == "concord.extracting" || (name.starts_with("concord-") && name.ends_with(".extracting"));
+        if old_kernel || temporary {
+            let _ = fs::remove_file(path);
+        }
+    }
 }
 
 #[derive(Deserialize)]

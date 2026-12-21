@@ -3,7 +3,7 @@ use std::fs;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use gpui_kit::base::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::base::input::{EditorState, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{prelude::*, *};
 use gpui_kit_material::color::Scheme;
@@ -25,6 +25,25 @@ use crate::backend::helper;
 use crate::backend::kernel::{Core, CoreEvent, send_event, validate_config_text};
 use crate::backend::system_proxy;
 use crate::ui::*;
+
+/// Keeps the component code editor's ground and gutter colours in step with
+/// the painted Material scheme, including while a theme transition runs.
+pub(crate) fn sync_component_highlight_theme(cx: &mut App) {
+    let highlight = crate::yaml::highlight_theme();
+    let changed = {
+        let current = &gpui_kit::component::Theme::global(cx).highlight_theme;
+        current.name != highlight.name
+            || current.style.editor_background != highlight.style.editor_background
+            || current.style.editor_foreground != highlight.style.editor_foreground
+            || current.style.editor_active_line != highlight.style.editor_active_line
+            || current.style.editor_gutter_background != highlight.style.editor_gutter_background
+    };
+    if changed {
+        gpui_kit::component::Theme::update(cx, |theme| {
+            theme.highlight_theme = std::sync::Arc::new(highlight);
+        });
+    }
+}
 
 pub(crate) struct PageDef {
     pub id: &'static str,
@@ -256,7 +275,7 @@ pub struct Myhomo {
 
     pub(crate) sub_url: Entity<InputState>,
     pub(crate) local_path: Entity<InputState>,
-    pub(crate) editor_text: Entity<TextareaState>,
+    pub(crate) editor_text: Entity<EditorState>,
     pub(crate) rules_query: Entity<InputState>,
     pub(crate) proxies_query: Entity<InputState>,
     pub(crate) logs_query: Entity<InputState>,
@@ -288,12 +307,15 @@ pub struct Myhomo {
 
     /// 配置文件查看与编辑。
     pub(crate) config_text: String,
+    /// 配置文件文本的 YAML 高亮结果，随文本一起更新。
+    pub(crate) config_yaml: crate::yaml::Document,
     pub(crate) config_editing: bool,
     config_focus: bool,
     pub(crate) config_saving: bool,
     pub(crate) config_error: Option<String>,
-    /// 运行时配置（runtime.yaml）只读文本与读取错误。
+    /// 运行时配置（runtime.yaml）只读文本、高亮结果与读取错误。
     pub(crate) runtime_text: String,
+    pub(crate) runtime_yaml: crate::yaml::Document,
     pub(crate) runtime_error: Option<String>,
 
     pub(crate) kernel_running: bool,
@@ -408,7 +430,16 @@ impl Myhomo {
         let local_path = cx.new(|cx| {
             InputState::new(window, cx).placeholder(r"C:\path\to\config.yaml")
         });
-        let editor_text = cx.new(|cx| TextareaState::new(window, cx).rows(22));
+        let editor_text = cx.new(|cx| {
+            let mut state = EditorState::new(window, cx)
+                .language("yaml")
+                .folding(false)
+                .auto_close(false)
+                .smart_indent(false)
+                .searchable(false);
+            state.set_highlighter_factory(crate::yaml::highlighter_factory(), cx);
+            state
+        });
         let rules_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索域名、类型或策略"));
         let proxies_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索代理组或节点"));
         let logs_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索日志"));
@@ -535,11 +566,13 @@ impl Myhomo {
             pending_local_path: None,
             local_error: None,
             config_text: String::new(),
+            config_yaml: crate::yaml::Document::default(),
             config_editing: false,
             config_focus: false,
             config_saving: false,
             config_error: None,
             runtime_text: String::new(),
+            runtime_yaml: crate::yaml::Document::default(),
             runtime_error: None,
             kernel_running: false,
             kernel_starting: false,
@@ -695,6 +728,7 @@ impl Myhomo {
         set_motion_scheme(MotionScheme::Expressive);
         let scheme = self.target_scheme(cx);
         let running = theme::advance_component_theme(scheme, 1.0, window, cx);
+        sync_component_highlight_theme(cx);
         if running && !self.theme_frame_pending {
             self.theme_frame_pending = true;
             let view = cx.weak_entity();
@@ -1493,6 +1527,7 @@ impl Myhomo {
         match fs::read_to_string(&path) {
             Ok(text) => {
                 self.config_text = text;
+                self.config_yaml = crate::yaml::Document::parse(&self.config_text);
                 self.config_editing = false;
                 self.config_error = None;
                 self.config_saving = false;
@@ -1593,16 +1628,19 @@ impl Myhomo {
         match fs::read_to_string(&path) {
             Ok(text) => {
                 self.runtime_text = text;
+                self.runtime_yaml = crate::yaml::Document::parse(&self.runtime_text);
                 self.runtime_error = None;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 self.runtime_text.clear();
+                self.runtime_yaml = crate::yaml::Document::default();
                 self.runtime_error = Some(
                     "尚未生成运行时配置：启动内核或切换订阅后会自动生成 runtime.yaml。".into(),
                 );
             }
             Err(e) => {
                 self.runtime_text.clear();
+                self.runtime_yaml = crate::yaml::Document::default();
                 self.runtime_error = Some(format!("读取运行时配置失败：{e}"));
             }
         }
@@ -2078,6 +2116,7 @@ impl Myhomo {
                 self.config_editing = false;
                 self.config_error = None;
                 self.config_text = text;
+                self.config_yaml = crate::yaml::Document::parse(&self.config_text);
                 if let Some(existing) = self.profiles.iter_mut().find(|p| p.id == profile.id) {
                     *existing = profile.clone();
                 }

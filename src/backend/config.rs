@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use serde_yaml::{Mapping, Value};
+use yaml_serde::{Mapping, Value};
 
 /// 当前内嵌内核的版本（如 `v0.1.1`），由 `build.rs` 根据 fetch 脚本写入的
 /// `resources/kernel-release.txt` 生成。
@@ -184,7 +184,7 @@ impl ProfileStats {
 /// 返回统计与配置里可选的 `name`。
 pub fn parse_profile_text(text: &str) -> Result<(ProfileStats, Option<String>), String> {
     let yaml: Value =
-        serde_yaml::from_str(text).map_err(|e| format!("配置不是有效的 YAML：{e}"))?;
+        yaml_serde::from_str(text).map_err(|e| format!("配置不是有效的 YAML：{e}"))?;
     let map = yaml
         .as_mapping()
         .ok_or("配置不是有效的 Concord 配置（顶层应为映射）")?;
@@ -200,7 +200,7 @@ pub fn parse_profile_text(text: &str) -> Result<(ProfileStats, Option<String>), 
 /// 统计一份已有配置，不要求它含有节点（编辑保存时使用）。
 pub fn profile_stats(text: &str) -> Result<ProfileStats, String> {
     let yaml: Value =
-        serde_yaml::from_str(text).map_err(|e| format!("配置不是有效的 YAML：{e}"))?;
+        yaml_serde::from_str(text).map_err(|e| format!("配置不是有效的 YAML：{e}"))?;
     let map = yaml
         .as_mapping()
         .ok_or("配置不是有效的 Concord 配置（顶层应为映射）")?;
@@ -532,7 +532,7 @@ pub fn write_runtime_config(
     if let Some(profile) = profile {
         let path = profile.yaml_path(data_dir);
         let text = fs::read_to_string(&path).map_err(|e| format!("读取订阅文件失败：{e}"))?;
-        match serde_yaml::from_str::<Value>(&text) {
+        match yaml_serde::from_str::<Value>(&text) {
             Ok(Value::Mapping(existing)) => map = existing,
             Ok(_) => {}
             Err(e) => return Err(format!("订阅配置不是有效的 YAML：{e}")),
@@ -618,7 +618,7 @@ pub fn write_runtime_config(
         );
     }
 
-    let yaml = serde_yaml::to_string(&Value::Mapping(map))
+    let yaml = yaml_serde::to_string(&Value::Mapping(map))
         .map_err(|e| format!("序列化运行配置失败：{e}"))?;
     let text = format!("# 由 myhomo 自动生成，修改会在下次生成时被覆盖。\n{yaml}");
     fs::create_dir_all(data_dir).map_err(|e| format!("创建数据目录失败：{e}"))?;

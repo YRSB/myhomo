@@ -1154,7 +1154,7 @@ impl Myhomo {
         let path = self.core.data_dir.join("runtime.yaml");
         self.group_order = fs::read_to_string(&path)
             .ok()
-            .and_then(|text| serde_yaml::from_str::<serde_yaml::Value>(&text).ok())
+            .and_then(|text| yaml_serde::from_str::<yaml_serde::Value>(&text).ok())
             .and_then(|value| {
                 let groups = value.get("proxy-groups")?.as_sequence()?;
                 Some(

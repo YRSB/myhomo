@@ -472,11 +472,11 @@ impl Myhomo {
         let helper_ready = self.helper_ready;
         let helper_outdated = self.helper_outdated;
         let helper_supporting = if helper_ready && !helper_outdated {
-            "已就绪：以 LocalSystem 运行的 Windows 服务，校验所有者后托管内核与 TUN。卸载会关闭 TUN 并停止它托管的内核。"
+            "已就绪：由安装包安装的按需 Windows 服务，仅在托管内核与 TUN 时启动，校验所有者后运行。卸载会关闭 TUN 并停止它托管的内核。"
         } else if helper_ready {
             "检测到旧版 Helper 服务：应用升级后需要更新一次，才能由当前版本托管最新内核。更新会请求一次 UAC，应用不会重启。"
         } else {
-            "未安装。首次开启 TUN 或点击安装时请求一次 UAC，应用不会重启。"
+            "未启用。首次开启 TUN 或点击安装时请求一次 UAC 注册按需服务，应用不会重启，也不会在运行时复制或释放可执行文件。"
         };
         let uninstall = material_button("uninstall-helper", ButtonVariant::Text)
             .tone(ButtonTone::Danger)
@@ -647,7 +647,7 @@ impl Myhomo {
     fn pane_about(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let data_dir = self.core.data_dir.display().to_string();
         let kernel = format!(
-            "Concord {EMBEDDED_KERNEL_VERSION}（官方发布 {EMBEDDED_KERNEL_RELEASE}，Windows x64），首次启动释放到数据目录 bin/。"
+            "Concord {EMBEDDED_KERNEL_VERSION}（官方发布 {EMBEDDED_KERNEL_RELEASE}，Windows x64），随安装包/便携包提供。"
         );
         let open = material_button("open-data-dir", ButtonVariant::Text)
             .icon(icon("folder_open", 18., ColorRole::PRIMARY))
@@ -662,7 +662,7 @@ impl Myhomo {
             ),
             setting_row(
                 "memory",
-                "内嵌内核",
+                "内核版本",
                 Some(kernel.into()),
                 None,
             ),

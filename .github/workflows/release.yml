@@ -45,11 +45,55 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $root = (Get-Location).Path
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME -replace '^v', '' } else { '0.0.0-dev' }
-          Copy-Item -Force target\release\myhomo.exe dist\myhomo-windows-x64.exe
-          $hash = (Get-FileHash -Path dist\myhomo-windows-x64.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  myhomo-windows-x64.exe" | Set-Content -Path dist\myhomo-windows-x64.exe.sha256 -Encoding ascii
+          $cargoVersion = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.IO;
+          public static class MyhomoKernelHash {
+              public static string Fnv1a64(string path) {
+                  ulong hash = 14695981039346656037UL;
+                  byte[] buffer = new byte[1 << 20];
+                  using (FileStream stream = File.OpenRead(path)) {
+                      int read;
+                      while ((read = stream.Read(buffer, 0, buffer.Length)) > 0) {
+                          for (int i = 0; i < read; i++) {
+                              hash ^= buffer[i];
+                              hash *= 1099511628211UL;
+                          }
+                      }
+                  }
+                  return hash.ToString("x16");
+              }
+          }
+          "@
+          $kernelSource = Join-Path $root 'resources\bin\concord.exe'
+          $fingerprint = [MyhomoKernelHash]::Fnv1a64($kernelSource)
+          $kernelName = "concord-$fingerprint.exe"
+          $helperName = "myhomo-helper-$cargoVersion-$($fingerprint.Substring(0,12)).exe"
+
+          $packageDir = Join-Path $root 'dist\package'
+          $packageBin = Join-Path $packageDir 'bin'
+          New-Item -ItemType Directory -Force -Path $packageBin | Out-Null
+          Copy-Item -Force target\release\myhomo.exe (Join-Path $packageDir 'myhomo.exe')
+          Copy-Item -Force target\release\myhomo-helper.exe (Join-Path $packageDir $helperName)
+          Copy-Item -Force $kernelSource (Join-Path $packageBin $kernelName)
+
+          $portableDir = Join-Path $root 'dist\portable'
+          $portableBin = Join-Path $portableDir 'bin'
+          New-Item -ItemType Directory -Force -Path $portableBin | Out-Null
+          Copy-Item -Force target\release\myhomo.exe (Join-Path $portableDir 'myhomo.exe')
+          Copy-Item -Force $kernelSource (Join-Path $portableBin $kernelName)
+          $portableName = "myhomo-portable-$version-windows-x64.zip"
+          $portablePath = Join-Path 'dist' $portableName
+          if (Test-Path -LiteralPath $portablePath) { Remove-Item -Force -LiteralPath $portablePath }
+          Compress-Archive -Path (Join-Path $portableDir '*') -DestinationPath $portablePath -CompressionLevel Optimal
+          $portableHash = (Get-FileHash -LiteralPath $portablePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$portableHash  $portableName" | Set-Content -Path "$portablePath.sha256" -Encoding ascii
+
           $iscc = $null
           $command = Get-Command iscc.exe -ErrorAction SilentlyContinue
           if ($command) { $iscc = $command.Source }
@@ -58,7 +102,7 @@ jobs:
             if (Test-Path -LiteralPath $candidate) { $iscc = $candidate }
           }
           if (-not $iscc) { throw 'Inno Setup 6 (ISCC.exe) not found on runner' }
-          $distDir = (Join-Path (Get-Location) 'dist')
+          $distDir = (Join-Path $root 'dist')
           & $iscc "/DMyAppVersion=$version" "/O$distDir" installer\myhomo.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $setupName = "myhomo-setup-$version-windows-x64.exe"
@@ -70,8 +114,9 @@ jobs:
           @(
             '## myhomo Windows x64 build'
             ''
-            "- Concord kernel: ``$kernel``"
-            "- Portable SHA256: ``$hash``"
+            "- Concord kernel: ``$kernel`` (``$fingerprint``)"
+            "- Portable: ``$portableName``"
+            "- Portable SHA256: ``$portableHash``"
             "- Installer: ``$setupName``"
             "- Installer SHA256: ``$setupHash``"
           ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY
@@ -91,7 +136,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $tag = '${{ github.ref_name }}'
           $version = $tag -replace '^v', ''
-          $portable = 'dist/myhomo-windows-x64.exe'
+          $portable = "dist/myhomo-portable-$version-windows-x64.zip"
           $installer = "dist/myhomo-setup-$version-windows-x64.exe"
           $published = $false
           try {

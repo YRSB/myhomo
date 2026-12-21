@@ -33,7 +33,9 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "dist\myhomo-windows-x64.exe"; DestDir: "{app}"; DestName: "myhomo.exe"; Flags: ignoreversion
+Source: "dist\package\myhomo.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\package\myhomo-helper-*.exe"; DestDir: "{app}"; Flags: onlyifdoesntexist
+Source: "dist\package\bin\concord-*.exe"; DestDir: "{app}\bin"; Flags: onlyifdoesntexist
 
 [Icons]
 Name: "{autoprograms}\myhomo"; Filename: "{app}\myhomo.exe"; WorkingDir: "{app}"
@@ -46,5 +48,5 @@ Filename: "{app}\myhomo.exe"; Description: "{cm:LaunchProgram,myhomo}"; Flags: n
 Filename: "{app}\myhomo.exe"; Parameters: "--uninstall-helper"; Flags: runhidden waituntilterminated; RunOnceId: "MyHomoUninstallHelper"
 
 [UninstallDelete]
-Type: files; Name: "{app}\myhomo-helper.exe"
+Type: files; Name: "{app}\myhomo-helper*.exe"
 Type: filesandordirs; Name: "{app}\bin"

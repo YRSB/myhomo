@@ -5,24 +5,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use yaml_serde::{Mapping, Value};
 
-/// 当前内嵌内核的版本（如 `v0.1.1`），由 `build.rs` 根据 fetch 脚本写入的
-/// `resources/kernel-release.txt` 生成。
-pub const EMBEDDED_KERNEL_VERSION: &str = env!("MYHOMO_KERNEL_VERSION");
-
-/// 上游 release 的完整标签（如 `v0.1.1+3`），用于关于页展示。
-pub const EMBEDDED_KERNEL_RELEASE: &str = env!("MYHOMO_KERNEL_RELEASE");
-
-/// 内嵌内核的构建指纹，由 `build.rs` 根据 `resources/bin/concord.exe` 计算。
-/// 文件按指纹命名，升级应用后无需依赖大小判断即可刷新到新内核。
-pub const EMBEDDED_KERNEL_FINGERPRINT: &str = env!("MYHOMO_KERNEL_FINGERPRINT");
-
-/// Helper 服务的构建标识。应用升级后若已安装的 Helper 标识不同，会自动请求
-/// 一次 UAC 将其更新到当前版本，避免旧服务继续托管旧内核。
-pub const HELPER_IDENTITY: &str = concat!(
-    env!("CARGO_PKG_VERSION"),
-    "/",
-    env!("MYHOMO_KERNEL_FINGERPRINT")
-);
+pub use super::build_info::{
+    EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION, bundled_kernel_size,
+    kernel_sidecar_filename,
+};
 
 /// 持久化的应用设置。所有字段都有默认值，旧版本设置文件缺字段时按默认补齐。
 #[derive(Clone, Debug, Serialize, Deserialize)]

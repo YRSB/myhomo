@@ -1,0 +1,39 @@
+//! Build-time metadata derived from the fetched Concord kernel. Kept free of
+//! heavy dependencies so the standalone Helper binary can share it.
+
+/// 当前内置内核的版本（如 `v0.1.1`），由 `build.rs` 根据 fetch 脚本写入的
+/// `resources/kernel-release.txt` 生成。
+pub const EMBEDDED_KERNEL_VERSION: &str = env!("MYHOMO_KERNEL_VERSION");
+
+/// 上游 release 的完整标签（如 `v0.1.1+3`），用于关于页展示。
+pub const EMBEDDED_KERNEL_RELEASE: &str = env!("MYHOMO_KERNEL_RELEASE");
+
+/// 内核的构建指纹，由 `build.rs` 根据 `resources/bin/concord.exe` 计算。
+/// 安装包与便携包按指纹命名内核旁路文件，避免升级时覆盖正在运行的旧内核。
+pub const EMBEDDED_KERNEL_FINGERPRINT: &str = env!("MYHOMO_KERNEL_FINGERPRINT");
+
+/// 当前构建期望的内核文件大小，用于在启动前校验旁路内核是否完整。
+pub fn bundled_kernel_size() -> u64 {
+    env!("MYHOMO_KERNEL_SIZE").parse().unwrap_or(0)
+}
+
+/// 当前构建的版本化 Helper 程序文件名。安装包直接放置该文件，应用运行时
+/// 不再复制自身或释放内核；版本化命名让旧服务在升级期间继续运行且不锁文件。
+pub const HELPER_EXE_FILENAME: &str = env!("MYHOMO_HELPER_FILENAME");
+
+/// 当前构建的内核旁路文件名（位于应用目录的 `bin` 子目录）。
+pub fn kernel_sidecar_filename() -> String {
+    if cfg!(windows) {
+        format!("concord-{EMBEDDED_KERNEL_FINGERPRINT}.exe")
+    } else {
+        format!("concord-{EMBEDDED_KERNEL_FINGERPRINT}")
+    }
+}
+
+/// Helper 服务的构建标识。应用升级后若已安装的 Helper 标识不同，会自动请求
+/// 一次 UAC 将其更新到当前版本，避免旧服务继续托管旧内核。
+pub const HELPER_IDENTITY: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    "/",
+    env!("MYHOMO_KERNEL_FINGERPRINT")
+);

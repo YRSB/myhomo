@@ -1572,7 +1572,7 @@ impl Myhomo {
         cx.notify();
     }
 
-    /// 保存编辑后的配置文件：先用内嵌内核预检，成功后再写回并热重载。
+    /// 保存编辑后的配置文件：先用 Concord 预检，成功后再写回并热重载。
     pub(crate) fn save_config(&mut self, cx: &mut Context<Self>) {
         if self.config_saving {
             return;

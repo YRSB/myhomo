@@ -28,6 +28,7 @@ use crate::backend::helper;
 use crate::backend::hotkeys;
 use crate::backend::kernel::{Core, CoreEvent, send_event, validate_config_text};
 use crate::backend::system_proxy;
+use crate::backend::update::{self, UpdateInfo};
 use crate::ui::*;
 
 /// Keeps the component code editor's ground and gutter colours in step with
@@ -198,6 +199,16 @@ pub(crate) enum ProfilesView {
     Config(String),
     Providers,
     Runtime,
+}
+
+/// 应用内检查更新的界面状态。
+#[derive(Clone, Debug)]
+pub(crate) enum UpdateState {
+    Idle,
+    Checking,
+    UpToDate,
+    Available(UpdateInfo),
+    Failed,
 }
 
 /// A line of the kernel's log with the time it reached the app: the kernel
@@ -397,6 +408,10 @@ pub struct Myhomo {
     /// 已安装的 Helper 能响应，但其构建标识与当前应用不同，需要更新。
     pub(crate) helper_outdated: bool,
     pub(crate) helper_busy: bool,
+
+    pub(crate) update_state: UpdateState,
+    /// 本次检查是否由用户手动触发；自动检查失败不弹提示条。
+    update_manual: bool,
 
     pub(crate) proxies: HashMap<String, ProxyInfo>,
     pub(crate) proxies_loaded: bool,
@@ -735,6 +750,8 @@ impl Myhomo {
             helper_ready: helper_probe.ready,
             helper_outdated: helper_probe.ready && !helper_probe.current,
             helper_busy: false,
+            update_state: UpdateState::Idle,
+            update_manual: false,
             proxies: HashMap::new(),
             proxies_loaded: false,
             group_order: Vec::new(),
@@ -922,6 +939,15 @@ impl Myhomo {
                     .timer(std::time::Duration::from_secs(60))
                     .await;
             }
+        })
+        .detach();
+
+        // 启动后稍等再检查应用更新；是否真正请求由设置与上次检查时间决定。
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(4))
+                .await;
+            let _ = this.update(cx, |this, cx| this.update_check_tick(cx));
         })
         .detach();
 
@@ -2797,6 +2823,8 @@ impl Myhomo {
         self.auto_update_attempts.clear();
         self.auto_update_dialog = None;
         self.auto_update_error = None;
+        self.update_state = UpdateState::Idle;
+        self.update_manual = false;
         if self.kernel_running {
             self.start_kernel();
             self.show_snackbar("备份已恢复，正在按新设置重启内核…");
@@ -2953,6 +2981,58 @@ impl Myhomo {
             self.show_snackbar("正在自动更新订阅…");
             cx.notify();
         }
+    }
+
+    /// 启动后自动检查更新：开关开启，且距上次检查至少一天。
+    pub(crate) fn update_check_tick(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.check_updates_on_startup
+            || matches!(self.update_state, UpdateState::Checking)
+        {
+            return;
+        }
+        let now = crate::backend::config::now_unix();
+        if self.settings.last_update_check > 0
+            && now.saturating_sub(self.settings.last_update_check) < update::CHECK_INTERVAL_SECS
+        {
+            return;
+        }
+        self.check_update(false, cx);
+    }
+
+    /// 在后台检查更新，完成后通过 `CoreEvent::UpdateChecked` 回到界面。
+    pub(crate) fn check_update(&mut self, manual: bool, cx: &mut Context<Self>) {
+        if matches!(self.update_state, UpdateState::Checking) {
+            return;
+        }
+        self.update_state = UpdateState::Checking;
+        self.update_manual = manual;
+        let now = crate::backend::config::now_unix();
+        if self.settings.last_update_check != now {
+            self.settings.last_update_check = now;
+            self.persist_settings();
+        }
+        let tx = self.core.events.clone();
+        std::thread::spawn(move || {
+            let result = update::check_for_update();
+            send_event(&tx, CoreEvent::UpdateChecked { result });
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn set_check_updates_on_startup(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.settings.check_updates_on_startup == on {
+            return;
+        }
+        self.settings.check_updates_on_startup = on;
+        self.persist_settings();
+        cx.notify();
+    }
+
+    pub(crate) fn open_update_release(&mut self, url: &str, cx: &mut Context<Self>) {
+        if let Err(error) = update::open_url(url) {
+            self.show_snackbar(error);
+        }
+        cx.notify();
     }
 
     pub(crate) fn open_data_dir(&self) {
@@ -3413,6 +3493,33 @@ impl Myhomo {
                 self.log_export_busy = false;
                 if ok || !message.is_empty() {
                     self.show_snackbar(message);
+                }
+            }
+            CoreEvent::UpdateChecked { result } => {
+                let manual = std::mem::replace(&mut self.update_manual, false);
+                match result {
+                    Ok(info) => {
+                        if info.is_newer {
+                            let label = info.label();
+                            self.update_state = UpdateState::Available(info);
+                            if !manual {
+                                self.show_snackbar(format!(
+                                    "发现新版本 {label}，可在「设置 → 关于」查看"
+                                ));
+                            }
+                        } else {
+                            self.update_state = UpdateState::UpToDate;
+                            if manual {
+                                self.show_snackbar("已是最新版本");
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        self.update_state = UpdateState::Failed;
+                        if manual {
+                            self.show_snackbar("检查更新失败");
+                        }
+                    }
                 }
             }
         }

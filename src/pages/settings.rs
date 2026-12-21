@@ -1,12 +1,13 @@
 use gpui_kit::{prelude::*, *};
 use gpui_kit_material::prelude::*;
 
-use crate::app::{APPEARANCES, DNS_MODES, LOG_LEVELS, Myhomo, SettingsPane, THEMES};
+use crate::app::{APPEARANCES, DNS_MODES, LOG_LEVELS, Myhomo, SettingsPane, THEMES, UpdateState};
 use crate::backend::config::{
     EDITOR_FONT_SIZES, EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION,
 };
 use crate::backend::helper;
 use crate::backend::hotkeys::HOTKEY_HELP;
+use crate::backend::update::RELEASES_URL;
 use crate::ui::*;
 
 /// The widest the settings panes, and the index when alone, grow.
@@ -68,7 +69,7 @@ impl Myhomo {
                 SettingsPane::System => "系统代理与 TUN 模式",
                 SettingsPane::Dns => "DNS 与 Fake-IP 覆盖",
                 SettingsPane::Appearance => "主题、配色与编辑器",
-                SettingsPane::About => "版本信息与备份恢复",
+                SettingsPane::About => "版本、更新与备份",
             }
         };
         let item = |pane: SettingsPane| {
@@ -1330,6 +1331,79 @@ impl Myhomo {
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
             this.pick_backup_import(window, cx);
         }));
+        let checking = matches!(self.update_state, UpdateState::Checking);
+        let check = busy_button(
+            "check-update",
+            ButtonVariant::Outlined,
+            icon("system_update_alt", 18., ColorRole::PRIMARY),
+            "检查更新",
+            checking,
+            cx,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.check_update(true, cx);
+        }));
+        let update_supporting: Option<AnyElement> = match &self.update_state {
+            UpdateState::Idle | UpdateState::Available(_) => None,
+            UpdateState::Checking => Some(supporting("正在检查…")),
+            UpdateState::UpToDate => Some(supporting("已是最新版本")),
+            UpdateState::Failed => Some(
+                text(TypeRole::BodyMedium, ColorRole::ERROR, "检查更新失败").into_any_element(),
+            ),
+        };
+        let mut update_rows: Vec<AnyElement> = vec![setting_row_with(
+            "system_update_alt",
+            "检查更新",
+            update_supporting,
+            Some(check.into_any_element()),
+        )];
+        match &self.update_state {
+            UpdateState::Available(info) => {
+                let url = info.release_url.clone();
+                let open_release = material_button("open-update-release", ButtonVariant::Tonal)
+                    .button_size(ButtonSize::Small)
+                    .icon(icon("open_in_new", 18., ColorRole::PRIMARY))
+                    .label("查看发布")
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.open_update_release(&url, cx);
+                    }));
+                update_rows.push(setting_row(
+                    "new_releases",
+                    format!("新版本 {}", info.label()),
+                    None,
+                    Some(open_release.into_any_element()),
+                ));
+            }
+            UpdateState::Failed => {
+                let open_release = material_button("open-releases", ButtonVariant::Tonal)
+                    .button_size(ButtonSize::Small)
+                    .icon(icon("open_in_new", 18., ColorRole::PRIMARY))
+                    .label("打开发布页")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.open_update_release(RELEASES_URL, cx);
+                    }));
+                update_rows.push(setting_row(
+                    "open_in_new",
+                    "手动下载",
+                    None,
+                    Some(open_release.into_any_element()),
+                ));
+            }
+            _ => {}
+        }
+        let auto_check = MaterialSwitch::new("sw-check-updates", "启动时检查更新")
+            .icons(SwitchIcons::Both)
+            .checked(self.settings.check_updates_on_startup)
+            .on_change(cx.listener(|this, on: &bool, _, cx| {
+                this.set_check_updates_on_startup(*on, cx);
+                cx.notify();
+            }));
+        update_rows.push(setting_row(
+            "update",
+            "启动时检查更新",
+            Some("每天最多检查一次".into()),
+            Some(auto_check.into_any_element()),
+        ));
         vec![
             group(vec![
                 setting_row(
@@ -1358,6 +1432,9 @@ impl Myhomo {
                 ),
             ])
             .into_any_element(),
+            section("更新")
+                .child(group(update_rows))
+                .into_any_element(),
             section("备份与恢复")
                 .child(group(vec![setting_row_with(
                     "save",

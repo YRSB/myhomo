@@ -9,6 +9,7 @@ pub mod kernel;
 pub mod system_proxy;
 pub mod touch;
 pub mod tray;
+pub mod update;
 
 pub fn shutdown() {
     kernel::stop_global();

@@ -46,15 +46,34 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME -replace '^v', '' } else { '0.0.0-dev' }
           Copy-Item -Force target\release\myhomo.exe dist\myhomo-windows-x64.exe
           $hash = (Get-FileHash -Path dist\myhomo-windows-x64.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  myhomo-windows-x64.exe" | Set-Content -Path dist\myhomo-windows-x64.exe.sha256 -Encoding ascii
+          $iscc = $null
+          $command = Get-Command iscc.exe -ErrorAction SilentlyContinue
+          if ($command) { $iscc = $command.Source }
+          if (-not $iscc) {
+            $candidate = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+            if (Test-Path -LiteralPath $candidate) { $iscc = $candidate }
+          }
+          if (-not $iscc) { throw 'Inno Setup 6 (ISCC.exe) not found on runner' }
+          $distDir = (Join-Path (Get-Location) 'dist')
+          & $iscc "/DMyAppVersion=$version" "/O$distDir" installer\myhomo.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setupName = "myhomo-setup-$version-windows-x64.exe"
+          $setupPath = Join-Path 'dist' $setupName
+          if (-not (Test-Path -LiteralPath $setupPath)) { throw "Installer was not produced: $setupPath" }
+          $setupHash = (Get-FileHash -Path $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$setupHash  $setupName" | Set-Content -Path "$setupPath.sha256" -Encoding ascii
           $kernel = (Get-Content resources\kernel-release.txt -Raw).Trim()
           @(
             '## myhomo Windows x64 build'
             ''
             "- Concord kernel: ``$kernel``"
-            "- SHA256: ``$hash``"
+            "- Portable SHA256: ``$hash``"
+            "- Installer: ``$setupName``"
+            "- Installer SHA256: ``$setupHash``"
           ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY
 
       - name: Upload artifact
@@ -71,6 +90,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = '${{ github.ref_name }}'
+          $version = $tag -replace '^v', ''
+          $portable = 'dist/myhomo-windows-x64.exe'
+          $installer = "dist/myhomo-setup-$version-windows-x64.exe"
           $published = $false
           try {
             gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
@@ -79,8 +101,8 @@ jobs:
             $published = $false
           }
           if ($published) {
-            gh release upload $tag dist/myhomo-windows-x64.exe dist/myhomo-windows-x64.exe.sha256 --repo $env:GITHUB_REPOSITORY --clobber
+            gh release upload $tag $portable "$portable.sha256" $installer "$installer.sha256" --repo $env:GITHUB_REPOSITORY --clobber
           } else {
-            gh release create $tag dist/myhomo-windows-x64.exe dist/myhomo-windows-x64.exe.sha256 --repo $env:GITHUB_REPOSITORY --title "myhomo $tag" --verify-tag --generate-notes
+            gh release create $tag $portable "$portable.sha256" $installer "$installer.sha256" --repo $env:GITHUB_REPOSITORY --title "myhomo $tag" --verify-tag --generate-notes
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

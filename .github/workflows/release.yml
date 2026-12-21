@@ -110,6 +110,20 @@ jobs:
           if (-not (Test-Path -LiteralPath $setupPath)) { throw "Installer was not produced: $setupPath" }
           $setupHash = (Get-FileHash -Path $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
           "$setupHash  $setupName" | Set-Content -Path "$setupPath.sha256" -Encoding ascii
+          $manifestTag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "v$version" }
+          $manifestUrl = if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            "https://github.com/$env:GITHUB_REPOSITORY/releases/tag/$manifestTag"
+          } else {
+            "https://github.com/$env:GITHUB_REPOSITORY/releases/latest"
+          }
+          $manifest = [ordered]@{
+            version = $version
+            tag = $manifestTag
+            release_url = $manifestUrl
+            installer = [ordered]@{ name = $setupName; sha256 = $setupHash }
+            portable = [ordered]@{ name = $portableName; sha256 = $portableHash }
+          }
+          $manifest | ConvertTo-Json -Depth 4 | Set-Content -Path (Join-Path $distDir 'latest.json') -Encoding ascii
           $kernel = (Get-Content resources\kernel-release.txt -Raw).Trim()
           @(
             '## myhomo Windows x64 build'
@@ -119,6 +133,7 @@ jobs:
             "- Portable SHA256: ``$portableHash``"
             "- Installer: ``$setupName``"
             "- Installer SHA256: ``$setupHash``"
+            "- Update manifest: ``latest.json``"
           ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY
 
       - name: Upload artifact
@@ -138,6 +153,7 @@ jobs:
           $version = $tag -replace '^v', ''
           $portable = "dist/myhomo-portable-$version-windows-x64.zip"
           $installer = "dist/myhomo-setup-$version-windows-x64.exe"
+          $manifest = "dist/latest.json"
           $published = $false
           try {
             gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
@@ -146,8 +162,8 @@ jobs:
             $published = $false
           }
           if ($published) {
-            gh release upload $tag $portable "$portable.sha256" $installer "$installer.sha256" --repo $env:GITHUB_REPOSITORY --clobber
+            gh release upload $tag $portable "$portable.sha256" $installer "$installer.sha256" $manifest --repo $env:GITHUB_REPOSITORY --clobber
           } else {
-            gh release create $tag $portable "$portable.sha256" $installer "$installer.sha256" --repo $env:GITHUB_REPOSITORY --title "myhomo $tag" --verify-tag --generate-notes
+            gh release create $tag $portable "$portable.sha256" $installer "$installer.sha256" $manifest --repo $env:GITHUB_REPOSITORY --title "myhomo $tag" --verify-tag --generate-notes
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

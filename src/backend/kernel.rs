@@ -21,6 +21,7 @@ use super::config::{
 #[cfg(debug_assertions)]
 use super::build_info::EMBEDDED_KERNEL_FINGERPRINT;
 use super::helper;
+use super::update::UpdateInfo;
 
 /// 调试构建保留内嵌内核作为开发时的回退；正式构建只使用安装包/便携包
 /// 放置在可执行文件旁的 `bin/concord-<指纹>.exe`，避免巨大内嵌可执行文件。
@@ -181,6 +182,10 @@ pub enum CoreEvent {
     LogExported {
         ok: bool,
         message: String,
+    },
+    /// 检查更新结束；失败时携带原因。
+    UpdateChecked {
+        result: Result<UpdateInfo, String>,
     },
 }
 

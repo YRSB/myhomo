@@ -102,6 +102,10 @@ pub struct Settings {
     pub close_to_tray: bool,
     /// 是否启用全局快捷键。
     pub hotkeys_enabled: bool,
+    /// 启动时自动检查应用更新。
+    pub check_updates_on_startup: bool,
+    /// 上次检查应用更新的时间（Unix 秒）；自动检查按此限制为每天最多一次。
+    pub last_update_check: u64,
     /// 代码编辑器自动换行。
     pub editor_line_wrap: bool,
     /// 代码编辑器字号档位，见 [`EDITOR_FONT_SIZES`]。
@@ -173,6 +177,8 @@ impl Default for Settings {
             silent_launch: false,
             close_to_tray: true,
             hotkeys_enabled: false,
+            check_updates_on_startup: true,
+            last_update_check: 0,
             editor_line_wrap: true,
             editor_font_size: "standard".into(),
             rail_expanded: false,
@@ -945,6 +951,14 @@ rules:
         assert_eq!(profile.summary(), "3 个节点");
         assert!(!profile.auto_update);
         assert_eq!(profile.auto_update_interval_hours, 24);
+    }
+
+    #[test]
+    fn old_settings_get_update_check_defaults() {
+        let settings: Settings = serde_json::from_str(r#"{"mixed_port":7891}"#).unwrap();
+        assert_eq!(settings.mixed_port, 7891);
+        assert!(settings.check_updates_on_startup);
+        assert_eq!(settings.last_update_check, 0);
     }
 
     #[test]

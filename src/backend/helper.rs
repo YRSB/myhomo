@@ -383,31 +383,52 @@ mod imp {
         }
     }
 
-    fn ensure_helper_kernel(install_dir: &Path) -> Result<PathBuf, String> {
+    /// Releases the bundled kernel during the elevated `--install-helper`
+    /// command, before the service is started. Normal service startup never
+    /// drops executables into Program Files.
+    fn install_helper_kernel(install_dir: &Path) -> Result<PathBuf, String> {
         let dir = install_dir.join("bin");
         fs::create_dir_all(&dir).map_err(|e| format!("创建 Helper 内核目录失败：{e}"))?;
         let path = dir.join(format!("concord-{EMBEDDED_KERNEL_FINGERPRINT}.exe"));
         let up_to_date = fs::metadata(&path)
             .map(|meta| meta.len() == EMBEDDED_KERNEL.len() as u64)
             .unwrap_or(false);
-        if up_to_date {
-            return Ok(path);
-        }
-        let tmp = dir.join(format!("concord-{}.extracting", std::process::id()));
-        fs::write(&tmp, EMBEDDED_KERNEL).map_err(|e| format!("写入 Helper 内核失败：{e}"))?;
-        if fs::rename(&tmp, &path).is_err() {
-            let _ = fs::remove_file(&path);
-            if let Err(e) = fs::rename(&tmp, &path) {
-                let _ = fs::remove_file(&tmp);
-                return Err(format!("替换 Helper 内核失败：{e}"));
+        if !up_to_date {
+            let tmp = dir.join(format!("concord-{}.extracting", std::process::id()));
+            fs::write(&tmp, EMBEDDED_KERNEL).map_err(|e| format!("写入 Helper 内核失败：{e}"))?;
+            if fs::rename(&tmp, &path).is_err() {
+                let _ = fs::remove_file(&path);
+                if let Err(e) = fs::rename(&tmp, &path) {
+                    let _ = fs::remove_file(&tmp);
+                    return Err(format!("替换 Helper 内核失败：{e}"));
+                }
             }
         }
         cleanup_helper_kernels(&dir, &path);
         Ok(path)
     }
 
-    /// 删除旧版本 Helper 留下的内核文件；仍在运行的内核锁定文件时忽略，
-    /// 下次服务启动会再次清理。
+    /// Locates and validates the kernel already placed by the elevated
+    /// installer. The service only reads this file and refuses to run if it is
+    /// missing or truncated.
+    fn locate_helper_kernel(install_dir: &Path) -> Result<PathBuf, String> {
+        let path = install_dir
+            .join("bin")
+            .join(format!("concord-{EMBEDDED_KERNEL_FINGERPRINT}.exe"));
+        let valid = fs::metadata(&path)
+            .map(|meta| meta.len() == EMBEDDED_KERNEL.len() as u64)
+            .unwrap_or(false);
+        if !valid {
+            return Err(format!(
+                "Helper 内核文件缺失或与当前版本不匹配：{}（请重新安装或更新 Helper 服务）",
+                path.display()
+            ));
+        }
+        Ok(path)
+    }
+
+    /// Removes old kernel files during the elevated install/update. Locked
+    /// files held by a still-exiting kernel are left for the next update.
     fn cleanup_helper_kernels(dir: &Path, current: &Path) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;
@@ -445,7 +466,7 @@ mod imp {
             let install_dir = exe
                 .parent()
                 .ok_or_else(|| "无法确定 Helper 安装目录".to_string())?;
-            let kernel_exe = ensure_helper_kernel(install_dir)?;
+            let kernel_exe = locate_helper_kernel(install_dir)?;
             Ok(Self {
                 owner_sid,
                 data_dir,
@@ -870,7 +891,7 @@ mod imp {
             return Err("请求账户与安装账户不一致".into());
         }
         let data_dir = validated_data_dir(data_dir)?;
-        let install_dir = program_files_dir().join("MyHomo");
+        let install_dir = program_files_dir().join("myhomo");
         let destination = install_dir.join(HELPER_EXE_NAME);
         let manager = ServiceManager::local_computer(
             None::<&str>,
@@ -883,6 +904,7 @@ mod imp {
         if source != destination {
             replace_helper_binary(&source, &destination)?;
         }
+        install_helper_kernel(&install_dir)?;
         let launch_arguments = vec![
             OsString::from("--helper-service"),
             OsString::from("--owner-sid"),
@@ -939,9 +961,42 @@ mod imp {
         )
         .map_err(|e| format!("打开服务管理器失败：{e}"))?;
         remove_service(&manager)?;
-        let install_dir = program_files_dir().join("MyHomo");
-        let _ = fs::remove_dir_all(install_dir);
+        let install_dir = program_files_dir().join("myhomo");
+        remove_helper_files(&install_dir);
         Ok(())
+    }
+
+    /// Removes only files owned by the Helper installation. When myhomo.exe
+    /// itself was installed into the same directory by the installer, the
+    /// application files and uninstaller are left for the uninstaller to
+    /// remove afterwards.
+    fn remove_helper_files(install_dir: &Path) {
+        let helper_exe = install_dir.join(HELPER_EXE_NAME);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while helper_exe.exists() && Instant::now() < deadline {
+            match fs::remove_file(&helper_exe) {
+                Ok(()) => break,
+                Err(_) => std::thread::sleep(Duration::from_millis(100)),
+            }
+        }
+        let bin = install_dir.join("bin");
+        if let Ok(entries) = fs::read_dir(&bin) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name == "concord.exe" || name.starts_with("concord-") {
+                    let path = entry.path();
+                    let file_deadline = Instant::now() + Duration::from_secs(1);
+                    while path.exists() && Instant::now() < file_deadline {
+                        if fs::remove_file(&path).is_ok() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            }
+        }
+        let _ = fs::remove_dir(&bin);
+        let _ = fs::remove_dir(install_dir);
     }
 
     fn run_elevated_installer(data_dir: &Path, action: &str) -> Result<(), String> {

@@ -6,26 +6,31 @@ use std::path::PathBuf;
 /// written by scripts/fetch-concord.ps1.
 const DEFAULT_KERNEL_RELEASE: &str = "v0.1.0+3";
 
-/// FNV-1a 64-bit of the bundled Concord executable, embedded so both the app
-/// and the Helper service can identify the exact kernel build they carry.
-/// Also exposes the upstream release tag written by the fetch script so the
-/// UI reports the version that was actually bundled.
+/// FNV-1a 64-bit of the bundled Concord executable, plus its size and a
+/// versioned Helper filename derived from it. The app and Helper identify the
+/// sidecar kernel placed by the installer or portable archive, and the fetch
+/// script's release tag lets the UI report which upstream release is bundled.
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let path = manifest.join("resources").join("bin").join("concord.exe");
     println!("cargo:rerun-if-changed={}", path.display());
     let bytes = fs::read(&path).unwrap_or_else(|error| {
         panic!(
-            "读取内嵌内核 {} 失败：{error}（请先按 README 放入官方 Concord Windows x64 可执行文件）",
+            "读取内核 {} 失败：{error}（请先按 README 放入官方 Concord Windows x64 可执行文件）",
             path.display()
         )
     });
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for byte in bytes {
-        hash ^= u64::from(byte);
+    for byte in &bytes {
+        hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    println!("cargo:rustc-env=MYHOMO_KERNEL_FINGERPRINT={hash:016x}");
+    let fingerprint = format!("{hash:016x}");
+    println!("cargo:rustc-env=MYHOMO_KERNEL_FINGERPRINT={fingerprint}");
+    println!("cargo:rustc-env=MYHOMO_KERNEL_SIZE={}", bytes.len());
+    let version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string());
+    let fingerprint_short = &fingerprint[..12];
+    println!("cargo:rustc-env=MYHOMO_HELPER_FILENAME=myhomo-helper-{version}-{fingerprint_short}.exe");
 
     let release_path = manifest.join("resources").join("kernel-release.txt");
     println!("cargo:rerun-if-changed={}", release_path.display());

@@ -14,9 +14,16 @@ use serde::Deserialize;
 use super::api::{
     Api, Configs, Connections, LogEntry, ProxyInfo, ProxyProvider, RuleItem, RuleProvider,
 };
-use super::config::{EMBEDDED_KERNEL_FINGERPRINT, Profile, Settings, write_runtime_config};
+use super::config::{
+    Profile, Settings, bundled_kernel_size, kernel_sidecar_filename, write_runtime_config,
+};
+#[cfg(debug_assertions)]
+use super::build_info::EMBEDDED_KERNEL_FINGERPRINT;
 use super::helper;
 
+/// 调试构建保留内嵌内核作为开发时的回退；正式构建只使用安装包/便携包
+/// 放置在可执行文件旁的 `bin/concord-<指纹>.exe`，避免巨大内嵌可执行文件。
+#[cfg(debug_assertions)]
 const EMBEDDED_KERNEL: &[u8] = include_bytes!("../../resources/bin/concord.exe");
 
 #[cfg(windows)]
@@ -285,7 +292,7 @@ impl Core {
         let exe = match ensure_kernel(&self.data_dir) {
             Ok(path) => path,
             Err(e) => {
-                self.fail(format!("释放内嵌内核失败：{e}"));
+                self.fail(format!("定位内核失败：{e}"));
                 return;
             }
         };
@@ -632,14 +639,54 @@ fn spawn_watchdog(core: Arc<Core>, session: u64) {
     });
 }
 
+fn sidecar_kernel_path() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("读取程序路径失败：{e}"))?;
+    let dir = exe
+        .parent()
+        .ok_or_else(|| "无法确定应用目录".to_string())?;
+    Ok(dir.join("bin").join(kernel_sidecar_filename()))
+}
+
+/// 优先使用安装包或便携包放在应用目录 `bin` 下的内核文件，校验其大小。
+/// 正式构建不会在运行时释放任何可执行文件；调试构建在没有旁路内核时仍可
+/// 使用内嵌内核回退到数据目录，方便本地 `cargo run`。
 fn ensure_kernel(data_dir: &Path) -> Result<PathBuf, String> {
+    let sidecar = sidecar_kernel_path()?;
+    let expected_size = bundled_kernel_size();
+    match fs::metadata(&sidecar) {
+        Ok(meta) if meta.len() == expected_size && expected_size > 0 => return Ok(sidecar),
+        Ok(meta) => {
+            return Err(format!(
+                "内核文件大小不匹配：{}（期望 {} 字节，实际 {} 字节；请重新安装或重新解压便携包）",
+                sidecar.display(),
+                expected_size,
+                meta.len()
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(format!("读取内核文件失败 {}：{error}", sidecar.display()));
+        }
+    }
+    #[cfg(debug_assertions)]
+    {
+        ensure_embedded_kernel(data_dir)
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = data_dir;
+        Err(format!(
+            "未找到内核文件：{}（请使用安装包安装 myhomo，或完整解压便携压缩包）",
+            sidecar.display()
+        ))
+    }
+}
+
+#[cfg(debug_assertions)]
+fn ensure_embedded_kernel(data_dir: &Path) -> Result<PathBuf, String> {
     let dir = data_dir.join("bin");
     fs::create_dir_all(&dir).map_err(|e| format!("创建内核目录失败：{e}"))?;
-    let file_name = if cfg!(windows) {
-        format!("concord-{EMBEDDED_KERNEL_FINGERPRINT}.exe")
-    } else {
-        format!("concord-{EMBEDDED_KERNEL_FINGERPRINT}")
-    };
+    let file_name = kernel_sidecar_filename();
     let path = dir.join(file_name);
     let up_to_date = fs::metadata(&path)
         .map(|meta| meta.len() == EMBEDDED_KERNEL.len() as u64)
@@ -664,6 +711,7 @@ fn ensure_kernel(data_dir: &Path) -> Result<PathBuf, String> {
 /// Removes previously extracted kernel files and half-written temporaries.
 /// Files still held by an old kernel process are left alone; a later start
 /// cleans them up.
+#[cfg(debug_assertions)]
 fn cleanup_stale_kernels(dir: &Path, current: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -775,7 +823,7 @@ fn validate_profile(exe: &Path, data_dir: &Path, config_path: &Path) -> Result<V
         .collect())
 }
 
-/// 用内嵌内核预检一份配置文本（编辑保存前调用）：失败返回原因，成功返回告警。
+/// 用 Concord 预检一份配置文本（编辑保存前调用）：失败返回原因，成功返回告警。
 pub fn validate_config_text(data_dir: &Path, text: &str) -> Result<Vec<String>, String> {
     let exe = ensure_kernel(data_dir)?;
     let dir = data_dir.join("profiles");

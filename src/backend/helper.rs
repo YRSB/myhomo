@@ -10,8 +10,8 @@ pub struct HelperStatus {
     pub pid: u32,
 }
 
-/// 已安装 Helper 的探测结果：`ready` 表示命名管道可响应，`current` 表示其
-/// 内嵌构建标识与当前应用一致。
+/// 已安装 Helper 的探测结果：`ready` 表示已注册的服务可响应或可启动，
+/// `current` 表示其构建标识与当前应用一致。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HelperProbe {
     pub ready: bool,
@@ -43,12 +43,13 @@ pub fn try_run_cli() -> Option<i32> {
     imp::try_run_cli()
 }
 
-/// 检查已安装的 Helper 服务是否能通过本地命名管道响应。
+/// 检查已安装的 Helper 服务是否可用（运行中或已注册可按需启动）。
 pub fn is_ready() -> bool {
     probe().ready
 }
 
-/// 探测已安装 Helper 的就绪与版本匹配状态，只发送一次 ping。
+/// 探测已安装 Helper 的就绪与版本匹配状态：优先 ping 命名管道，服务按需
+/// 停止时回退到服务注册信息校验。
 pub fn probe() -> HelperProbe {
     imp::probe()
 }
@@ -58,12 +59,14 @@ pub fn is_current() -> bool {
     probe().current
 }
 
-/// 确保 Helper 服务可用：未安装时以一次 UAC 提权只安装服务，GUI 本身不重启。
+/// 确保 Helper 服务可用：未注册时以一次 UAC 注册指向安装目录固定文件的服务，
+/// GUI 本身不重启；运行时不会复制自身或释放可执行文件。
 pub fn authorize(data_dir: &Path) -> Result<(), String> {
     imp::authorize(data_dir)
 }
 
-/// 卸载 Helper 服务及其程序文件：先结束它托管的内核，再以一次 UAC 提权移除服务。
+/// 卸载 Helper 服务注册：先结束它托管的内核，再以一次 UAC 移除服务；安装包
+/// 放置的 Helper 与内核文件由安装器/卸载器管理，不在这里删除。
 pub fn uninstall() -> Result<(), String> {
     imp::uninstall()
 }
@@ -93,10 +96,12 @@ mod imp {
     use std::time::{Duration, Instant};
 
     use super::{HelperProbe, HelperRequest, HelperResponse, HelperStatus, SERVICE_NAME};
-    use crate::backend::config::{EMBEDDED_KERNEL_FINGERPRINT, HELPER_IDENTITY};
+    use crate::backend::build_info::{
+        HELPER_EXE_FILENAME, HELPER_IDENTITY, bundled_kernel_size, kernel_sidecar_filename,
+    };
     use windows_service::service::{
-        ServiceAccess, ServiceControlAccept, ServiceErrorControl, ServiceExitCode, ServiceInfo, ServiceStartType,
-        ServiceState, ServiceStatus, ServiceType,
+        Service, ServiceAccess, ServiceControlAccept, ServiceErrorControl, ServiceExitCode, ServiceInfo,
+        ServiceStartType, ServiceState, ServiceStatus, ServiceType,
     };
     use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
     use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
@@ -109,8 +114,8 @@ mod imp {
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
     };
     use windows_sys::Win32::Security::{
-        GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY,
-        TOKEN_USER,
+        DACL_SECURITY_INFORMATION, GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+        TOKEN_QUERY, TOKEN_USER,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FlushFileBuffers, ReadFile, WriteFile, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
@@ -123,6 +128,7 @@ mod imp {
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
         PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
     };
+    use windows_sys::Win32::System::Services::SetServiceObjectSecurity;
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken, WaitForSingleObject,
         CREATE_NO_WINDOW, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -133,9 +139,7 @@ mod imp {
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
     const DISPLAY_NAME: &str = "MyHomo Helper Service";
-    const HELPER_EXE_NAME: &str = "myhomo-helper.exe";
     const PIPE_NAME: &str = r"\\.\pipe\myhomo-helper";
-    const EMBEDDED_KERNEL: &[u8] = include_bytes!("../../resources/bin/concord.exe");
     const ERROR_CANCELLED: u32 = 1223;
 
     static RUNTIME: OnceLock<Arc<HelperRuntime>> = OnceLock::new();
@@ -146,10 +150,6 @@ mod imp {
 
     fn program_data_dir() -> PathBuf {
         PathBuf::from(std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into()))
-    }
-
-    fn program_files_dir() -> PathBuf {
-        PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_else(|| r"C:\Program Files".into()))
     }
 
     fn helper_log_path() -> PathBuf {
@@ -383,66 +383,64 @@ mod imp {
         }
     }
 
-    /// Releases the bundled kernel during the elevated `--install-helper`
-    /// command, before the service is started. Normal service startup never
-    /// drops executables into Program Files.
-    fn install_helper_kernel(install_dir: &Path) -> Result<PathBuf, String> {
-        let dir = install_dir.join("bin");
-        fs::create_dir_all(&dir).map_err(|e| format!("创建 Helper 内核目录失败：{e}"))?;
-        let path = dir.join(format!("concord-{EMBEDDED_KERNEL_FINGERPRINT}.exe"));
-        let up_to_date = fs::metadata(&path)
-            .map(|meta| meta.len() == EMBEDDED_KERNEL.len() as u64)
-            .unwrap_or(false);
-        if !up_to_date {
-            let tmp = dir.join(format!("concord-{}.extracting", std::process::id()));
-            fs::write(&tmp, EMBEDDED_KERNEL).map_err(|e| format!("写入 Helper 内核失败：{e}"))?;
-            if fs::rename(&tmp, &path).is_err() {
-                let _ = fs::remove_file(&path);
-                if let Err(e) = fs::rename(&tmp, &path) {
-                    let _ = fs::remove_file(&tmp);
-                    return Err(format!("替换 Helper 内核失败：{e}"));
-                }
-            }
-        }
-        cleanup_helper_kernels(&dir, &path);
-        Ok(path)
-    }
-
-    /// Locates and validates the kernel already placed by the elevated
-    /// installer. The service only reads this file and refuses to run if it is
-    /// missing or truncated.
+    /// Locates and validates the kernel sidecar placed by the installer.
+    /// Both the service and the GUI only read this file; nothing is copied or
+    /// extracted at runtime.
     fn locate_helper_kernel(install_dir: &Path) -> Result<PathBuf, String> {
-        let path = install_dir
-            .join("bin")
-            .join(format!("concord-{EMBEDDED_KERNEL_FINGERPRINT}.exe"));
+        let path = install_dir.join("bin").join(kernel_sidecar_filename());
+        let expected_size = bundled_kernel_size();
         let valid = fs::metadata(&path)
-            .map(|meta| meta.len() == EMBEDDED_KERNEL.len() as u64)
+            .map(|meta| expected_size > 0 && meta.len() == expected_size)
             .unwrap_or(false);
         if !valid {
             return Err(format!(
-                "Helper 内核文件缺失或与当前版本不匹配：{}（请重新安装或更新 Helper 服务）",
+                "Helper 内核文件缺失或与当前版本不匹配：{}（请重新安装 myhomo 或更新 Helper 服务）",
                 path.display()
             ));
         }
         Ok(path)
     }
 
-    /// Removes old kernel files during the elevated install/update. Locked
-    /// files held by a still-exiting kernel are left for the next update.
-    fn cleanup_helper_kernels(dir: &Path, current: &Path) {
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path == current {
-                continue;
+    fn remove_sidecar_with_retry(path: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while path.exists() && Instant::now() < deadline {
+            match fs::remove_file(path) {
+                Ok(()) => break,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                Err(_) => std::thread::sleep(Duration::from_millis(50)),
             }
-            let name = entry.file_name().to_string_lossy().to_string();
-            let old_kernel = name == "concord.exe" || (name.starts_with("concord-") && name.ends_with(".exe"));
-            let temporary = name.starts_with("concord-") && name.ends_with(".extracting");
-            if old_kernel || temporary {
-                let _ = fs::remove_file(path);
+        }
+    }
+
+    /// Removes older installer-managed Helper and kernel files after the old
+    /// service has been stopped. Files still locked after a short wait are
+    /// left behind and cleaned up by a later update or the uninstaller.
+    fn cleanup_old_sidecars(install_dir: &Path) {
+        let current_helper = install_dir.join(HELPER_EXE_FILENAME);
+        if let Ok(entries) = fs::read_dir(install_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path == current_helper {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().to_string();
+                let old_helper = name == "myhomo-helper.exe"
+                    || (name.starts_with("myhomo-helper-") && name.ends_with(".exe"));
+                if old_helper {
+                    remove_sidecar_with_retry(&path);
+                }
+            }
+        }
+        let bin = install_dir.join("bin");
+        let current_kernel = kernel_sidecar_filename();
+        if let Ok(entries) = fs::read_dir(&bin) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                let old_kernel =
+                    name == "concord.exe" || (name.starts_with("concord-") && name.ends_with(".exe"));
+                if old_kernel && name != current_kernel {
+                    remove_sidecar_with_retry(&entry.path());
+                }
             }
         }
     }
@@ -535,6 +533,9 @@ mod imp {
                 Some(running) => match running.child.try_wait() {
                     Ok(Some(_)) | Err(_) => {
                         slot.take();
+                        if let Ok(mut owner) = self.kernel_owner.lock() {
+                            *owner = None;
+                        }
                         HelperStatus::default()
                     }
                     Ok(None) => HelperStatus {
@@ -744,6 +745,7 @@ mod imp {
             return Ok(());
         };
         let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        let owner_stop_tx = stop_tx.clone();
         let event_handler = move |event| match event {
             windows_service::service::ServiceControl::Stop
             | windows_service::service::ServiceControl::Shutdown => {
@@ -761,7 +763,7 @@ mod imp {
             }
         });
         let watch_runtime = runtime.clone();
-        std::thread::spawn(move || owner_watch_loop(watch_runtime));
+        std::thread::spawn(move || owner_watch_loop(watch_runtime, owner_stop_tx));
         status_handle.set_service_status(ServiceStatus {
             service_type: ServiceType::OWN_PROCESS,
             current_state: ServiceState::Running,
@@ -809,15 +811,28 @@ mod imp {
         ok != 0 && code == STILL_ACTIVE as u32
     }
 
-    fn owner_watch_loop(runtime: Arc<HelperRuntime>) {
+    fn owner_watch_loop(runtime: Arc<HelperRuntime>, stop_tx: std::sync::mpsc::Sender<()>) {
+        let mut idle_since: Option<Instant> = None;
         loop {
             std::thread::sleep(Duration::from_millis(500));
-            let Some(owner) = runtime.current_owner() else {
-                continue;
-            };
-            if !process_alive(owner) {
-                helper_log("owner GUI exited; stopping helper kernel");
-                runtime.stop_kernel();
+            match runtime.current_owner() {
+                Some(owner) => {
+                    idle_since = None;
+                    if !process_alive(owner) {
+                        helper_log("owner GUI exited; stopping helper kernel and service");
+                        runtime.stop_kernel();
+                        let _ = stop_tx.send(());
+                        break;
+                    }
+                }
+                None => {
+                    let since = *idle_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= Duration::from_secs(15) {
+                        helper_log("helper service idle; stopping on-demand service");
+                        let _ = stop_tx.send(());
+                        break;
+                    }
+                }
             }
         }
     }
@@ -854,34 +869,163 @@ mod imp {
         Ok(())
     }
 
-    /// 停止旧服务后，其进程句柄可能还会短暂锁定正在运行的 Helper 程序，
-    /// 因此删除与复制都稍作重试，让升级无需用户手动处理残留文件。
-    fn replace_helper_binary(source: &Path, destination: &Path) -> Result<(), String> {
+    fn stop_service_handle(service: &Service) {
+        if service.stop().is_err() {
+            return;
+        }
         let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if destination.exists() {
-                match fs::remove_file(destination) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => {
-                        if Instant::now() >= deadline {
-                            return Err(format!("移除旧 Helper 程序失败：{error}"));
-                        }
-                        std::thread::sleep(Duration::from_millis(100));
-                        continue;
-                    }
-                }
-            }
-            match fs::copy(source, destination) {
-                Ok(_) => return Ok(()),
-                Err(error) => {
-                    if Instant::now() >= deadline {
-                        return Err(format!("复制 Helper 程序失败：{error}"));
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
-                }
+        while Instant::now() < deadline {
+            match service.query_status() {
+                Ok(status) if status.current_state == ServiceState::Stopped => break,
+                _ => std::thread::sleep(Duration::from_millis(50)),
             }
         }
+    }
+
+    fn stop_service_if_running() {
+        let Ok(manager) =
+            ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        else {
+            return;
+        };
+        let Ok(service) = manager.open_service(
+            SERVICE_NAME,
+            ServiceAccess::STOP | ServiceAccess::QUERY_STATUS,
+        ) else {
+            return;
+        };
+        if matches!(
+            service.query_status(),
+            Ok(status) if status.current_state == ServiceState::Running
+        ) {
+            stop_service_handle(&service);
+        }
+    }
+
+    fn expected_helper_exe() -> Option<PathBuf> {
+        let exe = std::env::current_exe().ok()?;
+        let dir = exe.parent()?;
+        Some(dir.join(HELPER_EXE_FILENAME))
+    }
+
+    /// `QueryServiceConfig` returns the full quoted command line, including
+    /// arguments; extract the executable path and compare it to our sidecar.
+    pub(super) fn service_command_matches(command: &Path, expected: &Path) -> bool {
+        let raw = command.as_os_str().to_string_lossy();
+        let trimmed = raw.trim();
+        let program = if let Some(rest) = trimmed.strip_prefix('"') {
+            rest.split('"').next().unwrap_or("").to_string()
+        } else {
+            let expected_text = expected.as_os_str().to_string_lossy();
+            if let Some(rest) = trimmed.strip_prefix(expected_text.as_ref()) {
+                if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+                    expected_text.to_string()
+                } else {
+                    trimmed.split_whitespace().next().unwrap_or("").to_string()
+                }
+            } else {
+                trimmed.split_whitespace().next().unwrap_or("").to_string()
+            }
+        };
+        normalized_components(Path::new(&program)) == normalized_components(expected)
+    }
+
+    /// Returns whether the registered service points at the sidecar Helper
+    /// installed beside this app. Works even while the on-demand service is
+    /// stopped, so the UI and startup path do not mistake it for missing.
+    fn service_path_matches_current() -> Option<bool> {
+        let manager =
+            ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).ok()?;
+        let service = manager
+            .open_service(
+                SERVICE_NAME,
+                ServiceAccess::QUERY_STATUS | ServiceAccess::QUERY_CONFIG,
+            )
+            .ok()?;
+        let config = service.query_config().ok()?;
+        let expected = expected_helper_exe()?;
+        if !service_command_matches(&config.executable_path, &expected) {
+            return Some(false);
+        }
+        let Some(install_dir) = expected.parent() else {
+            return Some(false);
+        };
+        Some(expected.is_file() && locate_helper_kernel(install_dir).is_ok())
+    }
+
+    fn ensure_service_running() -> Result<(), String> {
+        let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+            .map_err(|e| format!("打开服务管理器失败：{e}"))?;
+        let service = manager
+            .open_service(
+                SERVICE_NAME,
+                ServiceAccess::START | ServiceAccess::QUERY_STATUS,
+            )
+            .map_err(|e| format!("Helper 服务未安装或无法访问：{e}"))?;
+        let mut start_requested = false;
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let status = service
+                .query_status()
+                .map_err(|e| format!("查询 Helper 服务状态失败：{e}"))?;
+            match status.current_state {
+                ServiceState::Running => return Ok(()),
+                ServiceState::Stopped => {
+                    if start_requested {
+                        return Err(format!(
+                            "Helper 服务启动后立即停止：{}",
+                            log_tail(&helper_log_path(), 500)
+                        ));
+                    }
+                    service
+                        .start::<&OsStr>(&[])
+                        .map_err(|e| format!("启动 Helper 服务失败：{e}"))?;
+                    start_requested = true;
+                }
+                ServiceState::StartPending => {}
+                ServiceState::StopPending => {
+                    start_requested = false;
+                }
+                other => return Err(format!("Helper 服务状态异常：{other:?}")),
+            }
+            if Instant::now() >= deadline {
+                return Err("Helper 服务启动超时".into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Grants the installing user permission to start, stop and query the
+    /// on-demand service without another UAC prompt, while keeping service
+    /// configuration and deletion admin-only.
+    fn set_service_dacl(service: &Service, owner_sid: &str) -> Result<(), String> {
+        let sddl = format!("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;CCLCRPWPLORC;;;{owner_sid})");
+        let sddl_wide = wide(&sddl);
+        let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        let mut descriptor_size = 0u32;
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl_wide.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                &mut descriptor_size,
+            )
+        };
+        if ok == 0 {
+            return Err(format!(
+                "创建 Helper 服务安全描述符失败（错误 {}）",
+                unsafe { GetLastError() }
+            ));
+        }
+        let ok = unsafe { SetServiceObjectSecurity(service.raw_handle(), DACL_SECURITY_INFORMATION, descriptor) };
+        let error = unsafe { GetLastError() };
+        unsafe {
+            LocalFree(descriptor.cast());
+        }
+        if ok == 0 {
+            return Err(format!("设置 Helper 服务访问权限失败（错误 {error}）"));
+        }
+        Ok(())
     }
 
     fn install_helper(owner_pid: u32, data_dir: &Path) -> Result<(), String> {
@@ -891,24 +1035,30 @@ mod imp {
             return Err("请求账户与安装账户不一致".into());
         }
         let data_dir = validated_data_dir(data_dir)?;
-        let install_dir = program_files_dir().join("myhomo");
-        let destination = install_dir.join(HELPER_EXE_NAME);
+        let exe = std::env::current_exe().map_err(|e| format!("读取程序路径失败：{e}"))?;
+        let install_dir = exe
+            .parent()
+            .ok_or_else(|| "无法确定安装目录".to_string())?
+            .to_path_buf();
+        let helper_exe = install_dir.join(HELPER_EXE_FILENAME);
+        if !helper_exe.is_file() {
+            return Err(format!(
+                "未找到安装目录中的 Helper 组件：{}（请使用安装包安装 myhomo 后再启用 TUN）",
+                helper_exe.display()
+            ));
+        }
+        locate_helper_kernel(&install_dir)?;
         let manager = ServiceManager::local_computer(
             None::<&str>,
             ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE,
         )
         .map_err(|e| format!("打开服务管理器失败：{e}"))?;
         remove_service(&manager)?;
-        fs::create_dir_all(&install_dir).map_err(|e| format!("创建 Helper 目录失败：{e}"))?;
-        let source = std::env::current_exe().map_err(|e| format!("读取安装程序路径失败：{e}"))?;
-        if source != destination {
-            replace_helper_binary(&source, &destination)?;
-        }
-        install_helper_kernel(&install_dir)?;
+        cleanup_old_sidecars(&install_dir);
         let launch_arguments = vec![
             OsString::from("--helper-service"),
             OsString::from("--owner-sid"),
-            OsString::from(owner_sid),
+            OsString::from(owner_sid.clone()),
             OsString::from("--data-dir"),
             data_dir.as_os_str().to_os_string(),
         ];
@@ -916,9 +1066,11 @@ mod imp {
             name: OsString::from(SERVICE_NAME),
             display_name: OsString::from(DISPLAY_NAME),
             service_type: ServiceType::OWN_PROCESS,
-            start_type: ServiceStartType::AutoStart,
+            // 仅按需运行：由应用在启动 Helper 托管的内核前拉起，停止内核或
+            // 应用退出后随之停止，不再是开机常驻的 SYSTEM 服务。
+            start_type: ServiceStartType::OnDemand,
             error_control: ServiceErrorControl::Normal,
-            executable_path: destination,
+            executable_path: helper_exe,
             launch_arguments,
             dependencies: Vec::new(),
             account_name: None,
@@ -927,9 +1079,15 @@ mod imp {
         let service = manager
             .create_service(
                 &info,
-                ServiceAccess::START | ServiceAccess::QUERY_STATUS | ServiceAccess::STOP,
+                ServiceAccess::START
+                    | ServiceAccess::QUERY_STATUS
+                    | ServiceAccess::STOP
+                    | ServiceAccess::WRITE_DAC,
             )
             .map_err(|e| format!("注册 Helper 服务失败：{e}"))?;
+        set_service_dacl(&service, &owner_sid)?;
+        // Start once to verify the service runtime finds the sidecar kernel
+        // and binds its pipe, then return to the stopped on-demand state.
         service
             .start::<&OsStr>(&[])
             .map_err(|e| format!("启动 Helper 服务失败：{e}"))?;
@@ -950,7 +1108,8 @@ mod imp {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        helper_log("helper installed and started");
+        stop_service_handle(&service);
+        helper_log("helper installed; service configured for on-demand use");
         Ok(())
     }
 
@@ -961,42 +1120,7 @@ mod imp {
         )
         .map_err(|e| format!("打开服务管理器失败：{e}"))?;
         remove_service(&manager)?;
-        let install_dir = program_files_dir().join("myhomo");
-        remove_helper_files(&install_dir);
         Ok(())
-    }
-
-    /// Removes only files owned by the Helper installation. When myhomo.exe
-    /// itself was installed into the same directory by the installer, the
-    /// application files and uninstaller are left for the uninstaller to
-    /// remove afterwards.
-    fn remove_helper_files(install_dir: &Path) {
-        let helper_exe = install_dir.join(HELPER_EXE_NAME);
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while helper_exe.exists() && Instant::now() < deadline {
-            match fs::remove_file(&helper_exe) {
-                Ok(()) => break,
-                Err(_) => std::thread::sleep(Duration::from_millis(100)),
-            }
-        }
-        let bin = install_dir.join("bin");
-        if let Ok(entries) = fs::read_dir(&bin) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name == "concord.exe" || name.starts_with("concord-") {
-                    let path = entry.path();
-                    let file_deadline = Instant::now() + Duration::from_secs(1);
-                    while path.exists() && Instant::now() < file_deadline {
-                        if fs::remove_file(&path).is_ok() {
-                            break;
-                        }
-                        std::thread::sleep(Duration::from_millis(50));
-                    }
-                }
-            }
-        }
-        let _ = fs::remove_dir(&bin);
-        let _ = fs::remove_dir(install_dir);
     }
 
     fn run_elevated_installer(data_dir: &Path, action: &str) -> Result<(), String> {
@@ -1068,14 +1192,23 @@ mod imp {
     }
 
     fn request_pipe(request: &HelperRequest, wait_ms: u32) -> Result<HelperResponse, String> {
+        request_pipe_with_retry(request, wait_ms, 3, 20)
+    }
+
+    fn request_pipe_with_retry(
+        request: &HelperRequest,
+        wait_ms: u32,
+        max_attempts: u32,
+        retry_delay_ms: u64,
+    ) -> Result<HelperResponse, String> {
         let name = wide(PIPE_NAME);
         let mut handle = INVALID_HANDLE_VALUE;
-        for attempt in 0..3 {
+        for attempt in 0..max_attempts {
             let connected = unsafe { windows_sys::Win32::System::Pipes::WaitNamedPipeW(name.as_ptr(), wait_ms) };
             if connected == 0 {
                 let error = unsafe { GetLastError() };
-                if error == ERROR_FILE_NOT_FOUND && attempt < 2 {
-                    std::thread::sleep(Duration::from_millis(20));
+                if error == ERROR_FILE_NOT_FOUND && attempt + 1 < max_attempts {
+                    std::thread::sleep(Duration::from_millis(retry_delay_ms));
                     continue;
                 }
                 return Err(if error == ERROR_FILE_NOT_FOUND {
@@ -1097,8 +1230,8 @@ mod imp {
             };
             if candidate == INVALID_HANDLE_VALUE {
                 let error = unsafe { GetLastError() };
-                if attempt < 2 {
-                    std::thread::sleep(Duration::from_millis(20));
+                if attempt + 1 < max_attempts {
+                    std::thread::sleep(Duration::from_millis(retry_delay_ms));
                     continue;
                 }
                 return Err(format!("连接 Helper 服务失败（{error}）"));
@@ -1156,19 +1289,26 @@ mod imp {
     }
 
     pub fn probe() -> HelperProbe {
-        request_pipe(
+        if let Ok(response) = request_pipe(
             &HelperRequest {
                 cmd: "ping".into(),
             },
             300,
-        )
-        .ok()
-        .filter(|response| response.ok)
-        .map(|response| HelperProbe {
-            ready: true,
-            current: response.identity == HELPER_IDENTITY,
-        })
-        .unwrap_or_default()
+        ) {
+            if response.ok {
+                return HelperProbe {
+                    ready: true,
+                    current: response.identity == HELPER_IDENTITY,
+                };
+            }
+        }
+        match service_path_matches_current() {
+            Some(current) => HelperProbe {
+                ready: true,
+                current,
+            },
+            None => HelperProbe::default(),
+        }
     }
 
     pub fn authorize(data_dir: &Path) -> Result<(), String> {
@@ -1195,31 +1335,43 @@ mod imp {
     }
 
     pub fn start_kernel() -> Result<u32, String> {
-        let response = request_pipe(
+        ensure_service_running()?;
+        match request_pipe_with_retry(
             &HelperRequest {
                 cmd: "start".into(),
             },
             2000,
-        )?;
-        if response.ok {
-            Ok(response.pid)
-        } else {
-            Err(response.message)
+            20,
+            100,
+        ) {
+            Ok(response) if response.ok => Ok(response.pid),
+            Ok(response) => {
+                stop_service_if_running();
+                Err(response.message)
+            }
+            Err(error) => {
+                stop_service_if_running();
+                Err(error)
+            }
         }
     }
 
     pub fn stop_kernel() -> Result<(), String> {
-        let response = request_pipe(
+        let result = request_pipe(
             &HelperRequest {
                 cmd: "stop".into(),
             },
             2000,
-        )?;
-        if response.ok {
-            Ok(())
-        } else {
-            Err(response.message)
-        }
+        )
+        .and_then(|response| {
+            if response.ok {
+                Ok(())
+            } else {
+                Err(response.message)
+            }
+        });
+        stop_service_if_running();
+        result
     }
 
     pub fn status() -> Result<HelperStatus, String> {
@@ -1329,8 +1481,41 @@ mod tests {
     }
 
     #[test]
-    fn helper_identity_tracks_embedded_kernel() {
-        use crate::backend::config::{EMBEDDED_KERNEL_FINGERPRINT, HELPER_IDENTITY};
+    fn helper_identity_tracks_kernel_fingerprint() {
+        use crate::backend::build_info::{EMBEDDED_KERNEL_FINGERPRINT, HELPER_IDENTITY};
         assert!(HELPER_IDENTITY.contains(EMBEDDED_KERNEL_FINGERPRINT));
+    }
+
+    #[test]
+    fn helper_filename_and_sidecar_track_build() {
+        use crate::backend::build_info::{
+            EMBEDDED_KERNEL_FINGERPRINT, HELPER_EXE_FILENAME, bundled_kernel_size,
+            kernel_sidecar_filename,
+        };
+        assert!(HELPER_EXE_FILENAME.starts_with("myhomo-helper-"));
+        assert!(HELPER_EXE_FILENAME.ends_with(".exe"));
+        assert!(HELPER_EXE_FILENAME.contains(&EMBEDDED_KERNEL_FINGERPRINT[..12]));
+        assert!(HELPER_EXE_FILENAME.contains(env!("CARGO_PKG_VERSION")));
+        assert!(kernel_sidecar_filename().contains(EMBEDDED_KERNEL_FINGERPRINT));
+        assert!(bundled_kernel_size() > 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn service_command_matches_quoted_and_unquoted_paths() {
+        use std::path::Path;
+        let expected = Path::new(r"C:\Program Files\myhomo\myhomo-helper-0.1.2-abcdef123456.exe");
+        assert!(super::imp::service_command_matches(
+            Path::new(r#""C:\Program Files\myhomo\myhomo-helper-0.1.2-abcdef123456.exe" --helper-service"#),
+            expected
+        ));
+        assert!(super::imp::service_command_matches(
+            Path::new(r"C:\Program Files\myhomo\myhomo-helper-0.1.2-abcdef123456.exe --helper-service"),
+            expected
+        ));
+        assert!(!super::imp::service_command_matches(
+            Path::new(r#""C:\Program Files\myhomo\myhomo-helper.exe" --helper-service"#),
+            expected
+        ));
     }
 }

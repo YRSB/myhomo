@@ -2,7 +2,7 @@ use gpui_kit::{prelude::*, *};
 use gpui_kit_material::prelude::*;
 
 use crate::app::{APPEARANCES, Myhomo, SettingsPane, THEMES};
-use crate::backend::config::EMBEDDED_KERNEL_VERSION;
+use crate::backend::config::{EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION};
 use crate::backend::helper;
 use crate::ui::*;
 
@@ -13,7 +13,11 @@ impl Myhomo {
     /// The settings index beside the chosen pane in a wide content area, or
     /// one of them at a time in a narrow one, with a way back to the index.
     pub(crate) fn page_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        self.helper_ready = helper::is_ready();
+        if !self.helper_busy {
+            let probe = helper::probe();
+            self.helper_ready = probe.ready;
+            self.helper_outdated = probe.ready && !probe.current;
+        }
         let two_panes = self.wide(SETTINGS_SPLIT);
         // A pane shown beside the index stays open when the window narrows
         // to one pane; the back arrow returns to the index.
@@ -466,30 +470,50 @@ impl Myhomo {
             ));
 
         let helper_ready = self.helper_ready;
-        let helper_supporting = if helper_ready {
+        let helper_outdated = self.helper_outdated;
+        let helper_supporting = if helper_ready && !helper_outdated {
             "已就绪：以 LocalSystem 运行的 Windows 服务，校验所有者后托管内核与 TUN。卸载会关闭 TUN 并停止它托管的内核。"
+        } else if helper_ready {
+            "检测到旧版 Helper 服务：应用升级后需要更新一次，才能由当前版本托管最新内核。更新会请求一次 UAC，应用不会重启。"
         } else {
             "未安装。首次开启 TUN 或点击安装时请求一次 UAC，应用不会重启。"
         };
-        let helper_trailing = if helper_ready {
+        let uninstall = material_button("uninstall-helper", ButtonVariant::Text)
+            .tone(ButtonTone::Danger)
+            .button_size(ButtonSize::Small)
+            .icon(icon("delete", 18., ColorRole::ERROR))
+            .label("卸载")
+            .disabled(self.helper_busy)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                // The service is the kernel's host: asked twice.
+                this.confirm_uninstall_helper = true;
+                cx.notify();
+            }));
+        let helper_trailing = if helper_ready && !helper_outdated {
             div()
                 .flex()
                 .items_center()
                 .gap(rem(4.))
                 .child(status_chip(StatusKind::Success).child("已就绪"))
+                .child(uninstall)
+                .into_any_element()
+        } else if helper_ready {
+            div()
+                .flex()
+                .items_center()
+                .gap(rem(4.))
+                .child(status_chip(StatusKind::Warning).child("需更新"))
                 .child(
-                    material_button("uninstall-helper", ButtonVariant::Text)
-                        .tone(ButtonTone::Danger)
+                    material_button("update-helper", ButtonVariant::Tonal)
                         .button_size(ButtonSize::Small)
-                        .icon(icon("delete", 18., ColorRole::ERROR))
-                        .label("卸载")
+                        .icon(icon("refresh", 18., ColorRole::PRIMARY))
+                        .label("更新")
                         .disabled(self.helper_busy)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            // The service is the kernel's host: asked twice.
-                            this.confirm_uninstall_helper = true;
-                            cx.notify();
+                            this.install_helper(false, cx);
                         })),
                 )
+                .child(uninstall)
                 .into_any_element()
         } else {
             material_button("install-helper", ButtonVariant::Tonal)
@@ -532,7 +556,11 @@ impl Myhomo {
             tun_section = tun_section.child(notice_banner(
                 "helper-busy",
                 NoticeKind::Info,
-                "正在等待管理员授权；如已弹出 UAC，请确认。",
+                if helper_outdated {
+                    "正在更新 Helper 服务以匹配当前应用版本；如已弹出 UAC，请确认。"
+                } else {
+                    "正在等待管理员授权；如已弹出 UAC，请确认。"
+                },
             ));
         }
         vec![proxy_section.into_any_element(), tun_section.into_any_element()]
@@ -619,7 +647,7 @@ impl Myhomo {
     fn pane_about(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let data_dir = self.core.data_dir.display().to_string();
         let kernel = format!(
-            "Concord {EMBEDDED_KERNEL_VERSION}（官方发布 v0.1.0+3，Windows x64），首次启动释放到数据目录 bin/。"
+            "Concord {EMBEDDED_KERNEL_VERSION}（官方发布 {EMBEDDED_KERNEL_RELEASE}，Windows x64），首次启动释放到数据目录 bin/。"
         );
         let open = material_button("open-data-dir", ButtonVariant::Text)
             .icon(icon("folder_open", 18., ColorRole::PRIMARY))

@@ -476,8 +476,16 @@ impl Myhomo {
         } else if helper_ready {
             "检测到旧版 Helper 服务：应用升级后需要更新一次，才能由当前版本托管最新内核。更新会请求一次 UAC，应用不会重启。"
         } else {
-            "未启用。首次开启 TUN 或点击安装时请求一次 UAC 注册按需服务，应用不会重启，也不会在运行时复制或释放可执行文件。"
+            "未安装。请点击「安装并授权」注册按需服务，完成后即可开启 TUN；应用不会在运行时复制或释放可执行文件。"
         };
+        let tun_supporting = if helper_ready && !helper_outdated {
+            "创建虚拟网卡接管全部流量。内核由 Helper 服务以 SYSTEM 身份托管，应用保持普通权限。"
+        } else if helper_ready {
+            "创建虚拟网卡接管全部流量。Helper 服务需要更新，开启 TUN 时会先请求一次更新授权；应用保持普通权限。"
+        } else {
+            "不可用：请先在下方安装并授权 Helper 服务，安装完成后才能开启 TUN。"
+        };
+        let tun_switch_disabled = !helper_ready || self.helper_busy;
         let uninstall = material_button("uninstall-helper", ButtonVariant::Text)
             .tone(ButtonTone::Danger)
             .button_size(ButtonSize::Small)
@@ -530,14 +538,12 @@ impl Myhomo {
             setting_row(
                 "shield",
                 "TUN 模式",
-                Some(
-                    "创建虚拟网卡接管全部流量。内核由 Helper 服务以 SYSTEM 身份托管，应用保持普通权限。"
-                        .into(),
-                ),
+                Some(tun_supporting.into()),
                 Some(
                     MaterialSwitch::new("sw-tun", "TUN 模式")
                         .icons(SwitchIcons::Both)
                         .checked(self.settings.tun)
+                        .disabled(tun_switch_disabled)
                         .on_change(cx.listener(|this, on: &bool, window, cx| {
                             this.set_tun(*on, cx, window);
                             cx.notify();

@@ -1844,9 +1844,18 @@ impl Myhomo {
         if self.settings.tun == on {
             return;
         }
-        if on && cfg!(windows) && !helper::is_current() {
-            self.install_helper(true, cx);
-            return;
+        if on && cfg!(windows) {
+            let probe = helper::probe();
+            self.helper_ready = probe.ready;
+            self.helper_outdated = probe.ready && !probe.current;
+            if !probe.ready {
+                self.show_snackbar("请先安装并授权 Helper 服务");
+                return;
+            }
+            if !probe.current {
+                self.install_helper(true, cx);
+                return;
+            }
         }
         self.settings.tun = on;
         self.persist_settings();

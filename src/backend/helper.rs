@@ -54,11 +54,6 @@ pub fn probe() -> HelperProbe {
     imp::probe()
 }
 
-/// 已安装 Helper 是否可响应且与当前应用构建一致。
-pub fn is_current() -> bool {
-    probe().current
-}
-
 /// 确保 Helper 服务可用：未注册时以一次 UAC 注册指向安装目录固定文件的服务，
 /// GUI 本身不重启；运行时不会复制自身或释放可执行文件。
 pub fn authorize(data_dir: &Path) -> Result<(), String> {

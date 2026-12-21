@@ -240,6 +240,7 @@ pub fn empty(
     title: impl Into<SharedString>,
     detail: impl Into<SharedString>,
 ) -> Div {
+    let detail = detail.into();
     div()
         .flex()
         .flex_col()
@@ -250,11 +251,13 @@ pub fn empty(
         .px(rem(24.))
         .child(icon(icon_name, 48., ColorRole::OUTLINE))
         .child(text(TypeRole::TitleMedium, ColorRole::ON_SURFACE, title))
-        .child(
-            text(TypeRole::BodyMedium, ColorRole::ON_SURFACE_VARIANT, detail)
-                .text_center()
-                .max_w(rem(420.)),
-        )
+        .when(!detail.is_empty(), |d| {
+            d.child(
+                text(TypeRole::BodyMedium, ColorRole::ON_SURFACE_VARIANT, detail)
+                    .text_center()
+                    .max_w(rem(420.)),
+            )
+        })
 }
 
 // Settings rows.

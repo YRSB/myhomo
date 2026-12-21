@@ -1,16 +1,29 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::config::{DEFAULT_PROXY_BYPASS, split_list};
+
 static APPLIED: AtomicBool = AtomicBool::new(false);
+
+/// 把用户填写的排除域名规整成 Windows ProxyOverride 的半角分号分隔形式；
+/// 为空时回退为默认排除列表。
+pub fn normalize_bypass(bypass: &str) -> String {
+    let items = split_list(bypass);
+    if items.is_empty() {
+        DEFAULT_PROXY_BYPASS.to_string()
+    } else {
+        items.join(";")
+    }
+}
 
 /// 退出应用时，仅当本应用开启过系统代理才将其关闭，避免把指向已停止内核的代理遗留给系统。
 pub fn restore_if_applied() {
     if APPLIED.swap(false, Ordering::SeqCst) {
-        let _ = apply(false, 0);
+        let _ = apply(false, 0, DEFAULT_PROXY_BYPASS);
     }
 }
 
 #[cfg(windows)]
-pub fn apply(enable: bool, port: u16) -> Result<(), String> {
+pub fn apply(enable: bool, port: u16, bypass: &str) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
@@ -34,6 +47,7 @@ pub fn apply(enable: bool, port: u16) -> Result<(), String> {
         run(&["add", KEY, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "1", "/f"])?;
         let server = format!("127.0.0.1:{port}");
         run(&["add", KEY, "/v", "ProxyServer", "/t", "REG_SZ", "/d", &server, "/f"])?;
+        let bypass = normalize_bypass(bypass);
         run(&[
             "add",
             KEY,
@@ -42,7 +56,7 @@ pub fn apply(enable: bool, port: u16) -> Result<(), String> {
             "/t",
             "REG_SZ",
             "/d",
-            "localhost;127.*;10.*;172.16.*;192.168.*;<local>",
+            &bypass,
             "/f",
         ])?;
     } else {
@@ -66,6 +80,6 @@ pub fn apply(enable: bool, port: u16) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-pub fn apply(_enable: bool, _port: u16) -> Result<(), String> {
+pub fn apply(_enable: bool, _port: u16, _bypass: &str) -> Result<(), String> {
     Err("当前平台不支持系统代理设置".into())
 }

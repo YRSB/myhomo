@@ -54,11 +54,7 @@ impl Myhomo {
     }
 
     fn home_body(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut els = vec![
-            lede("查看内核运行概况并切换出站模式；节点选择与延迟测试在「代理组」页。")
-                .into_any_element(),
-            self.home_hero(cx).into_any_element(),
-        ];
+        let mut els = vec![self.home_hero(cx).into_any_element()];
         if let Some(message) = &self.kernel_message {
             els.push(
                 notice_banner("kernel-message", NoticeKind::Danger, message.clone())
@@ -109,9 +105,9 @@ impl Myhomo {
                 )
                 .into_any_element(),
                 lede(if starting {
-                    "正在启动内核并校验订阅配置，通常只需一两秒。"
+                    "正在启动内核并校验配置…"
                 } else {
-                    "启动后按当前配置加载代理组与节点；没有配置时回退为直连，仅开启本地代理端口。"
+                    "启动后加载当前配置；无配置时使用直连。"
                 })
                 .into_any_element(),
             ];
@@ -224,19 +220,16 @@ impl Myhomo {
         segmented_list(vec![
             ListItem::new("home-groups", format!("{groups} 个代理组 · {nodes} 个节点"))
                 .container(card_role())
-                .supporting("查看当前线路、切换节点与延迟测试")
                 .leading(ListLeading::Tinted(symbol("hub", true), Tint::Blue, 40.))
                 .trailing(ListTrailing::Icon(symbol("chevron_right", false)))
                 .on_click(go("groups")),
             ListItem::new("home-rules", rules)
                 .container(card_role())
-                .supporting("查看当前生效的分流规则，可临时停用某条规则")
                 .leading(ListLeading::Tinted(symbol("rule", true), Tint::Amber, 40.))
                 .trailing(ListTrailing::Icon(symbol("chevron_right", false)))
                 .on_click(go("rules")),
             ListItem::new("home-connections", connections)
                 .container(card_role())
-                .supporting("查看实时连接，关闭不需要的连接")
                 .leading(ListLeading::Tinted(
                     symbol("swap_vert", true),
                     Tint::Green,
@@ -246,7 +239,7 @@ impl Myhomo {
                 .on_click(go("connections")),
             ListItem::new("home-profiles", profile)
                 .container(card_role())
-                .supporting("导入远程订阅或本地配置，查看与编辑配置文件")
+                .supporting("订阅与本地配置管理")
                 .leading(ListLeading::Tinted(
                     symbol("cloud_download", true),
                     Tint::Teal,

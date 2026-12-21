@@ -118,6 +118,11 @@ fn main() {
                 },
                 Contrast::Standard,
             );
+            let scheme = if dark && settings.pure_black {
+                app::pure_black_scheme(scheme)
+            } else {
+                scheme
+            };
             theme::init_component_theme(scheme, 1.0, cx);
             app::sync_component_highlight_theme(cx);
 

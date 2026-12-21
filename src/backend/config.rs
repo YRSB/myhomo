@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -10,6 +11,38 @@ pub use super::build_info::{
     kernel_sidecar_filename,
 };
 
+/// 系统代理默认排除的地址（Windows ProxyOverride 格式）。
+pub const DEFAULT_PROXY_BYPASS: &str = "localhost;127.*;10.*;172.16.*;192.168.*;<local>";
+
+/// 默认延迟测试地址与超时。
+pub const DEFAULT_TEST_URL: &str = "https://www.gstatic.com/generate_204";
+pub const DEFAULT_DELAY_TIMEOUT_MS: u32 = 5000;
+
+/// 编辑器字号档位：值、标签与像素大小。
+pub const EDITOR_FONT_SIZES: [(&str, &str, f32); 4] = [
+    ("small", "小", 12.),
+    ("standard", "标准", 13.),
+    ("large", "大", 15.),
+    ("xlarge", "超大", 17.),
+];
+
+pub fn editor_font_size_px(value: &str) -> f32 {
+    EDITOR_FONT_SIZES
+        .iter()
+        .find(|(id, ..)| *id == value)
+        .map(|(_, _, px)| *px)
+        .unwrap_or(13.)
+}
+
+/// 按换行、逗号、分号或空白拆分一个列表输入，丢弃空项。
+pub fn split_list(text: &str) -> Vec<String> {
+    text.split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// 持久化的应用设置。所有字段都有默认值，旧版本设置文件缺字段时按默认补齐。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -21,14 +54,58 @@ pub struct Settings {
     pub mode: String,
     pub log_level: String,
     pub ipv6: bool,
+    /// 统一延迟（unified-delay）内核覆写。
+    pub unified_delay: bool,
+    /// TCP 并发（tcp-concurrent）内核覆写。
+    pub tcp_concurrent: bool,
+    /// 始终查找连接进程（find-process-mode: always）。
+    pub find_process_mode_always: bool,
     pub tun: bool,
+    /// TUN MTU。
+    pub tun_mtu: u32,
+    /// TUN 严格路由（strict-route）。
+    pub tun_strict_route: bool,
+    /// TUN 排除路由地址，逗号/换行分隔的 CIDR。
+    pub tun_route_exclude_address: String,
+    /// TUN DNS 劫持规则，逗号/换行分隔，如 `any:53`。
+    pub tun_dns_hijack: String,
+    /// TUN UDP 超时（秒）。
+    pub tun_udp_timeout: u32,
+    /// 覆盖订阅中的 DNS 设置。
+    pub dns_override: bool,
+    /// `fake-ip` 或 `redir-host`。
+    pub dns_enhanced_mode: String,
+    pub dns_nameserver: String,
+    pub dns_fallback: String,
+    pub dns_proxy_server_nameserver: String,
+    pub dns_fake_ip_range: String,
+    pub dns_fake_ip_filter: String,
     pub system_proxy: bool,
+    /// 系统代理排除的地址，分号/换行分隔。
+    pub system_proxy_bypass: String,
+    /// 延迟测试地址与超时（毫秒）。
+    pub test_url: String,
+    pub delay_timeout_ms: u32,
     pub dark: bool,
     /// 深浅色跟随系统，此时不使用 `dark`。
     pub follow_system: bool,
+    /// 深色模式下使用纯黑背景。
+    pub pure_black: bool,
     pub theme: usize,
     pub selected_profile: Option<String>,
     pub auto_start: bool,
+    /// 开机自启动（Windows 当前用户 Run 项）。
+    pub auto_launch: bool,
+    /// 开机自启动时直接隐藏到托盘。
+    pub silent_launch: bool,
+    /// 点击关闭按钮与 Alt+F4 时隐藏到托盘；关闭后从托盘菜单退出。
+    pub close_to_tray: bool,
+    /// 是否启用全局快捷键。
+    pub hotkeys_enabled: bool,
+    /// 代码编辑器自动换行。
+    pub editor_line_wrap: bool,
+    /// 代码编辑器字号档位，见 [`EDITOR_FONT_SIZES`]。
+    pub editor_font_size: String,
     /// 导航栏在宽窗口中展开显示文字。
     pub rail_expanded: bool,
     /// 代理组页显示形式：`list`（手风琴列表）或 `tab`（分组标签分页）。
@@ -66,13 +143,38 @@ impl Default for Settings {
             mode: "rule".into(),
             log_level: "info".into(),
             ipv6: false,
+            unified_delay: true,
+            tcp_concurrent: true,
+            find_process_mode_always: false,
             tun: false,
+            tun_mtu: 9000,
+            tun_strict_route: false,
+            tun_route_exclude_address: String::new(),
+            tun_dns_hijack: "any:53".into(),
+            tun_udp_timeout: 300,
+            dns_override: false,
+            dns_enhanced_mode: "fake-ip".into(),
+            dns_nameserver: String::new(),
+            dns_fallback: String::new(),
+            dns_proxy_server_nameserver: String::new(),
+            dns_fake_ip_range: "198.18.0.1/16".into(),
+            dns_fake_ip_filter: String::new(),
             system_proxy: false,
+            system_proxy_bypass: DEFAULT_PROXY_BYPASS.into(),
+            test_url: DEFAULT_TEST_URL.into(),
+            delay_timeout_ms: DEFAULT_DELAY_TIMEOUT_MS,
             dark: false,
             follow_system: false,
+            pure_black: false,
             theme: 0,
             selected_profile: None,
             auto_start: true,
+            auto_launch: false,
+            silent_launch: false,
+            close_to_tray: true,
+            hotkeys_enabled: false,
+            editor_line_wrap: true,
+            editor_font_size: "standard".into(),
             rail_expanded: false,
             group_view: "list".into(),
             group_sort: "default".into(),
@@ -107,6 +209,16 @@ pub struct Profile {
     #[serde(default)]
     pub rule_providers: usize,
     pub updated_at: u64,
+    /// 远程订阅是否按间隔自动更新。
+    #[serde(default)]
+    pub auto_update: bool,
+    /// 自动更新间隔（小时），默认 24。
+    #[serde(default = "default_auto_update_hours")]
+    pub auto_update_interval_hours: u32,
+}
+
+fn default_auto_update_hours() -> u32 {
+    24
 }
 
 impl Profile {
@@ -245,6 +357,85 @@ pub fn save_profiles(data_dir: &Path, profiles: &[Profile]) -> Result<(), String
     fs::create_dir_all(data_dir).map_err(|e| format!("创建数据目录失败：{e}"))?;
     let text = serde_json::to_string_pretty(profiles).map_err(|e| format!("序列化订阅列表失败：{e}"))?;
     fs::write(data_dir.join("profiles.json"), text).map_err(|e| format!("保存订阅列表失败：{e}"))
+}
+
+/// 本地备份文件：设置、订阅元数据与各配置的 YAML 原文。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BackupFile {
+    pub version: u32,
+    pub exported_at: u64,
+    pub settings: Settings,
+    pub profiles: Vec<Profile>,
+    #[serde(default)]
+    pub files: HashMap<String, String>,
+}
+
+/// 生成备份 JSON：包含 `settings`、订阅列表以及数据目录 `profiles/*.yaml` 的原文。
+pub fn backup_json(
+    data_dir: &Path,
+    settings: &Settings,
+    profiles: &[Profile],
+) -> Result<String, String> {
+    let mut files = HashMap::new();
+    for profile in profiles {
+        if let Ok(text) = fs::read_to_string(profile.yaml_path(data_dir)) {
+            files.insert(profile.id.clone(), text);
+        }
+    }
+    let backup = BackupFile {
+        version: 1,
+        exported_at: now_unix(),
+        settings: settings.clone(),
+        profiles: profiles.to_vec(),
+        files,
+    };
+    serde_json::to_string_pretty(&backup).map_err(|e| format!("序列化备份失败：{e}"))
+}
+
+fn valid_profile_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn validate_backup(backup: &BackupFile) -> Result<(), String> {
+    if backup.version != 1 {
+        return Err(format!("不支持的备份版本：{}", backup.version));
+    }
+    for profile in &backup.profiles {
+        if !valid_profile_id(&profile.id) {
+            return Err(format!("备份中包含无效的配置标识：{}", profile.id));
+        }
+    }
+    for id in backup.files.keys() {
+        if !valid_profile_id(id) {
+            return Err(format!("备份中包含无效的配置标识：{id}"));
+        }
+    }
+    Ok(())
+}
+
+/// 解析并校验备份 JSON；版本不支持或格式有误时返回原因。
+pub fn parse_backup(text: &str) -> Result<BackupFile, String> {
+    let backup: BackupFile = serde_json::from_str(text)
+        .map_err(|e| format!("备份文件不是有效的 myhomo 备份：{e}"))?;
+    validate_backup(&backup)?;
+    Ok(backup)
+}
+
+/// 应用备份：写回设置、订阅列表与各配置 YAML 文件。旧的多余配置 YAML 不会被删除。
+pub fn apply_backup(data_dir: &Path, backup: &BackupFile) -> Result<(), String> {
+    validate_backup(backup)?;
+    let dir = data_dir.join("profiles");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建配置目录失败：{e}"))?;
+    for (id, text) in &backup.files {
+        fs::write(dir.join(format!("{id}.yaml")), text)
+            .map_err(|e| format!("写入配置「{id}」失败：{e}"))?;
+    }
+    save_settings(data_dir, &backup.settings)?;
+    save_profiles(data_dir, &backup.profiles)?;
+    Ok(())
 }
 
 pub fn ago_text(ts: u64) -> String {
@@ -418,6 +609,10 @@ pub fn download_profile(
         proxy_providers: stats.proxy_providers,
         rule_providers: stats.rule_providers,
         updated_at: now_unix(),
+        auto_update: existing.is_some_and(|p| p.auto_update),
+        auto_update_interval_hours: existing
+            .map(|p| p.auto_update_interval_hours.max(1))
+            .unwrap_or_else(default_auto_update_hours),
     })
 }
 
@@ -459,6 +654,8 @@ pub fn import_local_profile(data_dir: &Path, source: &str) -> Result<Profile, St
         proxy_providers: stats.proxy_providers,
         rule_providers: stats.rule_providers,
         updated_at: now_unix(),
+        auto_update: false,
+        auto_update_interval_hours: default_auto_update_hours(),
     })
 }
 
@@ -544,8 +741,16 @@ pub fn write_runtime_config(
         Value::from(format!("127.0.0.1:{}", settings.controller_port)),
     );
     map.insert("secret".into(), Value::from(settings.secret.as_str()));
-    map.insert("unified-delay".into(), Value::from(true));
-    map.insert("tcp-concurrent".into(), Value::from(true));
+    map.insert("unified-delay".into(), Value::from(settings.unified_delay));
+    map.insert("tcp-concurrent".into(), Value::from(settings.tcp_concurrent));
+    map.insert(
+        "find-process-mode".into(),
+        Value::from(if settings.find_process_mode_always {
+            "always"
+        } else {
+            "strict"
+        }),
+    );
 
     let mut profile_map = map
         .get("profile")
@@ -556,15 +761,69 @@ pub fn write_runtime_config(
     profile_map.insert("store-fake-ip".into(), Value::from(true));
     map.insert("profile".into(), Value::Mapping(profile_map));
 
+    if settings.dns_override {
+        let mut dns_map = map
+            .get("dns")
+            .and_then(Value::as_mapping)
+            .cloned()
+            .unwrap_or_default();
+        dns_map.insert("enable".into(), Value::from(true));
+        let mode = match settings.dns_enhanced_mode.as_str() {
+            "redir-host" => "redir-host",
+            _ => "fake-ip",
+        };
+        dns_map.insert("enhanced-mode".into(), Value::from(mode));
+        let fake_ip_range = settings.dns_fake_ip_range.trim();
+        if !fake_ip_range.is_empty() {
+            dns_map.insert("fake-ip-range".into(), Value::from(fake_ip_range));
+        }
+        let mut set_list = |key: &str, value: &str| {
+            let items = split_list(value);
+            if !items.is_empty() {
+                dns_map.insert(
+                    key.into(),
+                    Value::Sequence(items.into_iter().map(Value::from).collect()),
+                );
+            }
+        };
+        set_list("nameserver", &settings.dns_nameserver);
+        set_list("fallback", &settings.dns_fallback);
+        set_list(
+            "proxy-server-nameserver",
+            &settings.dns_proxy_server_nameserver,
+        );
+        set_list("fake-ip-filter", &settings.dns_fake_ip_filter);
+        map.insert("dns".into(), Value::Mapping(dns_map));
+    }
+
     let mut tun_map = Mapping::new();
     tun_map.insert("enable".into(), Value::from(settings.tun));
     if settings.tun {
         tun_map.insert("auto-route".into(), Value::from(true));
         tun_map.insert("auto-detect-interface".into(), Value::from(true));
+        let hijack = split_list(&settings.tun_dns_hijack);
+        let hijack = if hijack.is_empty() {
+            vec!["any:53".to_string()]
+        } else {
+            hijack
+        };
         tun_map.insert(
             "dns-hijack".into(),
-            Value::Sequence(vec![Value::from("any:53")]),
+            Value::Sequence(hijack.into_iter().map(Value::from).collect()),
         );
+        tun_map.insert("mtu".into(), Value::from(settings.tun_mtu.clamp(1280, 65535)));
+        tun_map.insert("strict-route".into(), Value::from(settings.tun_strict_route));
+        tun_map.insert(
+            "udp-timeout".into(),
+            Value::from(settings.tun_udp_timeout.clamp(1, 86_400)),
+        );
+        let exclude = split_list(&settings.tun_route_exclude_address);
+        if !exclude.is_empty() {
+            tun_map.insert(
+                "route-exclude-address".into(),
+                Value::Sequence(exclude.into_iter().map(Value::from).collect()),
+            );
+        }
         // Concord 的 TUN 不提供 gvisor/mips 选择，固定使用 sing-tun；开启 TUN 时
         // 若订阅没有可用 DNS，则补一份 fake-ip 基线，避免系统 DNS 查询落到本地失败。
         let mut dns_map = map
@@ -684,6 +943,188 @@ rules:
         assert_eq!(profile.proxy_providers, 0);
         assert_eq!(profile.rule_providers, 0);
         assert_eq!(profile.summary(), "3 个节点");
+        assert!(!profile.auto_update);
+        assert_eq!(profile.auto_update_interval_hours, 24);
+    }
+
+    #[test]
+    fn split_list_handles_mixed_separators() {
+        assert_eq!(
+            split_list("223.5.5.5\n119.29.29.29, https://doh.pub/dns-query;"),
+            vec![
+                "223.5.5.5".to_string(),
+                "119.29.29.29".to_string(),
+                "https://doh.pub/dns-query".to_string()
+            ]
+        );
+        assert!(split_list("  \n , ; ").is_empty());
+        assert_eq!(editor_font_size_px("large"), 15.);
+        assert_eq!(editor_font_size_px("unknown"), 13.);
+    }
+
+    #[test]
+    fn runtime_config_applies_advanced_settings() {
+        let data = std::env::temp_dir().join(format!("myhomo-runtime-test-{}", now_millis()));
+        fs::create_dir_all(&data).unwrap();
+        let profile = Profile {
+            id: "p1".into(),
+            name: "测试".into(),
+            kind: "local".into(),
+            url: String::new(),
+            proxies: 0,
+            proxy_providers: 0,
+            rule_providers: 0,
+            updated_at: 0,
+            auto_update: false,
+            auto_update_interval_hours: 24,
+        };
+        fs::create_dir_all(data.join("profiles")).unwrap();
+        fs::write(profile.yaml_path(&data), "proxies: []\n").unwrap();
+
+        let mut settings = Settings {
+            tun: true,
+            tun_mtu: 8500,
+            tun_strict_route: true,
+            tun_route_exclude_address: "10.0.0.0/8, 192.168.0.0/16".into(),
+            tun_dns_hijack: "any:53, tcp://any:53".into(),
+            tun_udp_timeout: 120,
+            dns_override: true,
+            dns_enhanced_mode: "redir-host".into(),
+            dns_nameserver: "https://doh.pub/dns-query\n223.5.5.5".into(),
+            dns_fallback: "8.8.8.8".into(),
+            dns_proxy_server_nameserver: "1.1.1.1".into(),
+            dns_fake_ip_range: "198.19.0.1/16".into(),
+            dns_fake_ip_filter: "*.local\nlocalhost".into(),
+            unified_delay: false,
+            tcp_concurrent: false,
+            find_process_mode_always: true,
+            ..Default::default()
+        };
+        settings.secret = "s3cret".into();
+        let path = write_runtime_config(&data, &settings, Some(&profile)).unwrap();
+        let value: Value = yaml_serde::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let map = value.as_mapping().unwrap();
+        assert_eq!(map.get("secret").and_then(Value::as_str), Some("s3cret"));
+        assert_eq!(map.get("unified-delay").and_then(Value::as_bool), Some(false));
+        assert_eq!(map.get("tcp-concurrent").and_then(Value::as_bool), Some(false));
+        assert_eq!(
+            map.get("find-process-mode").and_then(Value::as_str),
+            Some("always")
+        );
+        let tun = map.get("tun").and_then(Value::as_mapping).unwrap();
+        assert_eq!(tun.get("enable").and_then(Value::as_bool), Some(true));
+        assert_eq!(tun.get("mtu").and_then(Value::as_i64), Some(8500));
+        assert_eq!(tun.get("strict-route").and_then(Value::as_bool), Some(true));
+        assert_eq!(tun.get("udp-timeout").and_then(Value::as_i64), Some(120));
+        let hijack = tun
+            .get("dns-hijack")
+            .and_then(Value::as_sequence)
+            .unwrap();
+        assert_eq!(hijack.len(), 2);
+        assert_eq!(hijack[1].as_str(), Some("tcp://any:53"));
+        let exclude = tun
+            .get("route-exclude-address")
+            .and_then(Value::as_sequence)
+            .unwrap();
+        assert_eq!(exclude.len(), 2);
+        let dns = map.get("dns").and_then(Value::as_mapping).unwrap();
+        assert_eq!(dns.get("enable").and_then(Value::as_bool), Some(true));
+        assert_eq!(
+            dns.get("enhanced-mode").and_then(Value::as_str),
+            Some("redir-host")
+        );
+        assert_eq!(
+            dns.get("fake-ip-range").and_then(Value::as_str),
+            Some("198.19.0.1/16")
+        );
+        let nameservers = dns.get("nameserver").and_then(Value::as_sequence).unwrap();
+        assert_eq!(nameservers.len(), 2);
+        assert_eq!(nameservers[0].as_str(), Some("https://doh.pub/dns-query"));
+        assert_eq!(dns.get("fallback").and_then(Value::as_sequence).unwrap().len(), 1);
+        assert_eq!(
+            dns.get("proxy-server-nameserver")
+                .and_then(Value::as_sequence)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(dns.get("fake-ip-filter").and_then(Value::as_sequence).unwrap().len(), 2);
+
+        // 默认情况下保持原有行为：统一延迟与 TCP 并发开启，strict 进程模式。
+        let defaults = Settings::default();
+        write_runtime_config(&data, &defaults, Some(&profile)).unwrap();
+        let value: Value = yaml_serde::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let map = value.as_mapping().unwrap();
+        assert_eq!(map.get("unified-delay").and_then(Value::as_bool), Some(true));
+        assert_eq!(map.get("tcp-concurrent").and_then(Value::as_bool), Some(true));
+        assert_eq!(
+            map.get("find-process-mode").and_then(Value::as_str),
+            Some("strict")
+        );
+        let tun = map.get("tun").and_then(Value::as_mapping).unwrap();
+        assert_eq!(tun.get("enable").and_then(Value::as_bool), Some(false));
+        assert!(tun.get("mtu").is_none());
+
+        let _ = fs::remove_file(profile.yaml_path(&data));
+        let _ = fs::remove_dir(data.join("profiles"));
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_dir(&data);
+    }
+
+    #[test]
+    fn backup_roundtrip_and_rejects_unsafe_ids() {
+        let source = std::env::temp_dir().join(format!("myhomo-backup-src-{}", now_millis()));
+        let target = std::env::temp_dir().join(format!("myhomo-backup-dst-{}", now_millis()));
+        fs::create_dir_all(source.join("profiles")).unwrap();
+        let profile = Profile {
+            id: "p1".into(),
+            name: "备份测试".into(),
+            kind: "remote".into(),
+            url: "https://example.invalid/sub".into(),
+            proxies: 1,
+            proxy_providers: 0,
+            rule_providers: 0,
+            updated_at: 123,
+            auto_update: true,
+            auto_update_interval_hours: 6,
+        };
+        fs::write(profile.yaml_path(&source), SAMPLE).unwrap();
+        let mut settings = Settings::default();
+        settings.secret = "backup-secret".into();
+        settings.pure_black = true;
+        let json = backup_json(&source, &settings, &[profile.clone()]).unwrap();
+        let parsed = parse_backup(&json).unwrap();
+        assert_eq!(parsed.files.len(), 1);
+        assert_eq!(parsed.profiles[0].auto_update_interval_hours, 6);
+        apply_backup(&target, &parsed).unwrap();
+        assert_eq!(load_settings(&target).secret, "backup-secret");
+        assert!(load_settings(&target).pure_black);
+        assert_eq!(load_profiles(&target).len(), 1);
+        assert_eq!(
+            fs::read_to_string(target.join("profiles").join("p1.yaml")).unwrap(),
+            SAMPLE
+        );
+
+        let mut unsafe_profile = parsed.clone();
+        unsafe_profile.profiles[0].id = "../evil".into();
+        assert!(apply_backup(&target, &unsafe_profile).is_err());
+        let mut unsafe_file = parsed.clone();
+        unsafe_file.files.insert("../evil".into(), "x".into());
+        assert!(serde_json::from_str::<BackupFile>(&serde_json::to_string(&unsafe_file).unwrap())
+            .map(|backup| parse_backup(&serde_json::to_string(&backup).unwrap()).is_err())
+            .unwrap());
+        let mut wrong_version = parsed.clone();
+        wrong_version.version = 2;
+        assert!(parse_backup(&serde_json::to_string(&wrong_version).unwrap()).is_err());
+
+        let _ = fs::remove_file(target.join("profiles").join("p1.yaml"));
+        let _ = fs::remove_file(target.join("settings.json"));
+        let _ = fs::remove_file(target.join("profiles.json"));
+        let _ = fs::remove_dir(target.join("profiles"));
+        let _ = fs::remove_dir(&target);
+        let _ = fs::remove_file(profile.yaml_path(&source));
+        let _ = fs::remove_dir(source.join("profiles"));
+        let _ = fs::remove_dir(&source);
     }
 
     #[test]
@@ -697,6 +1138,8 @@ rules:
             proxy_providers: 2,
             rule_providers: 1,
             updated_at: 0,
+            auto_update: false,
+            auto_update_interval_hours: 24,
         };
         assert!(profile.is_local());
         assert_eq!(profile.summary(), "2 个代理提供者 · 1 个规则提供者");

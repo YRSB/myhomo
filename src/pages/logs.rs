@@ -10,11 +10,12 @@ use crate::app::{LogLine, Myhomo};
 use crate::ui::*;
 
 /// The log levels the page filters by.
-const FILTERS: [(&str, &str); 4] = [
+const FILTERS: [(&str, &str); 5] = [
     ("all", "全部"),
     ("info", "信息"),
     ("warning", "警告"),
     ("error", "错误"),
+    ("debug", "调试"),
 ];
 
 fn log_bucket(level: &str) -> &'static str {
@@ -43,7 +44,7 @@ fn log_source(payload: &str) -> &str {
 }
 
 /// The text a log row shows and copies: its time, level and message.
-fn log_row_text(line: &LogLine) -> String {
+pub(crate) fn log_row_text(line: &LogLine) -> String {
     let (tag, _) = log_style(log_bucket(&line.entry.level));
     format!("{}  {:<5}  {}", line.at, tag, line.entry.payload)
 }
@@ -604,20 +605,20 @@ impl Myhomo {
                 empty(
                     "pause_circle",
                     "日志已暂停",
-                    "点击右上角的继续按钮恢复日志输出。",
+                    "",
                 )
             } else {
                 empty(
                     "receipt_long",
                     "暂无日志",
-                    "启动内核后，内核日志会在这里实时滚动。",
+                    "启动内核后可用。",
                 )
             }
         } else {
             empty(
                 "search_off",
                 "没有匹配的日志",
-                "换个关键词，或调整日志级别、来源与排除规则。",
+                "调整筛选条件。",
             )
         };
         let error_bar = (!errors.is_empty()).then(|| {

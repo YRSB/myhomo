@@ -381,6 +381,18 @@ impl Api {
         Self::check(self.auth(req).send().map_err(|e| format!("请求内核失败：{e}"))?).map(|_| ())
     }
 
+    /// 清空内核的 DNS 缓存。
+    pub fn flush_dns_cache(&self) -> Result<(), String> {
+        let req = self.client.post(format!("{}/cache/dns/flush", self.base));
+        Self::check(self.auth(req).send().map_err(|e| format!("请求内核失败：{e}"))?).map(|_| ())
+    }
+
+    /// 清空 Fake-IP 映射缓存。
+    pub fn flush_fakeip_cache(&self) -> Result<(), String> {
+        let req = self.client.post(format!("{}/cache/fakeip/flush", self.base));
+        Self::check(self.auth(req).send().map_err(|e| format!("请求内核失败：{e}"))?).map(|_| ())
+    }
+
     pub fn select_proxy(&self, group: &str, name: &str) -> Result<(), String> {
         let req = self
             .client

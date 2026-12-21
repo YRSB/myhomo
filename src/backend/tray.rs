@@ -91,6 +91,20 @@ mod imp {
         unsafe { ShowWindowAsync(hwnd as HWND, SW_HIDE) };
     }
 
+    /// 在主窗口可见且未最小化时隐藏到托盘，否则从托盘恢复并激活。
+    pub fn toggle_window(window: &Window) {
+        let Some(hwnd) = window_hwnd(window) else {
+            return;
+        };
+        let hwnd = hwnd as HWND;
+        let visible = unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 };
+        if visible {
+            hide_window(window);
+        } else {
+            show_window(window);
+        }
+    }
+
     /// 从托盘恢复并激活主窗口；普通最小化到任务栏的窗口也会恢复。
     pub fn show_window(window: &Window) {
         let Some(hwnd) = window_hwnd(window) else {
@@ -533,13 +547,16 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::{hide_window, show_window, shutdown, start};
+pub use imp::{hide_window, show_window, shutdown, start, toggle_window};
 
 #[cfg(not(windows))]
 pub fn hide_window(_window: &Window) {}
 
 #[cfg(not(windows))]
 pub fn show_window(_window: &Window) {}
+
+#[cfg(not(windows))]
+pub fn toggle_window(_window: &Window) {}
 
 #[cfg(not(windows))]
 pub fn start() -> async_channel::Receiver<TrayEvent> {

@@ -1347,13 +1347,8 @@ impl Myhomo {
             UpdateState::Idle | UpdateState::Available(_) => None,
             UpdateState::Checking => Some(supporting("正在检查…")),
             UpdateState::UpToDate => Some(supporting("已是最新版本")),
-            UpdateState::Failed(error) => Some(
-                text(
-                    TypeRole::BodyMedium,
-                    ColorRole::ERROR,
-                    format!("检查更新失败：{error}"),
-                )
-                .into_any_element(),
+            UpdateState::Failed => Some(
+                text(TypeRole::BodyMedium, ColorRole::ERROR, "检查更新失败").into_any_element(),
             ),
         };
         let mut update_rows: Vec<AnyElement> = vec![setting_row_with(
@@ -1379,7 +1374,7 @@ impl Myhomo {
                     Some(open_release.into_any_element()),
                 ));
             }
-            UpdateState::Failed(_) => {
+            UpdateState::Failed => {
                 let open_release = material_button("open-releases", ButtonVariant::Tonal)
                     .button_size(ButtonSize::Small)
                     .icon(icon("open_in_new", 18., ColorRole::PRIMARY))

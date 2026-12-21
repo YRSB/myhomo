@@ -208,7 +208,7 @@ pub(crate) enum UpdateState {
     Checking,
     UpToDate,
     Available(UpdateInfo),
-    Failed(String),
+    Failed,
 }
 
 /// A line of the kernel's log with the time it reached the app: the kernel
@@ -3514,8 +3514,8 @@ impl Myhomo {
                             }
                         }
                     }
-                    Err(message) => {
-                        self.update_state = UpdateState::Failed(message);
+                    Err(_) => {
+                        self.update_state = UpdateState::Failed;
                         if manual {
                             self.show_snackbar("检查更新失败");
                         }

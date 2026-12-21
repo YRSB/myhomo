@@ -172,20 +172,17 @@ impl Myhomo {
     }
 
     fn rules_body(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut els = vec![lede(
-            "查看当前生效的分流规则；关闭某条规则的开关可临时停用它，重载配置后恢复。",
-        )
-        .into_any_element()];
+        let mut els = vec![lede("开关停用仅在重载前有效。").into_any_element()];
         if !self.kernel_running {
             els.push(
-                empty("rule", "规则尚未加载", "启动内核后，这里会列出当前生效的分流规则。")
+                empty("rule", "规则尚未加载", "启动内核后可用。")
                     .into_any_element(),
             );
             return els;
         }
         if !self.rules_loaded {
             els.push(
-                empty("progress_activity", "正在加载规则", "正在向内核读取生效的规则。")
+                empty("progress_activity", "正在加载规则", "正在读取…")
                     .into_any_element(),
             );
             return els;
@@ -211,7 +208,7 @@ impl Myhomo {
         els.push(list_subheader("rules-heading", heading).into_any_element());
         if filtered.is_empty() {
             els.push(
-                empty("search_off", "没有匹配的规则", "换个关键词，或清除搜索。")
+                empty("search_off", "没有匹配的规则", "")
                     .into_any_element(),
             );
             return els;
@@ -249,7 +246,7 @@ impl Myhomo {
         if filtered.len() > SHOWN {
             els.push(
                 footnote(format!(
-                    "仅显示前 {SHOWN} 条（共 {} 条匹配），可用搜索缩小范围。",
+                    "仅显示前 {SHOWN} 条（共 {} 条匹配）。",
                     filtered.len()
                 ))
                 .into_any_element(),

@@ -6,7 +6,7 @@ use gpui_kit_material::prelude::*;
 
 use crate::app::{Myhomo, ProfilesView};
 use crate::backend::api::{ProxyProvider, RuleProvider};
-use crate::backend::config::{ago_text, rfc3339_to_unix};
+use crate::backend::config::{ago_text, editor_font_size_px, rfc3339_to_unix};
 use crate::ui::*;
 use crate::yaml;
 
@@ -70,7 +70,9 @@ fn code_panel(
     handle: &ScrollHandle,
     content: &str,
     document: &yaml::Document,
+    font_px: f32,
 ) -> AnyElement {
+    let line_height = (font_px * 1.55).ceil();
     let lines: Vec<AnyElement> = if content.is_empty() {
         vec![div()
             .px(rem(16.))
@@ -114,14 +116,16 @@ fn code_panel(
                         mono((index + 1).to_string())
                             .flex_none()
                             .w(rem(40.))
-                            .line_height(rem(20.))
+                            .text_size(rem(font_px))
+                            .line_height(rem(line_height))
                             .text_color(color(ColorRole::OUTLINE)),
                     )
                     .child(
                         mono_style(div())
                             .flex_1()
                             .min_w_0()
-                            .line_height(rem(20.))
+                            .text_size(rem(font_px))
+                            .line_height(rem(line_height))
                             .text_color(color(ColorRole::ON_SURFACE))
                             .child(
                                 StyledText::new(line.to_string()).with_highlights(highlights),
@@ -149,8 +153,8 @@ fn code_panel(
         .flex_col()
         .rounded(rem(16.))
         .border_1()
-        .border_color(color(ColorRole::OUTLINE_VARIANT))
-        .bg(color(ColorRole::SURFACE_CONTAINER_LOWEST))
+        .border_color(color(ColorRole::CARD_LINE))
+        .bg(color(ColorRole::SURFACE_CONTAINER_HIGH))
         .overflow_hidden()
         .child(content)
         .child(scrollbar_overlay(handle))
@@ -195,16 +199,13 @@ impl Myhomo {
     }
 
     fn profiles_body(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut els = vec![
-            lede("导入远程订阅链接或本地 YAML 配置，切换、更新并查看或编辑配置文件；导入后会自动选中。")
-                .into_any_element(),
-        ];
+        let mut els = Vec::new();
         if self.profiles.is_empty() {
             els.push(
                 empty(
                     "cloud_download",
                     "还没有订阅或本地配置",
-                    "点右上角的「导入订阅」粘贴订阅链接，或「导入本地配置」选择本地 YAML 文件。没有配置时内核也会直连，仅开启本地代理端口。",
+                    "无配置时内核以直连运行。",
                 )
                 .into_any_element(),
             );
@@ -213,7 +214,7 @@ impl Myhomo {
                 head("名称", Col::Rest(260.)).into_any_element(),
                 head("更新时间", Col::Fixed(120.)).into_any_element(),
                 head("状态", Col::Fixed(124.)).into_any_element(),
-                cell(Col::Fixed(144.), div()).into_any_element(),
+                cell(Col::Fixed(184.), div()).into_any_element(),
             ];
             let rows = self
                 .profiles
@@ -260,7 +261,15 @@ impl Myhomo {
                                     .child(text(
                                         TypeRole::BodyMedium,
                                         ColorRole::ON_SURFACE_VARIANT,
-                                        profile.summary(),
+                                        if !local && profile.auto_update {
+                                            format!(
+                                                "{} · 每 {} 小时自动更新",
+                                                profile.summary(),
+                                                profile.auto_update_interval_hours.max(1)
+                                            )
+                                        } else {
+                                            profile.summary()
+                                        },
                                     )),
                             ),
                     );
@@ -293,6 +302,25 @@ impl Myhomo {
                         .trigger(edit);
                     let mut actions_row = div().flex().items_center().gap(rem(4.)).child(edit);
                     if !local {
+                        let auto_id = profile.id.clone();
+                        let auto = IconButton::new(
+                            ("auto-update-profile", i),
+                            symbol("timer", false),
+                            "自动更新设置",
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.open_auto_update_dialog(&auto_id, window, cx);
+                        }));
+                        let auto = MaterialTooltip::plain(
+                            ("auto-update-profile-tip", i),
+                            if profile.auto_update {
+                                "自动更新设置（已开启）"
+                            } else {
+                                "自动更新设置"
+                            },
+                        )
+                        .trigger(auto);
+                        actions_row = actions_row.child(auto);
                         let update = IconButton::new(
                             ("refresh-profile", i),
                             symbol("refresh", false),
@@ -318,7 +346,7 @@ impl Myhomo {
                         let next = this.profiles.get(i).cloned();
                         this.confirm_delete = next;
                     }));
-                    let actions = cell(Col::Fixed(144.), actions_row.child(delete));
+                    let actions = cell(Col::Fixed(184.), actions_row.child(delete));
                     let tint =
                         selected.then(|| color(ColorRole::SECONDARY_CONTAINER).opacity(0.5));
                     table_row(
@@ -347,7 +375,7 @@ impl Myhomo {
             );
             els.push(table(header, rows).into_any_element());
             els.push(
-                footnote("切换订阅会热重载内核；远程订阅可更新，本地配置文件可查看与编辑。")
+                footnote("切换后热重载内核。")
                     .into_any_element(),
             );
         }
@@ -357,7 +385,6 @@ impl Myhomo {
         let tools = segmented_list(vec![
             ListItem::new("profiles-providers", "配置提供者")
                 .container(card_role())
-                .supporting("查看当前配置的代理提供者与规则提供者，并重新拉取更新")
                 .leading(ListLeading::Tinted(symbol("dns", true), Tint::Blue, 40.))
                 .trailing(ListTrailing::Icon(symbol("chevron_right", false)))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -365,7 +392,6 @@ impl Myhomo {
                 })),
             ListItem::new("profiles-runtime", "运行时配置")
                 .container(card_role())
-                .supporting("只读查看 myhomo 生成的运行配置 runtime.yaml")
                 .leading(ListLeading::Tinted(symbol("article", true), Tint::Teal, 40.))
                 .trailing(ListTrailing::Icon(symbol("chevron_right", false)))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -497,11 +523,13 @@ impl Myhomo {
                 .with_gap(rem(12.))
                 .with_line_number_color(color(ColorRole::OUTLINE).into())
                 .with_active_line_number_color(color(ColorRole::ON_SURFACE_VARIANT).into());
+            let font_px = editor_font_size_px(&self.settings.editor_font_size);
             let editor = mono_style(Editor::new(&self.editor_text))
                 .appearance(false)
                 .bordered(false)
                 .h(relative(1.))
-                .line_height(rem(20.))
+                .text_size(rem(font_px))
+                .line_height(rem((font_px * 1.55).ceil()))
                 .text_color(color(ColorRole::ON_SURFACE))
                 .gutter_style(gutter_style)
                 .aria_label("配置文件内容（YAML）");
@@ -518,7 +546,7 @@ impl Myhomo {
                 .border_color(if error {
                     color(ColorRole::ERROR)
                 } else {
-                    color(ColorRole::OUTLINE_VARIANT)
+                    color(ColorRole::PRIMARY)
                 })
                 .bg(color(ColorRole::SURFACE_CONTAINER_LOWEST))
                 .overflow_hidden()
@@ -552,17 +580,9 @@ impl Myhomo {
                     ))
                 })
                 .child(panel)
-                .child(footnote(
-                    "保存前会用 Concord 预检；若当前正在使用该配置且内核运行中，保存后会立即热重载。",
-                ))
                 .into_any_element()
         } else {
-            let note = if local {
-                "保存前会用 Concord 预检；这是本地配置文件，可直接在这里修改。"
-            } else {
-                "保存前会用 Concord 预检；远程订阅在下次更新时会覆盖这里的修改。"
-            };
-            div()
+            let mut body = div()
                 .flex_1()
                 .min_h_0()
                 .flex()
@@ -570,15 +590,18 @@ impl Myhomo {
                 .px(rem(PAGE_PAD))
                 .pt(rem(16.))
                 .pb(rem(PAGE_PAD))
-                .gap(rem(12.))
-                .child(footnote(note))
-                .child(code_panel(
-                    "profile-config-scroll",
-                    &self.scrolls.profile_config,
-                    &self.config_text,
-                    &self.config_yaml,
-                ))
-                .into_any_element()
+                .gap(rem(12.));
+            if !local {
+                body = body.child(footnote("远程订阅下次更新会覆盖这里的修改。"));
+            }
+            body.child(code_panel(
+                "profile-config-scroll",
+                &self.scrolls.profile_config,
+                &self.config_text,
+                &self.config_yaml,
+                editor_font_size_px(&self.settings.editor_font_size),
+            ))
+            .into_any_element()
         };
         div()
             .size_full()
@@ -602,7 +625,7 @@ impl Myhomo {
         );
         let header = self.subview_header(
             "配置提供者",
-            Some("当前配置中的 proxy-providers 与 rule-providers · 可查看并更新".into()),
+            Some("proxy-providers 与 rule-providers".into()),
             is_scrolled(&self.scrolls.providers),
             "返回订阅",
             false,
@@ -619,16 +642,13 @@ impl Myhomo {
     }
 
     fn providers_body(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut els = vec![
-            lede("查看当前配置加载的代理提供者与规则提供者；点击「更新」可让内核重新拉取远程资源或重读本地文件。")
-                .into_any_element(),
-        ];
+        let mut els: Vec<AnyElement> = Vec::new();
         if !self.kernel_running {
             els.push(
                 empty(
                     "dns",
                     "内核未运行",
-                    "启动内核后，这里会列出当前配置的代理提供者与规则提供者。",
+                    "启动内核后可用。",
                 )
                 .into_any_element(),
             );
@@ -639,7 +659,7 @@ impl Myhomo {
                 empty(
                     "progress_activity",
                     "正在加载提供者",
-                    "正在向内核读取代理提供者与规则提供者。",
+                    "正在读取…",
                 )
                 .into_any_element(),
             );
@@ -650,7 +670,7 @@ impl Myhomo {
                 empty(
                     "dns",
                     "没有配置提供者",
-                    "当前配置中没有 proxy-providers 或 rule-providers。",
+                    "",
                 )
                 .into_any_element(),
             );
@@ -765,7 +785,7 @@ impl Myhomo {
             els.push(segment_rows(rows).into_any_element());
         }
         els.push(
-            footnote("更新代理提供者会重新同步其节点；更新规则提供者会重新加载规则集并刷新规则列表。")
+            footnote("更新会重新拉取远程资源或重读本地文件。")
                 .into_any_element(),
         );
         els
@@ -780,7 +800,7 @@ impl Myhomo {
         );
         let header = self.subview_header(
             "运行时配置",
-            Some("runtime.yaml · 只读查看 · 由 myhomo 根据当前订阅与设置生成".into()),
+            Some("runtime.yaml".into()),
             false,
             "返回订阅",
             false,
@@ -804,10 +824,7 @@ impl Myhomo {
             .px(rem(PAGE_PAD))
             .pt(rem(16.))
             .pb(rem(PAGE_PAD))
-            .gap(rem(12.))
-            .child(footnote(
-                "这是 myhomo 合并当前订阅与设置后交给内核的配置；修改订阅配置或设置后会自动重新生成。",
-            ));
+            .gap(rem(12.));
         if let Some(error) = self.runtime_error.clone() {
             body = body.child(notice_banner("runtime-config-error", NoticeKind::Danger, error));
         } else {
@@ -816,6 +833,7 @@ impl Myhomo {
                 &self.scrolls.runtime_config,
                 &self.runtime_text,
                 &self.runtime_yaml,
+                editor_font_size_px(&self.settings.editor_font_size),
             ));
         }
         div()

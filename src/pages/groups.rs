@@ -459,14 +459,14 @@ impl Myhomo {
             return Err(vec![Self::status_empty_item(
                 "hub",
                 "代理组尚未加载",
-                "启动内核后，订阅中的代理组与节点会显示在这里。",
+                "启动内核后可用。",
             )]);
         }
         if !self.proxies_loaded {
             return Err(vec![Self::status_empty_item(
                 "progress_activity",
                 "正在加载代理组",
-                "正在向内核读取代理组与节点。",
+                "正在读取…",
             )]);
         }
         let groups = self.proxy_groups();
@@ -474,7 +474,7 @@ impl Myhomo {
             return Err(vec![Self::status_empty_item(
                 "search_off",
                 "没有可用的代理组",
-                "当前订阅没有代理组。在「订阅」页导入一个，或改用全局、直连模式。",
+                "可在「订阅」页导入。",
             )]);
         }
         let query = self.proxies_query.read(cx).value().to_lowercase();
@@ -486,22 +486,14 @@ impl Myhomo {
             return Err(vec![Self::status_empty_item(
                 "search_off",
                 "没有匹配的节点",
-                "换个关键词，或清除搜索。",
+                "",
             )]);
         }
         Ok(groups)
     }
 
     fn groups_items(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut items: Vec<AnyElement> = vec![
-            div()
-                .w_full()
-                .pt(rem(16.))
-                .child(lede(
-                    "点击节点卡片选择线路；卡片右下角的闪电可单独测速，组头的闪电可测试整个代理组。",
-                ))
-                .into_any_element(),
-        ];
+        let mut items: Vec<AnyElement> = Vec::new();
         if let Some(notice) = self.kernel_notice_item() {
             items.push(notice);
         }

@@ -114,6 +114,46 @@ fn path_line(conn: &Connection, meta: &ConnMetadata) -> String {
     line
 }
 
+/// Whitespace-separated search over a connection: terms match anywhere in
+/// its target, process, rule, chains or addresses; a leading `-` excludes.
+fn connection_matches(conn: &Connection, query: &str) -> bool {
+    let tokens: Vec<(String, bool)> = query
+        .split_whitespace()
+        .filter_map(|raw| {
+            let (excluded, term) = match raw.strip_prefix('-') {
+                Some(rest) if !rest.is_empty() => (true, rest),
+                _ => (false, raw),
+            };
+            (!term.is_empty()).then(|| (term.to_lowercase(), excluded))
+        })
+        .collect();
+    if tokens.is_empty() {
+        return true;
+    }
+    let meta = &conn.metadata;
+    let haystack = [
+        target(meta),
+        meta.host.clone(),
+        meta.destination_ip.clone(),
+        meta.destination_port.clone(),
+        meta.source_ip.clone(),
+        meta.source_port.clone(),
+        meta.process.clone(),
+        process_name(&meta.process).to_string(),
+        meta.network.clone(),
+        meta.kind.clone(),
+        conn.rule.clone(),
+        conn.rule_payload.clone(),
+        conn.chains.join(" "),
+    ]
+    .join("
+")
+    .to_lowercase();
+    tokens
+        .iter()
+        .all(|(term, excluded)| haystack.contains(term) != *excluded)
+}
+
 impl Myhomo {
     pub(crate) fn page_connections(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let body = self.connections_body(cx);
@@ -127,6 +167,19 @@ impl Myhomo {
                         .on_click(click_action(cx, |this| this.refresh_connections())),
                 )
                 .into_any_element(),
+            busy_button(
+                "flush-dns-cache",
+                ButtonVariant::Tonal,
+                icon("dns", 18., ColorRole::PRIMARY),
+                "清空 DNS 缓存",
+                self.dns_cache_busy,
+                cx,
+            )
+            .disabled(!running || self.dns_cache_busy)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.clear_dns_cache(cx);
+            }))
+            .into_any_element(),
             material_button("close-all-conns", ButtonVariant::Outlined)
                 .tone(ButtonTone::Danger)
                 .icon(icon("delete", 18., ColorRole::ERROR))
@@ -156,6 +209,14 @@ impl Myhomo {
         let (up, up_unit) = split_bytes(self.conns.upload_total);
         let (rate_down, rate_down_unit) = split_speed(self.rate_down);
         let (rate_up, rate_up_unit) = split_speed(self.rate_up);
+        let query = self.conns_query.read(cx).value().trim().to_string();
+        let matching: Vec<&Connection> = self
+            .conns
+            .connections
+            .iter()
+            .filter(|conn| connection_matches(conn, &query))
+            .collect();
+        let matched = matching.len();
         let muted = ColorRole::ON_SURFACE_VARIANT;
         let summary = hero(
             HeroTone::Neutral,
@@ -173,7 +234,11 @@ impl Myhomo {
                 text(
                     TypeRole::HeadlineMedium,
                     ColorRole::ON_SURFACE,
-                    format!("{total} 个活动连接"),
+                    if query.is_empty() {
+                        format!("{total} 个活动连接")
+                    } else {
+                        format!("{matched} / {total} 个活动连接")
+                    },
                 )
                 .into_any_element(),
             ],
@@ -185,16 +250,48 @@ impl Myhomo {
                 traffic_stat("arrow_upward", "上传速度", rate_up, rate_up_unit).into_any_element(),
             ],
         );
-        let mut els = vec![
-            lede("实时查看经过内核的连接与流量，可关闭单条或全部连接。").into_any_element(),
-            summary.into_any_element(),
-        ];
+        let search = SearchField::new(&self.conns_query)
+            .id("conns-search")
+            .density(SearchFieldDensity::Dense)
+            .leading(icon("search", 20., ColorRole::ON_SURFACE_VARIANT))
+            .when(!query.is_empty(), |field| {
+                field.trailing(
+                    IconButton::new("clear-conns-search", symbol("close", false), "清除搜索")
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.conns_query
+                                .update(cx, |input, cx| input.set_value("", window, cx));
+                        })),
+                )
+            });
+        let controls = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(rem(12.))
+            .child(
+                div()
+                    .w(rem(340.))
+                    .max_w_full()
+                    .child(input_context_menu(
+                        "input-menu-conns-search",
+                        self.conns_query.clone(),
+                        search,
+                    )),
+            )
+            .when(!query.is_empty(), |d| {
+                d.child(text(
+                    TypeRole::BodyMedium,
+                    ColorRole::ON_SURFACE_VARIANT,
+                    format!("匹配 {matched} / {total} 条"),
+                ))
+            });
+        let mut els = vec![summary.into_any_element(), controls.into_any_element()];
         if !running {
             els.push(
                 empty(
                     "swap_vert",
                     "内核未运行",
-                    "启动内核后，经过它的连接会显示在这里。",
+                    "启动内核后可用。",
                 )
                 .into_any_element(),
             );
@@ -205,7 +302,19 @@ impl Myhomo {
                 empty(
                     "swap_vert",
                     "当前没有活动连接",
-                    "新连接会在约 1.5 秒内出现在这里。",
+                    "新连接约 1.5 秒内出现。",
+                )
+                .into_any_element(),
+            );
+            return els;
+        }
+
+        if matched == 0 {
+            els.push(
+                empty(
+                    "search_off",
+                    "没有匹配的连接",
+                    "尝试其他关键词，或用 -词 排除。",
                 )
                 .into_any_element(),
             );
@@ -214,11 +323,9 @@ impl Myhomo {
 
         // One row per connection: where it went over how it was routed, its
         // traffic at the trailing edge, and a way to close it.
-        let count = total.min(SHOWN);
+        let count = matched.min(SHOWN);
         let muted = ColorRole::ON_SURFACE_VARIANT;
-        let rows = self
-            .conns
-            .connections
+        let rows = matching
             .iter()
             .take(SHOWN)
             .enumerate()
@@ -278,9 +385,9 @@ impl Myhomo {
             })
             .collect();
         els.push(segment_rows(rows).into_any_element());
-        if total > SHOWN {
+        if matched > SHOWN {
             els.push(
-                footnote(format!("仅显示前 {SHOWN} 条活动连接（共 {total} 条）。"))
+                footnote(format!("仅显示前 {SHOWN} 条活动连接（匹配共 {matched} 条）。"))
                     .into_any_element(),
             );
         }

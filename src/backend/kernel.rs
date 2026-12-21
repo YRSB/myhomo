@@ -15,7 +15,8 @@ use super::api::{
     Api, Configs, Connections, LogEntry, ProxyInfo, ProxyProvider, RuleItem, RuleProvider,
 };
 use super::config::{
-    Profile, Settings, bundled_kernel_size, kernel_sidecar_filename, write_runtime_config,
+    BackupFile, Profile, Settings, bundled_kernel_size, kernel_sidecar_filename,
+    write_runtime_config,
 };
 #[cfg(debug_assertions)]
 use super::build_info::EMBEDDED_KERNEL_FINGERPRINT;
@@ -161,6 +162,25 @@ pub enum CoreEvent {
     HelperRemoved {
         ok: bool,
         message: Option<String>,
+    },
+    /// 清空 DNS 缓存请求结束；`message` 有值即失败原因。
+    DnsCacheCleared {
+        message: Option<String>,
+    },
+    /// 备份导出结束；`message` 为空且 `ok` 为假表示用户取消。
+    BackupExported {
+        ok: bool,
+        message: String,
+    },
+    /// 备份文件已读取并解析，等待用户确认覆盖；或解析失败。
+    BackupImportReady {
+        backup: Option<BackupFile>,
+        error: Option<String>,
+    },
+    /// 日志导出结束；`message` 为空且 `ok` 为假表示用户取消。
+    LogExported {
+        ok: bool,
+        message: String,
     },
 }
 

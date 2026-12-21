@@ -1,9 +1,12 @@
 use gpui_kit::{prelude::*, *};
 use gpui_kit_material::prelude::*;
 
-use crate::app::{APPEARANCES, Myhomo, SettingsPane, THEMES};
-use crate::backend::config::{EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION};
+use crate::app::{APPEARANCES, DNS_MODES, LOG_LEVELS, Myhomo, SettingsPane, THEMES};
+use crate::backend::config::{
+    EDITOR_FONT_SIZES, EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION,
+};
 use crate::backend::helper;
+use crate::backend::hotkeys::HOTKEY_HELP;
 use crate::ui::*;
 
 /// The widest the settings panes, and the index when alone, grow.
@@ -61,10 +64,11 @@ impl Myhomo {
         // the same whatever the kernel or the theme is doing.
         let subtitle = |pane: SettingsPane| -> &'static str {
             match pane {
-                SettingsPane::Kernel => "启停内核，设置端口与启动行为",
-                SettingsPane::System => "系统代理、TUN 模式与 Helper 服务",
-                SettingsPane::Appearance => "深浅色、强调色与配色方案",
-                SettingsPane::About => "版本信息与数据目录",
+                SettingsPane::Kernel => "内核启停、端口与启动项",
+                SettingsPane::System => "系统代理与 TUN 模式",
+                SettingsPane::Dns => "DNS 与 Fake-IP 覆盖",
+                SettingsPane::Appearance => "主题、配色与编辑器",
+                SettingsPane::About => "版本信息与备份恢复",
             }
         };
         let item = |pane: SettingsPane| {
@@ -102,6 +106,7 @@ impl Myhomo {
             .child(segmented_list(vec![
                 item(SettingsPane::Kernel),
                 item(SettingsPane::System),
+                item(SettingsPane::Dns),
             ]))
             .child(list_subheader("settings-group-general", "通用"))
             .child(segmented_list(vec![
@@ -162,6 +167,7 @@ impl Myhomo {
         let content = match pane {
             SettingsPane::Kernel => self.pane_kernel(cx),
             SettingsPane::System => self.pane_system(cx),
+            SettingsPane::Dns => self.pane_dns(cx),
             SettingsPane::Appearance => self.pane_appearance(cx),
             SettingsPane::About => self.pane_about(cx),
         };
@@ -182,7 +188,7 @@ impl Myhomo {
                     .child(
                         div()
                             .w_full()
-                            .max_w(rem(MAX_W))
+                            .when(!two_panes, |d| d.max_w(rem(MAX_W)).mx_auto())
                             .px(rem(pad))
                             .pt(rem(16.))
                             .pb(rem(24.))
@@ -296,11 +302,21 @@ impl Myhomo {
                     .w(rem(140.)),
             )
             .into_any_element();
+            let secret_field = input_context_menu(
+                "input-menu-secret",
+                self.secret_input.clone(),
+                TextField::new("controller-secret", &self.secret_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .placeholder("控制接口密钥")
+                    .w(rem(180.)),
+            )
+            .into_any_element();
             group(vec![
                 setting_row(
                     "swap_horiz",
                     "混合代理端口",
-                    Some("HTTP / SOCKS 混合端口".into()),
+                    Some("HTTP / SOCKS".into()),
                     Some(mixed_field),
                 ),
                 setting_row(
@@ -310,9 +326,15 @@ impl Myhomo {
                     Some(controller_field),
                 ),
                 setting_row(
+                    "key",
+                    "控制密钥",
+                    Some("本机控制接口的 Bearer 密钥".into()),
+                    Some(secret_field),
+                ),
+                setting_row(
                     "save",
-                    "保存端口",
-                    Some("保存后内核会按新端口重启。".into()),
+                    "保存端口与密钥",
+                    None,
                     Some(
                         div()
                             .flex()
@@ -381,11 +403,23 @@ impl Myhomo {
                         })),
                     )
                     .into_any_element();
+            let secret_text = {
+                let secret = self.settings.secret.clone();
+                if secret.chars().count() > 18 {
+                    format!("{}…", secret.chars().take(16).collect::<String>())
+                } else {
+                    secret
+                }
+            };
+            let secret_edit = IconButton::new("edit-secret", symbol("edit", false), "编辑端口与密钥")
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.begin_port_edit(window, cx);
+                }));
             group(vec![
                 setting_row(
                     "swap_horiz",
                     "混合代理端口",
-                    Some("HTTP / SOCKS 混合端口".into()),
+                    Some("HTTP / SOCKS".into()),
                     Some(trailing(self.settings.mixed_port, mixed_edit)),
                 ),
                 setting_row(
@@ -394,9 +428,30 @@ impl Myhomo {
                     Some("仅监听 127.0.0.1".into()),
                     Some(trailing(self.settings.controller_port, controller_edit)),
                 ),
+                setting_row(
+                    "key",
+                    "控制密钥",
+                    Some("本机控制接口的 Bearer 密钥".into()),
+                    Some(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(rem(4.))
+                            .child(
+                                mono(secret_text)
+                                    .flex_none()
+                                    .max_w(rem(170.))
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .text_color(color(ColorRole::ON_SURFACE_VARIANT)),
+                            )
+                            .child(secret_edit)
+                            .into_any_element(),
+                    ),
+                ),
             ])
         };
-        let mut ports_section = section("端口").child(ports);
+        let mut ports_section = section("端口与密钥").child(ports);
         if let Some(error) = &self.port_error {
             ports_section = ports_section.child(notice_banner(
                 "settings-port-error",
@@ -405,7 +460,126 @@ impl Myhomo {
             ));
         }
 
-        let access = group(vec![
+        // 测速：编辑时显示两个输入框与保存行，常态显示当前值与编辑按钮。
+        let test_section = if self.test_editing {
+            let url_field = input_context_menu(
+                "input-menu-test-url",
+                self.test_url_input.clone(),
+                TextField::new("test-url", &self.test_url_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .placeholder("https://www.gstatic.com/generate_204")
+                    .w(rem(260.)),
+            )
+            .into_any_element();
+            let timeout_field = input_context_menu(
+                "input-menu-test-timeout",
+                self.test_timeout_input.clone(),
+                TextField::new("test-timeout", &self.test_timeout_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .input_type(TextFieldInputType::Number)
+                    .placeholder("500–60000")
+                    .w(rem(140.)),
+            )
+            .into_any_element();
+            section("测速").child(group(vec![
+                setting_row(
+                    "link",
+                    "测速链接",
+                    Some("未单独配置测速地址时使用".into()),
+                    Some(url_field),
+                ),
+                setting_row(
+                    "timer",
+                    "延迟测试超时",
+                    Some("单位毫秒，范围 500–60000".into()),
+                    Some(timeout_field),
+                ),
+                setting_row(
+                    "save",
+                    "保存测速设置",
+                    None,
+                    Some(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(rem(8.))
+                            .child(
+                                material_button("cancel-test", ButtonVariant::Text)
+                                    .button_size(ButtonSize::Small)
+                                    .label("取消")
+                                    .on_click(cx.listener(
+                                        |this, _: &ClickEvent, window, cx| {
+                                            this.cancel_test_edit(window, cx);
+                                        },
+                                    )),
+                            )
+                            .child(
+                                material_button("apply-test", ButtonVariant::Filled)
+                                    .button_size(ButtonSize::Small)
+                                    .icon(icon("check", 18., ColorRole::ON_PRIMARY))
+                                    .label("保存")
+                                    .on_click(cx.listener(
+                                        |this, _: &ClickEvent, _, cx| {
+                                            this.apply_test_settings(cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                            )
+                            .into_any_element(),
+                    ),
+                ),
+            ]))
+        } else {
+            let edit_test = IconButton::new("edit-test", symbol("edit", false), "编辑测速设置")
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.begin_test_edit(window, cx);
+                }));
+            section("测速").child(group(vec![
+                setting_row(
+                    "link",
+                    "测速链接",
+                    Some("未单独配置测速地址时使用".into()),
+                    Some(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(rem(4.))
+                            .child(
+                                mono(self.settings.test_url.clone())
+                                    .flex_none()
+                                    .max_w(rem(200.))
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .text_color(color(ColorRole::ON_SURFACE_VARIANT)),
+                            )
+                            .child(edit_test)
+                            .into_any_element(),
+                    ),
+                ),
+                setting_row(
+                    "timer",
+                    "延迟测试超时",
+                    None,
+                    Some(
+                        mono(format!("{} ms", self.settings.delay_timeout_ms))
+                            .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                            .into_any_element(),
+                    ),
+                ),
+            ]))
+        };
+        let mut test_section = test_section;
+        if let Some(error) = &self.test_error {
+            test_section = test_section.child(notice_banner(
+                "settings-test-error",
+                NoticeKind::Danger,
+                error.clone(),
+            ));
+        }
+
+        let access_rows = vec![
             setting_row(
                 "power",
                 "启动应用时自动启动内核",
@@ -425,7 +599,7 @@ impl Myhomo {
             setting_row(
                 "lan",
                 "允许局域网连接",
-                Some("监听 0.0.0.0，局域网设备可连接代理端口；修改后重启内核。".into()),
+                None,
                 Some(
                     MaterialSwitch::new("sw-allow-lan", "允许局域网连接")
                         .icons(SwitchIcons::Both)
@@ -437,53 +611,227 @@ impl Myhomo {
                         .into_any_element(),
                 ),
             ),
+            setting_row(
+                "rocket_launch",
+                "开机自启动",
+                None,
+                Some(
+                    MaterialSwitch::new("sw-auto-launch", "开机自启动")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.auto_launch)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_auto_launch(*on, cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
+            setting_row(
+                "visibility_off",
+                "静默启动",
+                None,
+                Some(
+                    MaterialSwitch::new("sw-silent-launch", "静默启动")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.silent_launch)
+                        .disabled(!self.settings.auto_launch)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_silent_launch(*on, cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
+            setting_row(
+                "close",
+                "关闭按钮最小化到托盘",
+                None,
+                Some(
+                    MaterialSwitch::new("sw-close-to-tray", "关闭按钮最小化到托盘")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.close_to_tray)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_close_to_tray(*on, cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
+        ];
+
+        let log_index = LOG_LEVELS
+            .iter()
+            .position(|(id, _)| *id == self.settings.log_level)
+            .unwrap_or(3);
+        let log_select = ExposedDropdown::new("log-level-select", "日志等级")
+            .variant(TextFieldVariant::Outlined)
+            .density(TextFieldDensity::Compact)
+            .width(160.)
+            .options(LOG_LEVELS.iter().map(|(_, label)| *label))
+            .selected(Some(log_index))
+            .open(self.log_level_open)
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.log_level_open = *open;
+                cx.notify();
+            }))
+            .on_select(cx.listener(|this, index: &usize, _, cx| {
+                if let Some((value, _)) = LOG_LEVELS.get(*index) {
+                    this.set_log_level(value);
+                }
+                cx.notify();
+            }));
+        let options = group(vec![
+            setting_row(
+                "receipt_long",
+                "日志等级",
+                None,
+                Some(log_select.into_any_element()),
+            ),
+            setting_row(
+                "lan",
+                "IPv6",
+                None,
+                Some(
+                    MaterialSwitch::new("sw-ipv6", "IPv6")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.ipv6)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_ipv6(*on);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
+            setting_row(
+                "speed",
+                "统一延迟",
+                Some("所有节点共用同一测速地址（unified-delay）".into()),
+                Some(
+                    MaterialSwitch::new("sw-unified-delay", "统一延迟")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.unified_delay)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_unified_delay(*on);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
+            setting_row(
+                "conversion_path",
+                "TCP 并发",
+                Some("同一主机并发拨号（tcp-concurrent）".into()),
+                Some(
+                    MaterialSwitch::new("sw-tcp-concurrent", "TCP 并发")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.tcp_concurrent)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_tcp_concurrent(*on);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
+            setting_row(
+                "manage_search",
+                "始终查找进程",
+                Some("find-process-mode: always".into()),
+                Some(
+                    MaterialSwitch::new("sw-find-process", "始终查找进程")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.find_process_mode_always)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_find_process_always(*on);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
         ]);
         vec![
             status_section.into_any_element(),
             ports_section.into_any_element(),
-            section("启动与访问").child(access).into_any_element(),
+            test_section.into_any_element(),
+            section("启动与访问").child(group(access_rows)).into_any_element(),
+            section("内核选项").child(options).into_any_element(),
         ]
     }
 
     fn pane_system(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let port = self.settings.mixed_port;
-        let proxy_section = section("系统代理")
-            .child(group(vec![setting_row(
-                "public",
-                "系统代理",
-                Some(
-                    format!("将 Windows 系统 HTTP/HTTPS 代理设为 127.0.0.1:{port}。").into(),
+        let bypass_field = input_context_menu(
+            "input-menu-proxy-bypass",
+            self.bypass_input.clone(),
+            TextField::new("proxy-bypass", &self.bypass_input)
+                .variant(TextFieldVariant::Outlined)
+                .density(TextFieldDensity::Compact)
+                .label("排除域名")
+                .supporting_text("分号或换行分隔")
+                .error(self.bypass_error.is_some())
+                .w_full(),
+        );
+        let mut proxy_section = section("系统代理")
+            .child(group(vec![
+                setting_row(
+                    "public",
+                    "系统代理",
+                    Some(format!("Windows 系统代理指向 127.0.0.1:{port}").into()),
+                    Some(
+                        MaterialSwitch::new("sw-system-proxy", "系统代理")
+                            .icons(SwitchIcons::Both)
+                            .checked(self.settings.system_proxy)
+                            .on_change(cx.listener(|this, on: &bool, _, cx| {
+                                this.set_system_proxy(*on);
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                    ),
                 ),
-                Some(
-                    MaterialSwitch::new("sw-system-proxy", "系统代理")
-                        .icons(SwitchIcons::Both)
-                        .checked(self.settings.system_proxy)
-                        .on_change(cx.listener(|this, on: &bool, _, cx| {
-                            this.set_system_proxy(*on);
-                            cx.notify();
-                        }))
-                        .into_any_element(),
+                setting_row_stacked(
+                    "block",
+                    "排除域名",
+                    Some("写入 Windows ProxyOverride".into()),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(rem(8.))
+                        .w_full()
+                        .child(div().flex_1().min_w_0().child(bypass_field))
+                        .child(
+                            material_button("save-proxy-bypass", ButtonVariant::Tonal)
+                                .button_size(ButtonSize::Small)
+                                .icon(icon("save", 18., ColorRole::PRIMARY))
+                                .label("保存")
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.save_proxy_bypass(cx);
+                                })),
+                        ),
                 ),
-            )]))
-            .child(footnote(
-                "只影响遵循 Windows 代理设置的应用，TUN 模式可接管其余流量。退出应用时会自动关闭系统代理。",
+            ]))
+            .child(footnote("仅影响遵循系统代理的应用；退出时自动关闭。"));
+        if let Some(error) = &self.bypass_error {
+            proxy_section = proxy_section.child(notice_banner(
+                "proxy-bypass-error",
+                NoticeKind::Danger,
+                error.clone(),
             ));
+        }
 
         let helper_ready = self.helper_ready;
         let helper_outdated = self.helper_outdated;
         let helper_supporting = if helper_ready && !helper_outdated {
-            "已就绪：由安装包安装的按需 Windows 服务，仅在托管内核与 TUN 时启动，校验所有者后运行。卸载会关闭 TUN 并停止它托管的内核。"
+            "按需服务，仅托管内核与 TUN 时运行；卸载会停止内核与 TUN。"
         } else if helper_ready {
-            "检测到旧版 Helper 服务：应用升级后需要更新一次，才能由当前版本托管最新内核。更新会请求一次 UAC，应用不会重启。"
+            "需更新以匹配当前版本；更新会请求一次 UAC，应用不重启。"
         } else {
-            "未安装。请点击「安装并授权」注册按需服务，完成后即可开启 TUN；应用不会在运行时复制或释放可执行文件。"
+            "未安装；安装并授权后即可开启 TUN。"
         };
         let tun_supporting = if helper_ready && !helper_outdated {
-            "创建虚拟网卡接管全部流量。内核由 Helper 服务以 SYSTEM 身份托管，应用保持普通权限。"
+            "虚拟网卡接管全部流量，由 Helper 托管内核。"
         } else if helper_ready {
-            "创建虚拟网卡接管全部流量。Helper 服务需要更新，开启 TUN 时会先请求一次更新授权；应用保持普通权限。"
+            "虚拟网卡接管全部流量；开启前会先更新 Helper。"
         } else {
-            "不可用：请先在下方安装并授权 Helper 服务，安装完成后才能开启 TUN。"
+            "需先安装并授权 Helper 服务"
         };
         let tun_switch_disabled = !helper_ready || self.helper_busy;
         let uninstall = material_button("uninstall-helper", ButtonVariant::Text)
@@ -569,7 +917,253 @@ impl Myhomo {
                 },
             ));
         }
-        vec![proxy_section.into_any_element(), tun_section.into_any_element()]
+
+        let tun_mtu_field = input_context_menu(
+            "input-menu-tun-mtu",
+            self.tun_mtu_input.clone(),
+            TextField::new("tun-mtu", &self.tun_mtu_input)
+                .variant(TextFieldVariant::Outlined)
+                .density(TextFieldDensity::Compact)
+                .label("MTU")
+                .input_type(TextFieldInputType::Number)
+                .placeholder("1280–65535")
+                .w_full(),
+        );
+        let tun_udp_field = input_context_menu(
+            "input-menu-tun-udp",
+            self.tun_udp_timeout_input.clone(),
+            TextField::new("tun-udp", &self.tun_udp_timeout_input)
+                .variant(TextFieldVariant::Outlined)
+                .density(TextFieldDensity::Compact)
+                .label("UDP 超时（秒）")
+                .input_type(TextFieldInputType::Number)
+                .placeholder("300")
+                .w_full(),
+        );
+        let tun_hijack_field = input_context_menu(
+            "input-menu-tun-hijack",
+            self.tun_dns_hijack_input.clone(),
+            TextField::new("tun-hijack", &self.tun_dns_hijack_input)
+                .variant(TextFieldVariant::Outlined)
+                .density(TextFieldDensity::Compact)
+                .label("DNS 劫持")
+                .supporting_text("逗号分隔，例如 any:53")
+                .w_full(),
+        );
+        let tun_exclude_field = input_context_menu(
+            "input-menu-tun-exclude",
+            self.tun_exclude_input.clone(),
+            TextField::new("tun-exclude", &self.tun_exclude_input)
+                .variant(TextFieldVariant::Outlined)
+                .density(TextFieldDensity::Compact)
+                .label("排除路由地址")
+                .supporting_text("逗号分隔的 CIDR，例如 10.0.0.0/8")
+                .w_full(),
+        );
+        let mut tun_advanced_section = section("高级 TUN").child(group(vec![
+            setting_row(
+                "route",
+                "严格路由",
+                Some("strict-route：关闭 IPv6 时阻断本机 IPv6 连接".into()),
+                Some(
+                    MaterialSwitch::new("sw-tun-strict", "严格路由")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.tun_strict_route)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_tun_strict_route(*on);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
+            setting_row_stacked(
+                "tune",
+                "高级 TUN 参数",
+                None,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(rem(12.))
+                    .w_full()
+                    .child(tun_mtu_field)
+                    .child(tun_udp_field)
+                    .child(tun_hijack_field)
+                    .child(tun_exclude_field)
+                    .child(
+                        div().flex().justify_end().child(
+                            material_button("save-tun-advanced", ButtonVariant::Filled)
+                                .button_size(ButtonSize::Small)
+                                .icon(icon("save", 18., ColorRole::ON_PRIMARY))
+                                .label("保存")
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.save_tun_advanced(cx);
+                                })),
+                        ),
+                    ),
+            ),
+        ]));
+        if let Some(error) = &self.tun_error {
+            tun_advanced_section = tun_advanced_section.child(notice_banner(
+                "settings-tun-error",
+                NoticeKind::Danger,
+                error.clone(),
+            ));
+        }
+
+        let hotkeys_section = section("全局快捷键").child(group(vec![setting_row(
+            "keyboard",
+            "启用全局快捷键",
+            Some(HOTKEY_HELP.into()),
+            Some(
+                MaterialSwitch::new("sw-hotkeys", "启用全局快捷键")
+                    .icons(SwitchIcons::Both)
+                    .checked(self.settings.hotkeys_enabled)
+                    .on_change(cx.listener(|this, on: &bool, _, cx| {
+                        this.set_hotkeys_enabled(*on, cx);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            ),
+        )]));
+        vec![
+            proxy_section.into_any_element(),
+            tun_section.into_any_element(),
+            tun_advanced_section.into_any_element(),
+            hotkeys_section.into_any_element(),
+        ]
+    }
+
+    fn pane_dns(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mode_index = DNS_MODES
+            .iter()
+            .position(|(id, _)| *id == self.settings.dns_enhanced_mode)
+            .unwrap_or(0);
+        let mode_select = ExposedDropdown::new("dns-mode-select", "DNS 模式")
+            .variant(TextFieldVariant::Outlined)
+            .density(TextFieldDensity::Compact)
+            .width(170.)
+            .options(DNS_MODES.iter().map(|(_, label)| *label))
+            .selected(Some(mode_index))
+            .open(self.dns_mode_open)
+            .disabled(!self.settings.dns_override)
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.dns_mode_open = *open;
+                cx.notify();
+            }))
+            .on_select(cx.listener(|this, index: &usize, _, cx| {
+                if let Some((value, _)) = DNS_MODES.get(*index) {
+                    this.set_dns_enhanced_mode(value);
+                }
+                cx.notify();
+            }));
+        let nameserver_field = input_context_menu(
+            "input-menu-dns-nameserver",
+            self.dns_nameserver_input.clone(),
+            TextField::new("dns-nameserver", &self.dns_nameserver_input)
+                .variant(TextFieldVariant::Outlined)
+                .density(TextFieldDensity::Compact)
+                .label("名称服务器（nameserver）")
+                .supporting_text("逗号或换行分隔，例如 https://doh.pub/dns-query")
+                .w_full(),
+        );
+        let fallback_field = input_context_menu(
+            "input-menu-dns-fallback",
+            self.dns_fallback_input.clone(),
+            TextField::new("dns-fallback", &self.dns_fallback_input)
+                .variant(TextFieldVariant::Outlined)
+                .density(TextFieldDensity::Compact)
+                .label("回退 DNS（fallback）")
+                .supporting_text("逗号或换行分隔")
+                .w_full(),
+        );
+        let proxy_ns_field = input_context_menu(
+            "input-menu-dns-proxy-ns",
+            self.dns_proxy_ns_input.clone(),
+            TextField::new("dns-proxy-ns", &self.dns_proxy_ns_input)
+                .variant(TextFieldVariant::Outlined)
+                .density(TextFieldDensity::Compact)
+                .label("代理节点 DNS（proxy-server-nameserver）")
+                .supporting_text("解析代理节点域名")
+                .w_full(),
+        );
+        let fake_range_field = input_context_menu(
+            "input-menu-dns-fake-range",
+            self.dns_fake_ip_range_input.clone(),
+            TextField::new("dns-fake-range", &self.dns_fake_ip_range_input)
+                .variant(TextFieldVariant::Outlined)
+                .density(TextFieldDensity::Compact)
+                .label("Fake-IP 范围")
+                .supporting_text("例如 198.18.0.1/16")
+                .w_full(),
+        );
+        let fake_filter_field = input_context_menu(
+            "input-menu-dns-fake-filter",
+            self.dns_fake_ip_filter_input.clone(),
+            TextField::new("dns-fake-filter", &self.dns_fake_ip_filter_input)
+                .variant(TextFieldVariant::Outlined)
+                .density(TextFieldDensity::Compact)
+                .label("Fake-IP 过滤（fake-ip-filter）")
+                .supporting_text("逗号或换行分隔，例如 *.local, localhost")
+                .w_full(),
+        );
+        let save = material_button("save-dns-override", ButtonVariant::Filled)
+            .button_size(ButtonSize::Small)
+            .icon(icon("save", 18., ColorRole::ON_PRIMARY))
+            .label("保存 DNS 覆盖")
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.save_dns_override(cx);
+            }));
+        let mut section_el = section("DNS 覆盖")
+            .child(group(vec![
+                setting_row(
+                    "dns",
+                    "启用 DNS 覆盖",
+                    None,
+                    Some(
+                        MaterialSwitch::new("sw-dns-override", "启用 DNS 覆盖")
+                            .icons(SwitchIcons::Both)
+                            .checked(self.settings.dns_override)
+                            .on_change(cx.listener(|this, on: &bool, _, cx| {
+                                this.set_dns_override(*on);
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                    ),
+                ),
+                setting_row(
+                    "swap_horiz",
+                    "DNS 模式",
+                    Some("Fake-IP 更快；Redir-Host 兼容性更好".into()),
+                    Some(mode_select.into_any_element()),
+                ),
+                setting_row_stacked(
+                    "dns",
+                    "DNS 服务器与 Fake-IP",
+                    Some("留空的项沿用订阅".into()),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(rem(12.))
+                        .w_full()
+                        .child(nameserver_field)
+                        .child(fallback_field)
+                        .child(proxy_ns_field)
+                        .child(fake_range_field)
+                        .child(fake_filter_field)
+                        .child(div().flex().justify_end().child(save)),
+                ),
+            ]))
+            .child(footnote(
+                "只写入运行时配置，不改动订阅原文。",
+            ));
+        if let Some(error) = &self.dns_error {
+            section_el = section_el.child(notice_banner(
+                "settings-dns-error",
+                NoticeKind::Danger,
+                error.clone(),
+            ));
+        }
+        vec![section_el.into_any_element()]
     }
 
     fn pane_appearance(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -629,24 +1223,76 @@ impl Myhomo {
                 this.theme_menu_open = *open;
                 cx.notify();
             }));
+        let font_group = ConnectedButtonGroup::new("editor-font-size", "编辑器字号").options(
+            EDITOR_FONT_SIZES
+                .iter()
+                .map(|(id, label, _)| (*id, *label)),
+        );
+        let font_group = font_group
+            .selected(self.settings.editor_font_size.as_str())
+            .on_change(cx.listener(|this, value: &SharedString, _, cx| {
+                this.set_editor_font_size(value.as_ref(), cx);
+                cx.notify();
+            }));
         vec![
             section("外观")
-                .child(group(vec![setting_row_stacked(
-                    "contrast",
-                    "深浅色",
-                    Some("跟随系统时，随 Windows 的应用模式在浅色与深色之间切换。".into()),
-                    mode,
-                )]))
+                .child(group(vec![
+                    setting_row_stacked(
+                        "contrast",
+                        "深浅色",
+                        None,
+                        mode,
+                    ),
+                    setting_row(
+                        "dark_mode",
+                        "纯黑模式",
+                        Some("仅深色模式生效".into()),
+                        Some(
+                            MaterialSwitch::new("sw-pure-black", "纯黑模式")
+                                .icons(SwitchIcons::Both)
+                                .checked(self.settings.pure_black)
+                                .on_change(cx.listener(|this, on: &bool, window, cx| {
+                                    this.set_pure_black(*on, window, cx);
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                        ),
+                    ),
+                ]))
                 .into_any_element(),
             section("配色")
-                .child(group(vec![setting_row_stacked(
+                .child(group(vec![setting_row(
                     "palette",
                     "强调色",
-                    Some("Material 3 配色方案，按强调色的色系分组。".into()),
-                    picker,
+                    Some("Material 3 配色方案".into()),
+                    Some(picker.into_any_element()),
                 )]))
                 .into_any_element(),
-            footnote("外观会即时生效，并保存到设置。").into_any_element(),
+            section("编辑器")
+                .child(group(vec![
+                    setting_row(
+                        "wrap_text",
+                        "自动换行",
+                        Some("适用于配置查看与编辑".into()),
+                        Some(
+                            MaterialSwitch::new("sw-editor-wrap", "自动换行")
+                                .icons(SwitchIcons::Both)
+                                .checked(self.settings.editor_line_wrap)
+                                .on_change(cx.listener(|this, on: &bool, window, cx| {
+                                    this.set_editor_line_wrap(*on, window, cx);
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                        ),
+                    ),
+                    setting_row_stacked(
+                        "format_size",
+                        "编辑器字号",
+                        Some("等宽字体".into()),
+                        font_group,
+                    ),
+                ]))
+                .into_any_element(),
         ]
     }
 
@@ -659,37 +1305,79 @@ impl Myhomo {
             .icon(icon("folder_open", 18., ColorRole::PRIMARY))
             .label("打开数据目录")
             .on_click(click_action(cx, |this| this.open_data_dir()));
-        vec![group(vec![
-            setting_row(
-                "hub",
-                format!("myhomo {}", env!("CARGO_PKG_VERSION")),
-                Some("基于 GPUI 与 Material 3 的 Concord 桌面控制台".into()),
-                None,
-            ),
-            setting_row(
-                "memory",
-                "内核版本",
-                Some(kernel.into()),
-                None,
-            ),
-            setting_row_with(
-                "folder_open",
-                "数据目录",
-                Some(
-                    // One line, cut in the middle so the folder's name stays
-                    // in sight, with the whole path on hover.
-                    MaterialTooltip::plain("data-dir-tip", data_dir.clone())
-                        .trigger(name_line(
-                            TypeRole::BodyMedium,
-                            ColorRole::ON_SURFACE_VARIANT,
-                            data_dir,
-                        )
-                        .text_ellipsis_middle())
-                        .into_any_element(),
+        let backup_busy = self.backup_export_busy || self.backup_import_busy;
+        let export = busy_button(
+            "export-backup",
+            ButtonVariant::Outlined,
+            icon("cloud_download", 18., ColorRole::PRIMARY),
+            "导出备份",
+            self.backup_export_busy,
+            cx,
+        )
+        .disabled(backup_busy)
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.export_backup(window, cx);
+        }));
+        let import = busy_button(
+            "import-backup",
+            ButtonVariant::Outlined,
+            icon("folder_open", 18., ColorRole::PRIMARY),
+            "导入备份",
+            self.backup_import_busy,
+            cx,
+        )
+        .disabled(backup_busy)
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.pick_backup_import(window, cx);
+        }));
+        vec![
+            group(vec![
+                setting_row(
+                    "hub",
+                    format!("myhomo {}", env!("CARGO_PKG_VERSION")),
+                    Some("基于 GPUI 与 Material 3 的 Concord 桌面控制台".into()),
+                    None,
                 ),
-                Some(open.into_any_element()),
-            ),
-        ])
-        .into_any_element()]
+                setting_row("memory", "内核版本", Some(kernel.into()), None),
+                setting_row_with(
+                    "folder_open",
+                    "数据目录",
+                    Some(
+                        // One line, cut in the middle so the folder's name stays
+                        // in sight, with the whole path on hover.
+                        MaterialTooltip::plain("data-dir-tip", data_dir.clone())
+                            .trigger(name_line(
+                                TypeRole::BodyMedium,
+                                ColorRole::ON_SURFACE_VARIANT,
+                                data_dir,
+                            )
+                            .text_ellipsis_middle())
+                            .into_any_element(),
+                    ),
+                    Some(open.into_any_element()),
+                ),
+            ])
+            .into_any_element(),
+            section("备份与恢复")
+                .child(group(vec![setting_row_with(
+                    "save",
+                    "设置与配置备份",
+                    Some(
+                        supporting(
+                            "包含设置、订阅列表与本地配置；可能含订阅链接和控制密钥，请妥善保管。",
+                        ),
+                    ),
+                    Some(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(rem(8.))
+                            .child(export)
+                            .child(import)
+                            .into_any_element(),
+                    ),
+                )]))
+                .into_any_element(),
+        ]
     }
 }

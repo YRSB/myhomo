@@ -16,12 +16,16 @@ use gpui_kit_material::tokens::{elevation, shape::RADIUS_LARGE};
 use crate::backend::api::{
     Connections, DelayHistory, LogEntry, ProxyInfo, ProxyProvider, RuleItem, RuleProvider,
 };
+use crate::backend::autolaunch;
 use crate::backend::config::{
-    Profile, Settings, data_dir, download_profile, import_local_profile as import_local_file,
-    load_profiles, load_settings, save_profile_text, save_profiles, save_settings,
+    BackupFile, DEFAULT_DELAY_TIMEOUT_MS, DEFAULT_TEST_URL, EDITOR_FONT_SIZES, Profile, Settings,
+    apply_backup, backup_json, data_dir, download_profile,
+    import_local_profile as import_local_file, load_profiles, load_settings, parse_backup,
+    save_profile_text, save_profiles, save_settings, split_list,
 };
 use crate::backend::file_dialog;
 use crate::backend::helper;
+use crate::backend::hotkeys;
 use crate::backend::kernel::{Core, CoreEvent, send_event, validate_config_text};
 use crate::backend::system_proxy;
 use crate::ui::*;
@@ -110,11 +114,24 @@ pub(crate) fn mode_label(mode: &str) -> &'static str {
         .unwrap_or("规则")
 }
 
-/// 延迟测试的默认地址与超时。
-pub(crate) const DELAY_TEST_URL: &str = "https://www.gstatic.com/generate_204";
-const DELAY_TIMEOUT_MS: u32 = 5000;
+/// 延迟测试默认值由设置提供，见 `Settings.test_url` 与 `delay_timeout_ms`。
 /// 一组同时测速的节点数。
 const GROUP_TEST_WORKERS: usize = 8;
+
+/// 日志等级选项：值、中文标签。
+pub(crate) const LOG_LEVELS: [(&str, &str); 5] = [
+    ("silent", "静默"),
+    ("error", "错误"),
+    ("warning", "警告"),
+    ("info", "信息"),
+    ("debug", "调试"),
+];
+
+/// DNS 增强模式选项：值、中文标签。
+pub(crate) const DNS_MODES: [(&str, &str); 2] = [
+    ("fake-ip", "Fake-IP"),
+    ("redir-host", "Redir-Host"),
+];
 
 /// 内核列出的代理组类型。
 pub(crate) fn is_group(info: &ProxyInfo) -> bool {
@@ -137,6 +154,7 @@ pub(crate) fn unprobeable_kind(kind: &str) -> bool {
 pub(crate) enum SettingsPane {
     Kernel,
     System,
+    Dns,
     Appearance,
     About,
 }
@@ -146,6 +164,7 @@ impl SettingsPane {
         match self {
             Self::Kernel => "内核",
             Self::System => "系统设置",
+            Self::Dns => "DNS",
             Self::Appearance => "外观",
             Self::About => "关于",
         }
@@ -155,6 +174,7 @@ impl SettingsPane {
         match self {
             Self::Kernel => "memory",
             Self::System => "public",
+            Self::Dns => "dns",
             Self::Appearance => "palette",
             Self::About => "info",
         }
@@ -164,6 +184,7 @@ impl SettingsPane {
         match self {
             Self::Kernel => Tint::Blue,
             Self::System => Tint::Teal,
+            Self::Dns => Tint::Purple,
             Self::Appearance => Tint::Orange,
             Self::About => Tint::Amber,
         }
@@ -283,10 +304,57 @@ pub struct Myhomo {
     pub(crate) logs_hide_query: Entity<InputState>,
     /// 日志页保留条数输入框。
     pub(crate) logs_limit_input: Entity<InputState>,
+    /// 连接页搜索框。
+    pub(crate) conns_query: Entity<InputState>,
     /// Whether the proxy-group options menu is open.
     pub(crate) group_options_open: bool,
     pub(crate) mixed_port_input: Entity<InputState>,
     pub(crate) controller_port_input: Entity<InputState>,
+    /// 控制接口密钥输入框（与端口一起编辑）。
+    pub(crate) secret_input: Entity<InputState>,
+    /// 测速链接与延迟超时输入框。
+    pub(crate) test_url_input: Entity<InputState>,
+    pub(crate) test_timeout_input: Entity<InputState>,
+    /// 测速设置是否处于编辑模式。
+    pub(crate) test_editing: bool,
+    test_focus: bool,
+    pub(crate) test_error: Option<String>,
+    /// 日志等级下拉菜单是否展开。
+    pub(crate) log_level_open: bool,
+    /// 系统代理排除域名输入框。
+    pub(crate) bypass_input: Entity<InputState>,
+    pub(crate) bypass_error: Option<String>,
+    /// TUN 高级设置输入框。
+    pub(crate) tun_mtu_input: Entity<InputState>,
+    pub(crate) tun_udp_timeout_input: Entity<InputState>,
+    pub(crate) tun_dns_hijack_input: Entity<InputState>,
+    pub(crate) tun_exclude_input: Entity<InputState>,
+    pub(crate) tun_error: Option<String>,
+    /// DNS 覆盖设置输入框与展开状态。
+    pub(crate) dns_mode_open: bool,
+    pub(crate) dns_nameserver_input: Entity<InputState>,
+    pub(crate) dns_fallback_input: Entity<InputState>,
+    pub(crate) dns_proxy_ns_input: Entity<InputState>,
+    pub(crate) dns_fake_ip_range_input: Entity<InputState>,
+    pub(crate) dns_fake_ip_filter_input: Entity<InputState>,
+    pub(crate) dns_error: Option<String>,
+    /// 订阅自动更新设置对话框：正在编辑的订阅 id、草稿开关与间隔输入框。
+    pub(crate) auto_update_dialog: Option<String>,
+    pub(crate) auto_update_enabled: bool,
+    pub(crate) auto_update_hours_input: Entity<InputState>,
+    pub(crate) auto_update_error: Option<String>,
+    /// 自动更新尝试时间，失败后避免每次检查都立刻重试。
+    auto_update_attempts: HashMap<String, u64>,
+    /// 清空 DNS 缓存请求进行中。
+    pub(crate) dns_cache_busy: bool,
+    /// 备份导出进行中。
+    pub(crate) backup_export_busy: bool,
+    /// 备份导入进行中。
+    pub(crate) backup_import_busy: bool,
+    /// 等待确认覆盖的备份。
+    pub(crate) confirm_restore: Option<BackupFile>,
+    /// 日志导出进行中。
+    pub(crate) log_export_busy: bool,
     /// 端口是否处于编辑模式（常态显示当前值，编辑时显示输入框与保存行）。
     pub(crate) ports_editing: bool,
     port_focus: bool,
@@ -438,7 +506,8 @@ impl Myhomo {
                 .folding(false)
                 .auto_close(false)
                 .smart_indent(false)
-                .searchable(false);
+                .searchable(false)
+                .soft_wrap(settings.editor_line_wrap);
             state.set_highlighter_factory(crate::yaml::highlighter_factory(), cx);
             state
         });
@@ -460,6 +529,53 @@ impl Myhomo {
         });
         let controller_port_input = cx.new(|cx| {
             InputState::new(window, cx).default_value(settings.controller_port.to_string())
+        });
+        let secret_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.secret.clone())
+        });
+        let test_url_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.test_url.clone())
+        });
+        let test_timeout_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.delay_timeout_ms.to_string())
+        });
+        let conns_query = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("搜索目标、进程、规则或节点")
+        });
+        let bypass_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.system_proxy_bypass.clone())
+        });
+        let tun_mtu_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.tun_mtu.to_string())
+        });
+        let tun_udp_timeout_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.tun_udp_timeout.to_string())
+        });
+        let tun_dns_hijack_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.tun_dns_hijack.clone())
+        });
+        let tun_exclude_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(settings.tun_route_exclude_address.clone())
+        });
+        let dns_nameserver_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.dns_nameserver.clone())
+        });
+        let dns_fallback_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.dns_fallback.clone())
+        });
+        let dns_proxy_ns_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(settings.dns_proxy_server_nameserver.clone())
+        });
+        let dns_fake_ip_range_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.dns_fake_ip_range.clone())
+        });
+        let dns_fake_ip_filter_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.dns_fake_ip_filter.clone())
+        });
+        let auto_update_hours_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value("24")
         });
 
         let (tx, rx) = async_channel::unbounded::<CoreEvent>();
@@ -523,6 +639,7 @@ impl Myhomo {
                     _ => {}
                 },
             ),
+            cx.observe(&conns_query, |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |this, window, cx| {
                 // The system's dark or light matters only while followed.
                 if this.settings.follow_system {
@@ -554,9 +671,41 @@ impl Myhomo {
             logs_query,
             logs_hide_query,
             logs_limit_input,
+            conns_query,
             group_options_open: false,
             mixed_port_input,
             controller_port_input,
+            secret_input,
+            test_url_input,
+            test_timeout_input,
+            test_editing: false,
+            test_focus: false,
+            test_error: None,
+            log_level_open: false,
+            bypass_input,
+            bypass_error: None,
+            tun_mtu_input,
+            tun_udp_timeout_input,
+            tun_dns_hijack_input,
+            tun_exclude_input,
+            tun_error: None,
+            dns_mode_open: false,
+            dns_nameserver_input,
+            dns_fallback_input,
+            dns_proxy_ns_input,
+            dns_fake_ip_range_input,
+            dns_fake_ip_filter_input,
+            dns_error: None,
+            auto_update_dialog: None,
+            auto_update_enabled: false,
+            auto_update_hours_input,
+            auto_update_error: None,
+            auto_update_attempts: HashMap::new(),
+            dns_cache_busy: false,
+            backup_export_busy: false,
+            backup_import_busy: false,
+            confirm_restore: None,
+            log_export_busy: false,
             ports_editing: false,
             port_focus: false,
             port_error: None,
@@ -644,12 +793,21 @@ impl Myhomo {
         this._subs.push(geom_sub);
         let view = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
-            let _ = view.update(cx, |this, cx| {
-                this.remember_window_bounds(window, cx, true);
-            });
-            // 仅关闭按钮与 Alt+F4 隐藏到托盘；最小化保持普通最小化，退出由托盘菜单或系统注销触发。
-            crate::backend::tray::hide_window(window);
-            false
+            let tray = view
+                .update(cx, |this, cx| {
+                    this.remember_window_bounds(window, cx, true);
+                    this.persist_settings();
+                    this.settings.close_to_tray
+                })
+                .unwrap_or(true);
+            if tray {
+                // 关闭按钮与 Alt+F4 隐藏到托盘；最小化保持普通最小化，退出由托盘菜单或系统注销触发。
+                crate::backend::tray::hide_window(window);
+                false
+            } else {
+                cx.quit();
+                true
+            }
         });
 
         let tray_events = crate::backend::tray::start();
@@ -682,6 +840,87 @@ impl Myhomo {
                 {
                     break;
                 }
+            }
+        })
+        .detach();
+
+        // 开机自启动项记录当前可执行文件路径；升级或移动程序目录后启动时刷新
+        // 一次，静默启动标志也一并同步。
+        if this.settings.auto_launch {
+            let _ = autolaunch::apply(true, this.settings.silent_launch);
+        }
+        if std::env::args().any(|arg| arg == "--silent") {
+            crate::backend::tray::hide_window(window);
+        }
+
+        let hotkey_events = hotkeys::start(this.settings.hotkeys_enabled);
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(action) = hotkey_events.recv().await {
+                match action {
+                    hotkeys::HotkeyAction::ToggleWindow => {
+                        let _ =
+                            cx.update(|window, _| crate::backend::tray::toggle_window(window));
+                    }
+                    hotkeys::HotkeyAction::ToggleKernel => {
+                        if this
+                            .update(cx, |this, cx| {
+                                if this.kernel_running {
+                                    this.stop_kernel();
+                                } else {
+                                    this.start_kernel();
+                                }
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    hotkeys::HotkeyAction::CycleMode => {
+                        if this
+                            .update(cx, |this, cx| {
+                                let next = match this.settings.mode.as_str() {
+                                    "rule" => "global",
+                                    "global" => "direct",
+                                    _ => "rule",
+                                };
+                                this.set_mode(next);
+                                this.show_snackbar(format!("已切换到{}模式", mode_label(next)));
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    hotkeys::HotkeyAction::TestAll => {
+                        if this
+                            .update(cx, |this, cx| this.test_all_groups(cx))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+        })
+        .detach();
+
+        // 订阅自动更新：启动后稍等片刻检查一次，之后每分钟检查到期订阅。
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(5))
+                .await;
+            loop {
+                if this
+                    .update(cx, |this, cx| this.auto_update_tick(cx))
+                    .is_err()
+                {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(60))
+                    .await;
             }
         })
         .detach();
@@ -723,9 +962,14 @@ impl Myhomo {
     }
 
     fn target_scheme(&self, cx: &App) -> Scheme {
-        THEMES[self.theme_place()]
+        let scheme = THEMES[self.theme_place()]
             .0
-            .scheme(self.theme_mode(cx), Contrast::Standard)
+            .scheme(self.theme_mode(cx), Contrast::Standard);
+        if self.settings.pure_black && self.theme_mode(cx) == ThemeMode::Dark {
+            pure_black_scheme(scheme)
+        } else {
+            scheme
+        }
     }
 
     fn prepare_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1219,7 +1463,22 @@ impl Myhomo {
             .map(str::trim)
             .filter(|url| !url.is_empty())
             .map(str::to_owned)
-            .unwrap_or_else(|| DELAY_TEST_URL.to_string())
+            .unwrap_or_else(|| {
+                let url = self.settings.test_url.trim();
+                if url.is_empty() {
+                    DEFAULT_TEST_URL.to_string()
+                } else {
+                    url.to_string()
+                }
+            })
+    }
+
+    fn delay_timeout_ms(&self) -> u32 {
+        if self.settings.delay_timeout_ms == 0 {
+            DEFAULT_DELAY_TIMEOUT_MS
+        } else {
+            self.settings.delay_timeout_ms
+        }
     }
 
     /// 是否有代理组正在测速，或排队等待测速。
@@ -1323,11 +1582,12 @@ impl Myhomo {
         } else {
             self.group_test_url(group)
         };
+        let timeout = self.delay_timeout_ms();
         self.testing_nodes.insert(leaf.clone());
         let tx = self.core.events.clone();
         std::thread::spawn(move || {
             // 超时或失败记为 0：界面显示“超时”，隐藏超时开关据此过滤。
-            let delay = api.proxy_delay(&target, &url, DELAY_TIMEOUT_MS).unwrap_or(0);
+            let delay = api.proxy_delay(&target, &url, timeout).unwrap_or(0);
             send_event(&tx, CoreEvent::NodeDelay { name: leaf, delay });
         });
     }
@@ -1383,6 +1643,7 @@ impl Myhomo {
             return;
         }
         let url = self.group_test_url(&group);
+        let timeout = self.delay_timeout_ms();
         let workers = targets.len().min(GROUP_TEST_WORKERS);
         for leaf in &targets {
             self.testing_nodes.insert(leaf.clone());
@@ -1403,7 +1664,7 @@ impl Myhomo {
                         let Some(name) = next else {
                             break;
                         };
-                        let delay = api.proxy_delay(&name, &url, DELAY_TIMEOUT_MS).unwrap_or(0);
+                        let delay = api.proxy_delay(&name, &url, timeout).unwrap_or(0);
                         if let Ok(mut results) = results.lock() {
                             results.insert(name, delay);
                         }
@@ -1744,6 +2005,11 @@ impl Myhomo {
             self.config_error = None;
         }
         self.profiles.retain(|p| p.id != profile.id);
+        self.auto_update_attempts.remove(&profile.id);
+        if self.auto_update_dialog.as_deref() == Some(profile.id.as_str()) {
+            self.auto_update_dialog = None;
+            self.auto_update_error = None;
+        }
         let _ = save_profiles(&self.core.data_dir, &self.profiles);
         let _ = fs::remove_file(profile.yaml_path(&self.core.data_dir));
         let was_selected = self.settings.selected_profile.as_deref() == Some(profile.id.as_str());
@@ -1761,14 +2027,17 @@ impl Myhomo {
         ));
     }
 
-    /// 进入端口编辑模式：把输入框重置为已保存的端口，并聚焦混合端口。
+    /// 进入端口编辑模式：把输入框重置为已保存的端口与密钥，并聚焦混合端口。
     pub(crate) fn begin_port_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mixed = self.settings.mixed_port.to_string();
         let ctrl = self.settings.controller_port.to_string();
+        let secret = self.settings.secret.clone();
         self.mixed_port_input
             .update(cx, |input, cx| input.set_value(mixed, window, cx));
         self.controller_port_input
             .update(cx, |input, cx| input.set_value(ctrl, window, cx));
+        self.secret_input
+            .update(cx, |input, cx| input.set_value(secret, window, cx));
         self.ports_editing = true;
         self.port_focus = true;
         self.port_error = None;
@@ -1779,10 +2048,13 @@ impl Myhomo {
     pub(crate) fn cancel_port_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mixed = self.settings.mixed_port.to_string();
         let ctrl = self.settings.controller_port.to_string();
+        let secret = self.settings.secret.clone();
         self.mixed_port_input
             .update(cx, |input, cx| input.set_value(mixed, window, cx));
         self.controller_port_input
             .update(cx, |input, cx| input.set_value(ctrl, window, cx));
+        self.secret_input
+            .update(cx, |input, cx| input.set_value(secret, window, cx));
         self.ports_editing = false;
         self.port_error = None;
         cx.notify();
@@ -1796,8 +2068,14 @@ impl Myhomo {
             .value()
             .as_ref()
             .to_string();
+        let secret = self.secret_input.read(cx).value().trim().to_string();
         let mixed = parse_port(&mixed_raw);
         let ctrl = parse_port(&ctrl_raw);
+        if secret.is_empty() || secret.chars().any(char::is_whitespace) {
+            self.port_error = Some("控制密钥不能为空且不能包含空白字符".into());
+            self.show_snackbar("控制密钥不能为空且不能包含空白字符");
+            return;
+        }
         match (mixed, ctrl) {
             (Some(m), Some(c)) if m == c => {
                 self.port_error = Some("混合端口与控制端口不能相同".into());
@@ -1806,19 +2084,24 @@ impl Myhomo {
             (Some(m), Some(c)) => {
                 self.settings.mixed_port = m;
                 self.settings.controller_port = c;
+                self.settings.secret = secret;
                 self.ports_editing = false;
                 self.port_error = None;
                 self.persist_settings();
                 if self.settings.system_proxy {
-                    if let Err(e) = system_proxy::apply(true, m) {
+                    if let Err(e) = system_proxy::apply(
+                        true,
+                        m,
+                        &self.settings.system_proxy_bypass,
+                    ) {
                         self.show_snackbar(format!("更新系统代理端口失败：{e}"));
                     }
                 }
                 if self.kernel_running {
                     self.start_kernel();
-                    self.show_snackbar("端口已保存，正在重启内核…");
+                    self.show_snackbar("端口与密钥已保存，正在重启内核…");
                 } else {
-                    self.show_snackbar("端口已保存，启动内核后生效");
+                    self.show_snackbar("端口与密钥已保存，启动内核后生效");
                 }
             }
             _ => {
@@ -1826,6 +2109,436 @@ impl Myhomo {
                 self.show_snackbar("端口必须是 1024–65535 之间的数字");
             }
         }
+    }
+
+    /// 进入测速设置编辑模式：把输入框重置为已保存的测速链接与超时。
+    pub(crate) fn begin_test_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let url = self.settings.test_url.clone();
+        let timeout = self.settings.delay_timeout_ms.to_string();
+        self.test_url_input
+            .update(cx, |input, cx| input.set_value(url, window, cx));
+        self.test_timeout_input
+            .update(cx, |input, cx| input.set_value(timeout, window, cx));
+        self.test_editing = true;
+        self.test_focus = true;
+        self.test_error = None;
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_test_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let url = self.settings.test_url.clone();
+        let timeout = self.settings.delay_timeout_ms.to_string();
+        self.test_url_input
+            .update(cx, |input, cx| input.set_value(url, window, cx));
+        self.test_timeout_input
+            .update(cx, |input, cx| input.set_value(timeout, window, cx));
+        self.test_editing = false;
+        self.test_error = None;
+        cx.notify();
+    }
+
+    pub(crate) fn apply_test_settings(&mut self, cx: &mut Context<Self>) {
+        let url = self.test_url_input.read(cx).value().trim().to_string();
+        let timeout_raw = self
+            .test_timeout_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let valid_url = reqwest::Url::parse(&url)
+            .ok()
+            .is_some_and(|url| matches!(url.scheme(), "http" | "https"));
+        if !valid_url {
+            self.test_error = Some("请输入有效的 http/https 测速链接".into());
+            self.show_snackbar("请输入有效的 http/https 测速链接");
+            return;
+        }
+        let Some(timeout) = parse_delay_timeout(&timeout_raw) else {
+            self.test_error = Some("超时必须是 500–60000 之间的整数（毫秒）".into());
+            self.show_snackbar("超时必须是 500–60000 之间的整数（毫秒）");
+            return;
+        };
+        self.settings.test_url = url;
+        self.settings.delay_timeout_ms = timeout;
+        self.test_editing = false;
+        self.test_error = None;
+        self.persist_settings();
+        self.show_snackbar("测速设置已保存");
+    }
+
+    fn after_kernel_setting_change(&mut self, message: &str) {
+        self.persist_settings();
+        if self.kernel_running {
+            self.start_kernel();
+            self.show_snackbar(format!("{message}，正在重启内核…"));
+        } else {
+            self.show_snackbar(format!("{message}，启动内核后生效"));
+        }
+    }
+
+    pub(crate) fn set_log_level(&mut self, value: &str) {
+        let value = LOG_LEVELS
+            .iter()
+            .find(|(id, _)| *id == value)
+            .map(|(id, _)| *id)
+            .unwrap_or("info");
+        if self.settings.log_level == value {
+            return;
+        }
+        self.settings.log_level = value.to_string();
+        self.after_kernel_setting_change("日志等级已保存");
+    }
+
+    pub(crate) fn set_ipv6(&mut self, on: bool) {
+        if self.settings.ipv6 == on {
+            return;
+        }
+        self.settings.ipv6 = on;
+        self.after_kernel_setting_change(if on { "IPv6 已开启" } else { "IPv6 已关闭" });
+    }
+
+    pub(crate) fn set_unified_delay(&mut self, on: bool) {
+        if self.settings.unified_delay == on {
+            return;
+        }
+        self.settings.unified_delay = on;
+        self.after_kernel_setting_change(if on { "统一延迟已开启" } else { "统一延迟已关闭" });
+    }
+
+    pub(crate) fn set_tcp_concurrent(&mut self, on: bool) {
+        if self.settings.tcp_concurrent == on {
+            return;
+        }
+        self.settings.tcp_concurrent = on;
+        self.after_kernel_setting_change(if on { "TCP 并发已开启" } else { "TCP 并发已关闭" });
+    }
+
+    pub(crate) fn set_find_process_always(&mut self, on: bool) {
+        if self.settings.find_process_mode_always == on {
+            return;
+        }
+        self.settings.find_process_mode_always = on;
+        self.after_kernel_setting_change(if on {
+            "始终查找进程已开启"
+        } else {
+            "始终查找进程已关闭"
+        });
+    }
+
+    pub(crate) fn set_auto_launch(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.settings.auto_launch == on {
+            return;
+        }
+        match autolaunch::apply(on, self.settings.silent_launch) {
+            Ok(()) => {
+                self.settings.auto_launch = on;
+                self.persist_settings();
+                self.show_snackbar(if on {
+                    "已开启开机自启动"
+                } else {
+                    "已关闭开机自启动"
+                });
+            }
+            Err(error) => self.show_snackbar(format!("设置开机自启动失败：{error}")),
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_silent_launch(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.settings.silent_launch == on {
+            return;
+        }
+        if self.settings.auto_launch {
+            if let Err(error) = autolaunch::apply(true, on) {
+                self.show_snackbar(format!("更新开机启动项失败：{error}"));
+                cx.notify();
+                return;
+            }
+        }
+        self.settings.silent_launch = on;
+        self.persist_settings();
+        self.show_snackbar(if on {
+            "已开启静默启动：开机后直接隐藏到托盘"
+        } else {
+            "已关闭静默启动"
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn set_close_to_tray(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.settings.close_to_tray == on {
+            return;
+        }
+        self.settings.close_to_tray = on;
+        self.persist_settings();
+        self.show_snackbar(if on {
+            "关闭按钮将隐藏到托盘"
+        } else {
+            "关闭按钮将退出应用"
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn set_hotkeys_enabled(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.settings.hotkeys_enabled == on {
+            return;
+        }
+        match hotkeys::set_enabled(on) {
+            Ok(()) => {
+                self.settings.hotkeys_enabled = on;
+                self.persist_settings();
+                self.show_snackbar(if on {
+                    "全局快捷键已开启"
+                } else {
+                    "全局快捷键已关闭"
+                });
+            }
+            Err(error) => self.show_snackbar(format!("设置全局快捷键失败：{error}")),
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_pure_black(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.pure_black == on {
+            return;
+        }
+        self.settings.pure_black = on;
+        self.retheme(window, cx);
+    }
+
+    pub(crate) fn set_editor_line_wrap(
+        &mut self,
+        on: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.editor_line_wrap == on {
+            return;
+        }
+        self.settings.editor_line_wrap = on;
+        self.persist_settings();
+        self.editor_text
+            .update(cx, |state, cx| state.set_soft_wrap(on, window, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn set_editor_font_size(&mut self, value: &str, cx: &mut Context<Self>) {
+        let value = EDITOR_FONT_SIZES
+            .iter()
+            .find(|(id, ..)| *id == value)
+            .map(|(id, ..)| *id)
+            .unwrap_or("standard");
+        if self.settings.editor_font_size == value {
+            return;
+        }
+        self.settings.editor_font_size = value.to_string();
+        self.persist_settings();
+        cx.notify();
+    }
+
+    pub(crate) fn save_proxy_bypass(&mut self, cx: &mut Context<Self>) {
+        let raw = self.bypass_input.read(cx).value().trim().to_string();
+        let items = split_list(&raw);
+        if items.is_empty() {
+            self.bypass_error = Some("排除域名不能为空；可填写默认列表".into());
+            self.show_snackbar("排除域名不能为空");
+            cx.notify();
+            return;
+        }
+        let normalized = items.join(";");
+        self.settings.system_proxy_bypass = normalized.clone();
+        self.bypass_error = None;
+        self.persist_settings();
+        if self.settings.system_proxy {
+            match system_proxy::apply(true, self.settings.mixed_port, &normalized) {
+                Ok(()) => self.show_snackbar("系统代理排除域名已保存并应用"),
+                Err(error) => self.show_snackbar(format!("应用系统代理排除域名失败：{error}")),
+            }
+        } else {
+            self.show_snackbar("系统代理排除域名已保存，开启系统代理时生效");
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_tun_strict_route(&mut self, on: bool) {
+        if self.settings.tun_strict_route == on {
+            return;
+        }
+        self.settings.tun_strict_route = on;
+        self.after_kernel_setting_change(if on {
+            "严格路由已开启"
+        } else {
+            "严格路由已关闭"
+        });
+    }
+
+    pub(crate) fn save_tun_advanced(&mut self, cx: &mut Context<Self>) {
+        let mtu_raw = self.tun_mtu_input.read(cx).value().trim().to_string();
+        let udp_raw = self.tun_udp_timeout_input.read(cx).value().trim().to_string();
+        let hijack_raw = self.tun_dns_hijack_input.read(cx).value().trim().to_string();
+        let exclude_raw = self.tun_exclude_input.read(cx).value().trim().to_string();
+        let Some(mtu) = mtu_raw.parse::<u32>().ok().filter(|v| (1280..=65535).contains(v)) else {
+            self.tun_error = Some("MTU 必须是 1280–65535 之间的整数".into());
+            self.show_snackbar("MTU 必须是 1280–65535 之间的整数");
+            cx.notify();
+            return;
+        };
+        let Some(udp) = udp_raw.parse::<u32>().ok().filter(|v| (1..=86_400).contains(v)) else {
+            self.tun_error = Some("UDP 超时必须是 1–86400 之间的整数（秒）".into());
+            self.show_snackbar("UDP 超时必须是 1–86400 之间的整数（秒）");
+            cx.notify();
+            return;
+        };
+        let hijack = split_list(&hijack_raw);
+        if hijack.is_empty() {
+            self.tun_error = Some("DNS 劫持不能为空，例如 any:53".into());
+            self.show_snackbar("DNS 劫持不能为空，例如 any:53");
+            cx.notify();
+            return;
+        }
+        let exclude = split_list(&exclude_raw);
+        if let Some(bad) = exclude.iter().find(|item| !valid_cidr(item)) {
+            self.tun_error = Some(format!("排除路由地址不是有效的 CIDR：{bad}"));
+            self.show_snackbar(format!("排除路由地址不是有效的 CIDR：{bad}"));
+            cx.notify();
+            return;
+        }
+        self.settings.tun_mtu = mtu;
+        self.settings.tun_udp_timeout = udp;
+        self.settings.tun_dns_hijack = hijack.join(",");
+        self.settings.tun_route_exclude_address = exclude.join(",");
+        self.tun_error = None;
+        self.after_kernel_setting_change("高级 TUN 设置已保存");
+        cx.notify();
+    }
+
+    pub(crate) fn set_dns_override(&mut self, on: bool) {
+        if self.settings.dns_override == on {
+            return;
+        }
+        self.settings.dns_override = on;
+        self.after_kernel_setting_change(if on {
+            "DNS 覆盖已开启"
+        } else {
+            "DNS 覆盖已关闭"
+        });
+    }
+
+    pub(crate) fn set_dns_enhanced_mode(&mut self, value: &str) {
+        let value = if value == "redir-host" {
+            "redir-host"
+        } else {
+            "fake-ip"
+        };
+        if self.settings.dns_enhanced_mode == value {
+            return;
+        }
+        self.settings.dns_enhanced_mode = value.to_string();
+        self.after_kernel_setting_change("DNS 模式已保存");
+    }
+
+    pub(crate) fn save_dns_override(&mut self, cx: &mut Context<Self>) {
+        let nameserver = self.dns_nameserver_input.read(cx).value().trim().to_string();
+        let fallback = self.dns_fallback_input.read(cx).value().trim().to_string();
+        let proxy_ns = self.dns_proxy_ns_input.read(cx).value().trim().to_string();
+        let fake_range = self
+            .dns_fake_ip_range_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let fake_filter = self
+            .dns_fake_ip_filter_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        if !fake_range.is_empty() && !valid_cidr(&fake_range) {
+            self.dns_error = Some("Fake-IP 范围不是有效的 CIDR，例如 198.18.0.1/16".into());
+            self.show_snackbar("Fake-IP 范围不是有效的 CIDR");
+            cx.notify();
+            return;
+        }
+        self.settings.dns_nameserver = nameserver;
+        self.settings.dns_fallback = fallback;
+        self.settings.dns_proxy_server_nameserver = proxy_ns;
+        self.settings.dns_fake_ip_range = fake_range;
+        self.settings.dns_fake_ip_filter = fake_filter;
+        self.dns_error = None;
+        self.after_kernel_setting_change("DNS 覆盖设置已保存");
+        cx.notify();
+    }
+
+    /// 把各输入框重置为已保存的设置（恢复备份后调用）。
+    pub(crate) fn sync_setting_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let values = [
+            (&self.mixed_port_input, self.settings.mixed_port.to_string()),
+            (
+                &self.controller_port_input,
+                self.settings.controller_port.to_string(),
+            ),
+            (&self.secret_input, self.settings.secret.clone()),
+            (&self.test_url_input, self.settings.test_url.clone()),
+            (
+                &self.test_timeout_input,
+                self.settings.delay_timeout_ms.to_string(),
+            ),
+            (
+                &self.bypass_input,
+                self.settings.system_proxy_bypass.clone(),
+            ),
+            (&self.tun_mtu_input, self.settings.tun_mtu.to_string()),
+            (
+                &self.tun_udp_timeout_input,
+                self.settings.tun_udp_timeout.to_string(),
+            ),
+            (
+                &self.tun_dns_hijack_input,
+                self.settings.tun_dns_hijack.clone(),
+            ),
+            (
+                &self.tun_exclude_input,
+                self.settings.tun_route_exclude_address.clone(),
+            ),
+            (
+                &self.dns_nameserver_input,
+                self.settings.dns_nameserver.clone(),
+            ),
+            (&self.dns_fallback_input, self.settings.dns_fallback.clone()),
+            (
+                &self.dns_proxy_ns_input,
+                self.settings.dns_proxy_server_nameserver.clone(),
+            ),
+            (
+                &self.dns_fake_ip_range_input,
+                self.settings.dns_fake_ip_range.clone(),
+            ),
+            (
+                &self.dns_fake_ip_filter_input,
+                self.settings.dns_fake_ip_filter.clone(),
+            ),
+            (
+                &self.logs_hide_query,
+                self.settings.log_hide_regex.clone(),
+            ),
+            (
+                &self.logs_limit_input,
+                self.settings.log_limit.to_string(),
+            ),
+        ];
+        for (input, value) in values {
+            input.update(cx, |input, cx| input.set_value(value, window, cx));
+        }
+        self.editor_text.update(cx, |state, cx| {
+            state.set_soft_wrap(self.settings.editor_line_wrap, window, cx)
+        });
+        self.ports_editing = false;
+        self.test_editing = false;
+        self.port_error = None;
+        self.test_error = None;
+        self.bypass_error = None;
+        self.tun_error = None;
+        self.dns_error = None;
     }
 
     pub(crate) fn set_allow_lan(&mut self, on: bool) {
@@ -1870,7 +2583,7 @@ impl Myhomo {
     }
 
     pub(crate) fn set_system_proxy(&mut self, on: bool) {
-        match system_proxy::apply(on, self.settings.mixed_port) {
+        match system_proxy::apply(on, self.settings.mixed_port, &self.settings.system_proxy_bypass) {
             Ok(()) => {
                 self.settings.system_proxy = on;
                 self.persist_settings();
@@ -1911,6 +2624,335 @@ impl Myhomo {
     pub(crate) fn clear_logs(&mut self, cx: &mut Context<Self>) {
         self.logs.clear();
         cx.notify();
+    }
+
+    pub(crate) fn clear_dns_cache(&mut self, cx: &mut Context<Self>) {
+        if self.dns_cache_busy {
+            return;
+        }
+        let Some(api) = self.core.api() else {
+            self.show_snackbar("内核未运行，无法清空 DNS 缓存");
+            cx.notify();
+            return;
+        };
+        self.dns_cache_busy = true;
+        let tx = self.core.events.clone();
+        std::thread::spawn(move || {
+            let result = api
+                .flush_fakeip_cache()
+                .and_then(|_| api.flush_dns_cache());
+            send_event(
+                &tx,
+                CoreEvent::DnsCacheCleared {
+                    message: result.err(),
+                },
+            );
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn export_backup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.backup_export_busy || self.backup_import_busy {
+            return;
+        }
+        let json = match backup_json(&self.core.data_dir, &self.settings, &self.profiles) {
+            Ok(json) => json,
+            Err(error) => {
+                self.show_snackbar(error);
+                cx.notify();
+                return;
+            }
+        };
+        self.backup_export_busy = true;
+        let owner = window_hwnd(window);
+        let tx = self.core.events.clone();
+        std::thread::spawn(move || {
+            let name = format!("myhomo-backup-{}.json", crate::backend::config::now_unix());
+            let Some(path) = file_dialog::save_backup_file(owner, &name) else {
+                send_event(
+                    &tx,
+                    CoreEvent::BackupExported {
+                        ok: false,
+                        message: String::new(),
+                    },
+                );
+                return;
+            };
+            match fs::write(&path, json) {
+                Ok(()) => send_event(
+                    &tx,
+                    CoreEvent::BackupExported {
+                        ok: true,
+                        message: format!("已导出备份：{}", path.display()),
+                    },
+                ),
+                Err(error) => send_event(
+                    &tx,
+                    CoreEvent::BackupExported {
+                        ok: false,
+                        message: format!("写入备份失败：{error}"),
+                    },
+                ),
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn pick_backup_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.backup_export_busy || self.backup_import_busy {
+            return;
+        }
+        self.backup_import_busy = true;
+        let owner = window_hwnd(window);
+        let tx = self.core.events.clone();
+        std::thread::spawn(move || {
+            let Some(path) = file_dialog::pick_backup_file(owner) else {
+                send_event(
+                    &tx,
+                    CoreEvent::BackupImportReady {
+                        backup: None,
+                        error: None,
+                    },
+                );
+                return;
+            };
+            let result = fs::read_to_string(&path)
+                .map_err(|e| format!("读取备份文件失败：{e}"))
+                .and_then(|text| parse_backup(&text));
+            match result {
+                Ok(backup) => send_event(
+                    &tx,
+                    CoreEvent::BackupImportReady {
+                        backup: Some(backup),
+                        error: None,
+                    },
+                ),
+                Err(error) => send_event(
+                    &tx,
+                    CoreEvent::BackupImportReady {
+                        backup: None,
+                        error: Some(error),
+                    },
+                ),
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn restore_backup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(backup) = self.confirm_restore.take() else {
+            return;
+        };
+        if let Err(error) = apply_backup(&self.core.data_dir, &backup) {
+            self.show_snackbar(format!("恢复备份失败：{error}"));
+            cx.notify();
+            return;
+        }
+        let previous_system_proxy = self.settings.system_proxy;
+        self.settings = backup.settings.clone();
+        self.profiles = backup.profiles.clone();
+        if self
+            .settings
+            .selected_profile
+            .as_deref()
+            .is_some_and(|id| !self.profiles.iter().any(|p| p.id == id))
+        {
+            self.settings.selected_profile = None;
+            self.persist_settings();
+        }
+        if matches!(&self.profiles_view, ProfilesView::Config(id) if !self.profiles.iter().any(|p| &p.id == id))
+        {
+            self.profiles_view = ProfilesView::List;
+        }
+        self.sync_setting_inputs(window, cx);
+        if let Err(error) = autolaunch::apply(self.settings.auto_launch, self.settings.silent_launch) {
+            self.show_snackbar(format!("备份已恢复，但更新开机启动项失败：{error}"));
+        }
+        if self.settings.system_proxy {
+            if let Err(error) = system_proxy::apply(
+                true,
+                self.settings.mixed_port,
+                &self.settings.system_proxy_bypass,
+            ) {
+                self.show_snackbar(format!("备份已恢复，但应用系统代理失败：{error}"));
+            }
+        } else if previous_system_proxy {
+            if let Err(error) =
+                system_proxy::apply(false, self.settings.mixed_port, &self.settings.system_proxy_bypass)
+            {
+                self.show_snackbar(format!("备份已恢复，但关闭系统代理失败：{error}"));
+            }
+        }
+        let _ = hotkeys::set_enabled(self.settings.hotkeys_enabled);
+        self.prepare_theme(window, cx);
+        self.proxies.clear();
+        self.proxies_loaded = false;
+        self.rules.clear();
+        self.rules_loaded = false;
+        self.rule_providers.clear();
+        self.rule_providers_loaded = false;
+        self.proxy_providers.clear();
+        self.proxy_providers_loaded = false;
+        self.delays.clear();
+        self.auto_update_attempts.clear();
+        self.auto_update_dialog = None;
+        self.auto_update_error = None;
+        if self.kernel_running {
+            self.start_kernel();
+            self.show_snackbar("备份已恢复，正在按新设置重启内核…");
+        } else {
+            self.show_snackbar("备份已恢复");
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn export_logs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.log_export_busy {
+            return;
+        }
+        if self.logs.is_empty() {
+            self.show_snackbar("暂无日志可导出");
+            cx.notify();
+            return;
+        }
+        let mut text = self
+            .logs
+            .iter()
+            .rev()
+            .map(crate::pages::logs::log_row_text)
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        text.push_str("\r\n");
+        self.log_export_busy = true;
+        let owner = window_hwnd(window);
+        let tx = self.core.events.clone();
+        std::thread::spawn(move || {
+            let name = format!("myhomo-log-{}.txt", crate::backend::config::now_unix());
+            let Some(path) = file_dialog::save_log_file(owner, &name) else {
+                send_event(
+                    &tx,
+                    CoreEvent::LogExported {
+                        ok: false,
+                        message: String::new(),
+                    },
+                );
+                return;
+            };
+            match fs::write(&path, text) {
+                Ok(()) => send_event(
+                    &tx,
+                    CoreEvent::LogExported {
+                        ok: true,
+                        message: format!("已导出日志：{}", path.display()),
+                    },
+                ),
+                Err(error) => send_event(
+                    &tx,
+                    CoreEvent::LogExported {
+                        ok: false,
+                        message: format!("写入日志失败：{error}"),
+                    },
+                ),
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn open_auto_update_dialog(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(profile) = self.profiles.iter().find(|p| p.id == id).cloned() else {
+            return;
+        };
+        self.auto_update_dialog = Some(id.to_string());
+        self.auto_update_enabled = profile.auto_update;
+        self.auto_update_error = None;
+        let hours = profile.auto_update_interval_hours.max(1).to_string();
+        self.auto_update_hours_input
+            .update(cx, |input, cx| input.set_value(hours, window, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_auto_update_dialog(&mut self, cx: &mut Context<Self>) {
+        self.auto_update_dialog = None;
+        self.auto_update_error = None;
+        cx.notify();
+    }
+
+    pub(crate) fn save_auto_update_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.auto_update_dialog.clone() else {
+            return;
+        };
+        let raw = self
+            .auto_update_hours_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let hours = match raw.parse::<u32>() {
+            Ok(hours) if (1..=720).contains(&hours) => hours,
+            _ => {
+                self.auto_update_error = Some("更新间隔必须是 1–720 之间的整数（小时）".into());
+                cx.notify();
+                return;
+            }
+        };
+        let Some(index) = self.profiles.iter().position(|p| p.id == id) else {
+            self.auto_update_dialog = None;
+            cx.notify();
+            return;
+        };
+        self.profiles[index].auto_update = self.auto_update_enabled;
+        self.profiles[index].auto_update_interval_hours = hours;
+        let name = self.profiles[index].name.clone();
+        let enabled = self.auto_update_enabled;
+        let _ = save_profiles(&self.core.data_dir, &self.profiles);
+        self.auto_update_dialog = None;
+        self.auto_update_error = None;
+        self.auto_update_attempts.remove(&id);
+        self.show_snackbar(if enabled {
+            format!("「{name}」将每 {hours} 小时自动更新")
+        } else {
+            format!("已关闭「{name}」的自动更新")
+        });
+        cx.notify();
+    }
+
+    /// 每分钟检查一次开启了自动更新的远程订阅；到期的逐个排队更新。
+    pub(crate) fn auto_update_tick(&mut self, cx: &mut Context<Self>) {
+        if self.updating_profile.is_some() {
+            return;
+        }
+        let now = crate::backend::config::now_unix();
+        let mut due: Option<usize> = None;
+        for (index, profile) in self.profiles.iter().enumerate() {
+            if profile.is_local() || !profile.auto_update || profile.url.trim().is_empty() {
+                continue;
+            }
+            let interval = u64::from(profile.auto_update_interval_hours.max(1)) * 3600;
+            if profile.updated_at > 0 && now.saturating_sub(profile.updated_at) < interval {
+                continue;
+            }
+            if self
+                .auto_update_attempts
+                .get(&profile.id)
+                .is_some_and(|last| now.saturating_sub(*last) < 300)
+            {
+                continue;
+            }
+            due = Some(index);
+            break;
+        }
+        if let Some(index) = due {
+            let id = self.profiles[index].id.clone();
+            self.auto_update_attempts.insert(id, now);
+            self.update_profile(index);
+            self.show_snackbar("正在自动更新订阅…");
+            cx.notify();
+        }
     }
 
     pub(crate) fn open_data_dir(&self) {
@@ -1984,7 +3026,11 @@ impl Myhomo {
                 self.all_tested.clear();
                 self.load_group_order();
                 if self.settings.system_proxy {
-                    if let Err(e) = system_proxy::apply(true, self.settings.mixed_port) {
+                    if let Err(e) = system_proxy::apply(
+                        true,
+                        self.settings.mixed_port,
+                        &self.settings.system_proxy_bypass,
+                    ) {
                         self.kernel_message = Some(format!("重新应用系统代理失败：{e}"));
                     }
                 }
@@ -2313,6 +3359,7 @@ impl Myhomo {
             }
             CoreEvent::Updated { profile } => {
                 self.updating_profile = None;
+                self.auto_update_attempts.remove(&profile.id);
                 if let Some(existing) = self.profiles.iter_mut().find(|p| p.id == profile.id) {
                     *existing = profile.clone();
                 }
@@ -2335,6 +3382,37 @@ impl Myhomo {
                     self.pending_local_path = Some(path);
                     self.local_error = None;
                     self.local_focus = true;
+                }
+            }
+            CoreEvent::DnsCacheCleared { message } => {
+                self.dns_cache_busy = false;
+                match message {
+                    Some(error) => self.show_snackbar(format!(
+                        "清空 DNS 缓存失败：{}",
+                        truncate(&error, 120)
+                    )),
+                    None => self.show_snackbar("DNS 缓存已清空"),
+                }
+            }
+            CoreEvent::BackupExported { ok, message } => {
+                self.backup_export_busy = false;
+                if ok || !message.is_empty() {
+                    self.show_snackbar(message);
+                }
+            }
+            CoreEvent::BackupImportReady { backup, error } => {
+                self.backup_import_busy = false;
+                if let Some(backup) = backup {
+                    self.confirm_restore = Some(backup);
+                }
+                if let Some(error) = error {
+                    self.show_snackbar(format!("读取备份失败：{}", truncate(&error, 120)));
+                }
+            }
+            CoreEvent::LogExported { ok, message } => {
+                self.log_export_busy = false;
+                if ok || !message.is_empty() {
+                    self.show_snackbar(message);
                 }
             }
         }
@@ -2655,11 +3733,13 @@ impl Myhomo {
                                 ColorRole::ON_SURFACE,
                                 title,
                             ))
-                            .child(text(
-                                TypeRole::BodySmall,
-                                ColorRole::ON_SURFACE_VARIANT,
-                                supporting,
-                            )),
+                            .when(!supporting.is_empty(), |d| {
+                                d.child(text(
+                                    TypeRole::BodySmall,
+                                    ColorRole::ON_SURFACE_VARIANT,
+                                    supporting,
+                                ))
+                            }),
                     )
                     .child(switch)
                     .into_any_element()
@@ -2690,8 +3770,7 @@ impl Myhomo {
             .leading_icon(icon("block", 18., ColorRole::ON_SURFACE_VARIANT))
             .error(hide_error.is_some())
             .supporting_text(
-                hide_error
-                    .unwrap_or_else(|| "空格分隔多个正则条件，全部命中才隐藏。".into()),
+                hide_error.unwrap_or_else(|| "空格分隔多个正则，全部命中时隐藏。".into()),
             )
             .w_full();
         let limit_field = TextField::new("log-limit", &self.logs_limit_input)
@@ -2703,7 +3782,7 @@ impl Myhomo {
             .supporting_text(
                 limit_error
                     .map(str::to_owned)
-                    .unwrap_or_else(|| "超过后自动丢弃最早的日志。".into()),
+                    .unwrap_or_else(|| "超出后丢弃最早的日志".into()),
             )
             .w_full();
         let content = div()
@@ -2728,16 +3807,16 @@ impl Myhomo {
                     .child(text(
                         TypeRole::BodySmall,
                         ColorRole::ON_SURFACE_VARIANT,
-                        "搜索框输入多个词时需全部命中；在词前加减号表示排除。",
+                        "多个词全部命中；词前加减号排除。",
                     ))
                     .child(switch_row(
                         "正则搜索",
-                        "搜索词与排除规则按正则表达式解析。",
+                        "",
                         regex_switch.into_any_element(),
                     ))
                     .child(switch_row(
                         "排除匹配",
-                        "隐藏命中排除规则的日志行。",
+                        "",
                         hide_switch.into_any_element(),
                     ))
                     .child(input_context_menu(
@@ -2767,6 +3846,38 @@ impl Myhomo {
                         self.logs_limit_input.clone(),
                         limit_field,
                     )),
+            )
+            .child(
+                div()
+                    .h(px(1.))
+                    .w_full()
+                    .bg(color(ColorRole::OUTLINE_VARIANT)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(rem(12.))
+                    .child(text(TypeRole::TitleSmall, ColorRole::ON_SURFACE, "导出"))
+                    .child(text(
+                        TypeRole::BodySmall,
+                        ColorRole::ON_SURFACE_VARIANT,
+                        "导出全部保留日志（从早到晚），不受搜索与筛选影响。",
+                    ))
+                    .child(
+                        busy_button(
+                            "export-logs",
+                            ButtonVariant::Outlined,
+                            icon("cloud_download", 18., ColorRole::PRIMARY),
+                            "导出日志",
+                            self.log_export_busy,
+                            cx,
+                        )
+                        .disabled(self.log_export_busy || self.logs.is_empty())
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.export_logs(window, cx);
+                        })),
+                    ),
             );
         Some(
             MaterialSideSheet::new("log-settings-sheet")
@@ -2800,6 +3911,9 @@ impl Myhomo {
                         this.local_open = false;
                         this.confirm_delete = None;
                         this.confirm_uninstall_helper = false;
+                        this.auto_update_dialog = None;
+                        this.auto_update_error = None;
+                        this.confirm_restore = None;
                         this.profile_error = None;
                         this.local_error = None;
                         cx.notify();
@@ -2838,7 +3952,7 @@ impl Myhomo {
                             .child(text(
                                 TypeRole::BodyMedium,
                                 ColorRole::ON_SURFACE_VARIANT,
-                                "只接受 Concord 可加载的 YAML 订阅。导入后会自动选中，内核运行时立即切换。",
+                                "仅支持 Concord 可加载的 YAML 订阅；导入后自动选中。",
                             )),
                     )
                     .action(
@@ -2918,7 +4032,7 @@ impl Myhomo {
                             .child(text(
                                 TypeRole::BodyMedium,
                                 ColorRole::ON_SURFACE_VARIANT,
-                                "支持 Concord 可加载的 YAML 配置（proxies、proxy-providers、proxy-groups）；文件会复制到 myhomo 数据目录，导入后自动选中。",
+                                "仅支持 Concord 可加载的 YAML 配置；导入后复制到数据目录并选中。",
                             )),
                     )
                     .action(
@@ -2977,13 +4091,131 @@ impl Myhomo {
                     ),
             )
             .into_any_element()
+        } else if let Some(id) = self.auto_update_dialog.clone() {
+            let Some(profile) = self.profiles.iter().find(|p| p.id == id).cloned() else {
+                return None;
+            };
+            let enable = MaterialSwitch::new("auto-update-enabled", "自动更新")
+                .icons(SwitchIcons::Both)
+                .checked(self.auto_update_enabled)
+                .on_change(cx.listener(|this, on: &bool, _, cx| {
+                    this.auto_update_enabled = *on;
+                    this.auto_update_error = None;
+                    cx.notify();
+                }));
+            let hours_field = TextField::new("auto-update-hours", &self.auto_update_hours_input)
+                .variant(TextFieldVariant::Outlined)
+                .density(TextFieldDensity::Compact)
+                .label("更新间隔（小时）")
+                .input_type(TextFieldInputType::Number)
+                .error(self.auto_update_error.is_some())
+                .supporting_text(
+                    self.auto_update_error
+                        .clone()
+                        .unwrap_or_else(|| "1–720 小时；按上次更新时间计算。".into()),
+                )
+                .w_full();
+            framed(
+                MaterialDialog::new("auto-update-dialog")
+                    .icon(icon("sync", 24., ColorRole::PRIMARY))
+                    .headline(format!("自动更新 · {}", profile.name))
+                    .width(480.)
+                    .content(
+                        div()
+                            .px(rem(24.))
+                            .pt(rem(8.))
+                            .flex()
+                            .flex_col()
+                            .gap(rem(14.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(rem(12.))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(rem(2.))
+                                            .child(text(
+                                                TypeRole::BodyLarge,
+                                                ColorRole::ON_SURFACE,
+                                                "启用自动更新",
+                                            ))
+                                            .child(text(
+                                                TypeRole::BodySmall,
+                                                ColorRole::ON_SURFACE_VARIANT,
+                                                "到期自动重新拉取；失败约 5 分钟后重试。",
+                                            )),
+                                    )
+                                    .child(enable),
+                            )
+                            .child(input_context_menu(
+                                "input-menu-auto-update-hours",
+                                self.auto_update_hours_input.clone(),
+                                hours_field,
+                            )),
+                    )
+                    .action(
+                        material_button("auto-update-cancel", ButtonVariant::Text)
+                            .label("取消")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.cancel_auto_update_dialog(cx);
+                            })),
+                    )
+                    .action(
+                        material_button("auto-update-save", ButtonVariant::Filled)
+                            .label("保存")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.save_auto_update_dialog(cx);
+                            })),
+                    ),
+            )
+            .into_any_element()
+        } else if let Some(backup) = self.confirm_restore.clone() {
+            let local_files = backup
+                .profiles
+                .iter()
+                .filter(|profile| profile.is_local())
+                .count();
+            let detail = format!(
+                "将用备份覆盖当前设置、订阅列表与本地配置文件（{} 个订阅、{} 个本地配置），并立即作用于内核；此操作不可撤销。",
+                backup.profiles.len(),
+                local_files
+            );
+            framed(
+                MaterialDialog::new("restore-backup-dialog")
+                    .icon(icon("restart_alt", 24., ColorRole::ERROR))
+                    .headline("恢复备份？")
+                    .supporting_text(detail)
+                    .width(460.)
+                    .action(
+                        material_button("restore-backup-cancel", ButtonVariant::Text)
+                            .label("取消")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.confirm_restore = None;
+                                cx.notify();
+                            })),
+                    )
+                    .action(
+                        material_button("restore-backup-confirm", ButtonVariant::Filled)
+                            .tone(ButtonTone::Danger)
+                            .label("恢复")
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.restore_backup(window, cx);
+                            })),
+                    ),
+            )
+            .into_any_element()
         } else if self.confirm_uninstall_helper {
             framed(
                 MaterialDialog::new("uninstall-helper-dialog")
                     .icon(icon("delete", 24., ColorRole::ERROR))
                     .headline("卸载 Helper 服务？")
                     .supporting_text(
-                        "TUN 模式会随之关闭，由 Helper 托管的内核会停止。之后需要时可以重新安装，再授权一次即可。",
+                        "将关闭 TUN 并停止托管的内核，可稍后重新安装。",
                     )
                     .width(440.)
                     .action(
@@ -3026,6 +4258,43 @@ impl Myhomo {
 
 fn parse_port(value: &str) -> Option<u16> {
     value.trim().parse::<u16>().ok().filter(|p| *p >= 1024)
+}
+
+fn parse_delay_timeout(value: &str) -> Option<u32> {
+    value
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|ms| (500..=60_000).contains(ms))
+}
+
+/// 校验一个 IPv4/IPv6 CIDR，如 `192.168.0.0/16` 或 `fc00::/7`。
+fn valid_cidr(value: &str) -> bool {
+    let Some((address, prefix)) = value.trim().split_once('/') else {
+        return false;
+    };
+    let Ok(address) = address.parse::<std::net::IpAddr>() else {
+        return false;
+    };
+    let Ok(prefix) = prefix.parse::<u8>() else {
+        return false;
+    };
+    match address {
+        std::net::IpAddr::V4(_) => prefix <= 32,
+        std::net::IpAddr::V6(_) => prefix <= 128,
+    }
+}
+
+/// 深色模式下的纯黑配色：只覆盖背景类角色，前景色与强调色保持主题原样。
+pub(crate) fn pure_black_scheme(scheme: Scheme) -> Scheme {
+    use gpui_kit_material::color::Color;
+    scheme
+        .with_role(ColorRole::SURFACE, Color::hex(0x000000))
+        .with_role(ColorRole::SURFACE_CONTAINER, Color::hex(0x000000))
+        .with_role(ColorRole::SURFACE_CONTAINER_LOWEST, Color::hex(0x080808))
+        .with_role(ColorRole::SURFACE_CONTAINER_LOW, Color::hex(0x0d0d0d))
+        .with_role(ColorRole::SURFACE_CONTAINER_HIGH, Color::hex(0x141414))
+        .with_role(ColorRole::SURFACE_CONTAINER_HIGHEST, Color::hex(0x1c1c1c))
 }
 
 #[cfg(windows)]
@@ -3096,6 +4365,13 @@ impl Render for Myhomo {
         if self.port_focus {
             self.port_focus = false;
             let input = self.mixed_port_input.clone();
+            window.on_next_frame(move |window, cx| {
+                input.update(cx, |state, cx| state.focus(window, cx));
+            });
+        }
+        if self.test_focus {
+            self.test_focus = false;
+            let input = self.test_url_input.clone();
             window.on_next_frame(move |window, cx| {
                 input.update(cx, |state, cx| state.focus(window, cx));
             });

@@ -22,6 +22,14 @@ pub struct ReleaseAsset {
     pub sha256: String,
 }
 
+#[derive(Clone, Debug, Default, Deserialize)]
+struct PlatformAssets {
+    #[serde(default)]
+    installer: Option<ReleaseAsset>,
+    #[serde(default)]
+    portable: Option<ReleaseAsset>,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 struct UpdateManifest {
     version: String,
@@ -32,6 +40,8 @@ struct UpdateManifest {
     installer: Option<ReleaseAsset>,
     #[serde(default)]
     portable: Option<ReleaseAsset>,
+    #[serde(default)]
+    linux: Option<PlatformAssets>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -136,6 +146,18 @@ fn request_error(what: &str, error: reqwest::Error) -> String {
     }
 }
 
+fn platform_assets(
+    manifest: &UpdateManifest,
+    target_os: &str,
+) -> (Option<ReleaseAsset>, Option<ReleaseAsset>) {
+    if target_os == "linux" {
+        if let Some(linux) = manifest.linux.as_ref() {
+            return (linux.installer.clone(), linux.portable.clone());
+        }
+    }
+    (manifest.installer.clone(), manifest.portable.clone())
+}
+
 fn info_from_manifest(manifest: UpdateManifest, current: &str) -> Result<UpdateInfo, String> {
     let latest = normalize_version(&manifest.version)
         .ok_or_else(|| format!("更新清单中的版本号无效：{}", manifest.version.trim()))?;
@@ -145,8 +167,14 @@ fn info_from_manifest(manifest: UpdateManifest, current: &str) -> Result<UpdateI
     if !is_trusted_release_url(&release_url) {
         return Err("更新清单中的发布地址无效".into());
     }
-    validate_asset(manifest.installer.as_ref(), "安装包")?;
-    validate_asset(manifest.portable.as_ref(), "便携包")?;
+    let target_os = if cfg!(target_os = "linux") {
+        "linux"
+    } else {
+        "windows"
+    };
+    let (installer, portable) = platform_assets(&manifest, target_os);
+    validate_asset(installer.as_ref(), "安装包")?;
+    validate_asset(portable.as_ref(), "便携包")?;
     let is_newer = compare_versions(&latest, &current) == Some(Ordering::Greater);
     let tag = manifest.tag.trim();
     Ok(UpdateInfo {
@@ -158,8 +186,8 @@ fn info_from_manifest(manifest: UpdateManifest, current: &str) -> Result<UpdateI
         },
         is_newer,
         release_url,
-        installer: manifest.installer,
-        portable: manifest.portable,
+        installer,
+        portable,
     })
 }
 
@@ -367,6 +395,7 @@ mod tests {
                 sha256: "a".repeat(64),
             }),
             portable: None,
+            linux: None,
         };
         let info = info_from_manifest(manifest, "0.1.3").unwrap();
         assert!(info.is_newer);
@@ -379,6 +408,7 @@ mod tests {
             release_url: "https://github.com/YRSB/myhomo/releases".into(),
             installer: None,
             portable: None,
+            linux: None,
         };
         let info = info_from_manifest(same, "0.1.3").unwrap();
         assert!(!info.is_newer);
@@ -390,6 +420,7 @@ mod tests {
             release_url: "https://example.com/release".into(),
             installer: None,
             portable: None,
+            linux: None,
         };
         assert!(info_from_manifest(bad_url, "0.1.3").is_err());
 
@@ -402,8 +433,31 @@ mod tests {
                 sha256: "xyz".into(),
             }),
             portable: None,
+            linux: None,
         };
         assert!(info_from_manifest(bad_hash, "0.1.3").is_err());
+
+        let manifest = UpdateManifest {
+            version: "0.2.0".into(),
+            tag: "v0.2.0".into(),
+            release_url: "https://github.com/YRSB/myhomo/releases/tag/v0.2.0".into(),
+            installer: None,
+            portable: None,
+            linux: Some(PlatformAssets {
+                installer: None,
+                portable: Some(ReleaseAsset {
+                    name: "myhomo-portable-0.2.0-linux-x64.tar.gz".into(),
+                    sha256: "b".repeat(64),
+                }),
+            }),
+        };
+        let (_, linux_portable) = platform_assets(&manifest, "linux");
+        assert_eq!(
+            linux_portable.unwrap().name,
+            "myhomo-portable-0.2.0-linux-x64.tar.gz"
+        );
+        let (_, windows_portable) = platform_assets(&manifest, "windows");
+        assert!(windows_portable.is_none());
     }
 
     #[test]

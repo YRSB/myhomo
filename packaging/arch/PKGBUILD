@@ -1,0 +1,47 @@
+# Maintainer: myhomo
+pkgname=myhomo
+pkgver=0.1.4
+pkgrel=1
+pkgdesc="Concord desktop console built with GPUI and Material 3"
+arch=('x86_64')
+url="https://github.com/YRSB/myhomo"
+license=('custom')
+depends=(
+  'glibc'
+  'gcc-libs'
+  'openssl'
+  'libxkbcommon'
+  'libxkbcommon-x11'
+  'libxcb'
+  'zlib'
+  'zstd'
+  'brotli'
+)
+optdepends=(
+  'vulkan-icd-loader: Vulkan 渲染'
+  'libglvnd: OpenGL 渲染'
+  'xdg-desktop-portal: 文件选择对话框'
+  'zenity: 文件选择对话框回退'
+  'kdialog: KDE 文件选择对话框回退'
+  'polkit: 通过 pkexec 授权内核创建 TUN 网卡'
+  'noto-fonts-cjk: 中文界面字体回退'
+)
+options=('!strip' '!debug')
+source=(
+  'myhomo'
+  'concord'
+  'myhomo.desktop'
+  'myhomo.svg'
+)
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP')
+
+_kernel_fingerprint=0000000000000000
+
+package() {
+  install -Dm755 "$srcdir/myhomo" "$pkgdir/opt/myhomo/myhomo"
+  install -Dm755 "$srcdir/concord" "$pkgdir/opt/myhomo/bin/concord-${_kernel_fingerprint}"
+  install -Dm644 "$srcdir/myhomo.desktop" "$pkgdir/usr/share/applications/myhomo.desktop"
+  install -Dm644 "$srcdir/myhomo.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/myhomo.svg"
+  install -d "$pkgdir/usr/bin"
+  ln -s /opt/myhomo/myhomo "$pkgdir/usr/bin/myhomo"
+}

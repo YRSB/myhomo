@@ -6,15 +6,13 @@
 //! from the GPUI application makes the service executable small and avoids
 //! shipping the full desktop binary twice.
 
-mod backend {
-    #[path = "../../backend/build_info.rs"]
-    pub mod build_info;
-    #[path = "../../backend/helper.rs"]
-    pub mod helper;
-}
+#[path = "../backend/build_info.rs"]
+pub mod build_info;
+#[path = "../backend/helper.rs"]
+pub mod helper;
 
 fn main() {
-    if let Some(code) = backend::helper::try_run_cli() {
+    if let Some(code) = helper::try_run_cli() {
         std::process::exit(code);
     }
     std::process::exit(2);

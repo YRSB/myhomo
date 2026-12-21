@@ -21,6 +21,26 @@ use ui::TITLE_BAR_HEIGHT;
 /// the rail's six destinations under its button.
 const MIN_WINDOW: (f32, f32) = (720., 620.);
 
+/// `gpui-component` client-side decoration shadow inset on Linux (`SHADOW_SIZE`).
+#[cfg(target_os = "linux")]
+const LINUX_WINDOW_SHADOW: f32 = 20.0;
+
+#[cfg(target_os = "linux")]
+fn x11_display_available() -> bool {
+    std::env::var_os("DISPLAY").is_some_and(|value| !value.is_empty())
+}
+
+/// Linux 默认走 X11（通常是 XWayland）：原生 Wayland 的 xdg-shell 不允许应用
+/// 恢复窗口位置。设置 `MYHOMO_BACKEND=wayland` 可强制使用原生 Wayland；
+/// 没有 `DISPLAY` 时自动回退到 Wayland。
+#[cfg(target_os = "linux")]
+fn use_wayland_backend() -> bool {
+    if std::env::var("MYHOMO_BACKEND").is_ok_and(|value| value.eq_ignore_ascii_case("wayland")) {
+        return true;
+    }
+    !x11_display_available()
+}
+
 /// 上次保存的窗口位置与大小，以及所在显示器；第一次启动时居中。
 /// 保存的窗口若已不在任何显示器范围内，就收回最近的显示器里，避免打开后找不到窗口。
 fn restored_window_bounds(settings: &Settings, cx: &App) -> (WindowBounds, Option<DisplayId>) {
@@ -36,6 +56,22 @@ fn restored_window_bounds(settings: &Settings, cx: &App) -> (WindowBounds, Optio
     if ![x, y, width, height].iter().all(|value| value.is_finite()) {
         return (WindowBounds::Windowed(default_bounds()), None);
     }
+    #[cfg(target_os = "linux")]
+    let (x, y, width, height) = if use_wayland_backend() {
+        // Wayland 的 position 由合成器决定，忽略即可；保存的宽高就是外层 surface 尺寸。
+        (x, y, width, height)
+    } else {
+        // X11 上 gpui-component 通过 `_GTK_FRAME_EXTENTS` 声明四周 20px 阴影，
+        // 窗口管理器会把请求尺寸视为可见窗口尺寸并向外扩 40px；而保存的
+        // `window_bounds()` 是可见原点 + 外层尺寸，恢复时需还原为请求尺寸，
+        // 否则每次启动宽高都会增加 40px。GPUI 的 X11 创建路径还会给 x 加 2px。
+        (
+            x - 2.0,
+            y,
+            width - 2.0 * LINUX_WINDOW_SHADOW,
+            height - 2.0 * LINUX_WINDOW_SHADOW,
+        )
+    };
     let width = width.max(MIN_WINDOW.0);
     let height = height.max(MIN_WINDOW.1);
     let saved = Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
@@ -90,7 +126,23 @@ fn main() {
         std::process::exit(code);
     }
 
-    gpui_kit::application()
+    #[cfg(target_os = "linux")]
+    let application = {
+        let application = gpui_kit::application();
+        if use_wayland_backend() {
+            application
+        } else {
+            // 只把 X11 显示提供给 GPUI，让它优先连接 XWayland/X11；进程环境
+            // 中的 WAYLAND_DISPLAY 保持不变，文件对话框等子进程仍可正常使用。
+            let mut environment = gpui_kit::GraphicalEnvironment::detect();
+            environment.wayland_display = None;
+            application.with_windowing(gpui_kit::WindowingRequest::Windowed(environment))
+        }
+    };
+    #[cfg(not(target_os = "linux"))]
+    let application = gpui_kit::application();
+
+    application
         .with_assets(Assets::new())
         .run(|cx| {
             gpui_kit::init(cx);
@@ -125,9 +177,15 @@ fn main() {
             };
             theme::init_component_theme(scheme, 1.0, cx);
             app::sync_component_highlight_theme(cx);
+            // gpui-component 的 Root/WindowBorder 用 window_radius 决定客户端装饰的
+            // 圆角；默认 0，Linux 上显式设为与 Material 大组件一致的大圆角。
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            gpui_kit::component::Theme::update(cx, |theme| {
+                theme.window_radius = px(12.);
+            });
 
             let (window_bounds, display_id) = restored_window_bounds(&settings, cx);
-            let window_options = WindowOptions {
+            let mut window_options = WindowOptions {
                 window_bounds: Some(window_bounds),
                 display_id,
                 window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
@@ -138,6 +196,12 @@ fn main() {
                     cx,
                 )
             };
+            // 客户端装饰的阴影和圆角需要透明表面；X11 后端据此选择 ARGB visual。
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            {
+                window_options.window_background =
+                    gpui_kit::WindowBackgroundAppearance::Transparent;
+            }
             gpui_kit::open_window(window_options, cx, move |window, cx| {
                 window.set_rem_size(px(BASE_PX));
                 cx.new(|cx| Myhomo::new(window, cx))

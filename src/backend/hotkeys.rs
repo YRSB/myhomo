@@ -1,8 +1,9 @@
-//! 应用级全局快捷键（Windows `RegisterHotKey`）。
+//! 应用级全局快捷键：Windows 使用 `RegisterHotKey`，Linux 通过 X11（XGrabKey，
+//! 仅 X11/XWayland）注册。
 //!
 //! 固定注册一组三修饰键组合，避免与系统或其他应用的常见快捷键冲突：
 //! `Ctrl+Alt+Shift+H` 显示/隐藏主窗口、`P` 启动/停止内核、`M` 切换出站模式、
-//! `D` 全部测速。消息窗口运行在独立线程上，命中后通过通道发回 GPUI 主线程。
+//! `D` 全部测速。事件由独立线程接收后通过通道发回 GPUI 主线程。
 
 /// 全局快捷键触发的动作。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,6 +15,12 @@ pub enum HotkeyAction {
 }
 
 /// 设置页展示的快捷键说明。
+#[cfg(target_os = "linux")]
+pub const HOTKEY_HELP: &str =
+    "Ctrl+Alt+Shift+H 显示/隐藏窗口 · P 启动/停止内核 · M 切换出站模式 · D 全部测速（仅 X11/XWayland）";
+
+/// 设置页展示的快捷键说明。
+#[cfg(not(target_os = "linux"))]
 pub const HOTKEY_HELP: &str =
     "Ctrl+Alt+Shift+H 显示/隐藏窗口 · P 启动/停止内核 · M 切换出站模式 · D 全部测速";
 
@@ -199,7 +206,86 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod imp {
+    use std::sync::{Mutex, OnceLock};
+
+    use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+    use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+
+    use super::HotkeyAction;
+
+    static MANAGER: Mutex<Option<GlobalHotKeyManager>> = Mutex::new(None);
+    static LISTENER: OnceLock<()> = OnceLock::new();
+
+    fn bindings() -> [(HotKey, HotkeyAction); 4] {
+        let modifiers = Some(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SHIFT);
+        [
+            (HotKey::new(modifiers, Code::KeyH), HotkeyAction::ToggleWindow),
+            (HotKey::new(modifiers, Code::KeyP), HotkeyAction::ToggleKernel),
+            (HotKey::new(modifiers, Code::KeyM), HotkeyAction::CycleMode),
+            (HotKey::new(modifiers, Code::KeyD), HotkeyAction::TestAll),
+        ]
+    }
+
+    pub fn start(enabled: bool) -> async_channel::Receiver<HotkeyAction> {
+        let (sender, receiver) = async_channel::unbounded();
+        LISTENER.get_or_init(|| {
+            let _ = std::thread::Builder::new()
+                .name("myhomo-hotkeys".into())
+                .spawn(move || {
+                    let bindings = bindings();
+                    while let Ok(event) = GlobalHotKeyEvent::receiver().recv() {
+                        if event.state() != HotKeyState::Pressed {
+                            continue;
+                        }
+                        if let Some((_, action)) =
+                            bindings.iter().find(|(hotkey, _)| hotkey.id() == event.id())
+                        {
+                            let _ = sender.try_send(*action);
+                        }
+                    }
+                });
+        });
+        if enabled {
+            let _ = set_enabled(true);
+        }
+        receiver
+    }
+
+    pub fn set_enabled(enabled: bool) -> Result<(), String> {
+        if !enabled {
+            if let Ok(mut slot) = MANAGER.lock() {
+                *slot = None;
+            }
+            return Ok(());
+        }
+        if std::env::var_os("DISPLAY").is_none() {
+            return Err("当前为纯 Wayland 会话（无 X11 DISPLAY），暂不支持全局快捷键".into());
+        }
+        let mut slot = MANAGER
+            .lock()
+            .map_err(|_| "全局快捷键状态锁已损坏".to_string())?;
+        if slot.is_some() {
+            return Ok(());
+        }
+        let manager =
+            GlobalHotKeyManager::new().map_err(|error| format!("初始化全局快捷键失败：{error}"))?;
+        for (hotkey, _) in bindings() {
+            manager
+                .register(hotkey)
+                .map_err(|error| format!("注册全局快捷键失败：{error}"))?;
+        }
+        *slot = Some(manager);
+        Ok(())
+    }
+
+    pub fn shutdown() {
+        let _ = set_enabled(false);
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 mod imp {
     use super::HotkeyAction;
 

@@ -91,7 +91,7 @@ mod imp {
     use std::time::{Duration, Instant};
 
     use super::{HelperProbe, HelperRequest, HelperResponse, HelperStatus, SERVICE_NAME};
-    use crate::backend::build_info::{
+    use super::super::build_info::{
         HELPER_EXE_FILENAME, HELPER_IDENTITY, bundled_kernel_size, kernel_sidecar_filename,
     };
     use windows_service::service::{
@@ -1428,7 +1428,184 @@ mod imp {
 
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod imp {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    use super::super::build_info::{data_dir, kernel_sidecar_filename};
+    use super::{HelperProbe, HelperStatus};
+
+    /// CAP_NET_ADMIN：创建 TUN 网卡与修改路由所需的能力位。
+    const CAP_NET_ADMIN_BIT: u32 = 12;
+    const CAP_SPEC: &str = "cap_net_admin,cap_net_raw+ep";
+
+    fn kernel_path(data_dir_override: Option<&Path>) -> Result<PathBuf, String> {
+        let file_name = kernel_sidecar_filename();
+        let mut candidates = Vec::with_capacity(3);
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                candidates.push(dir.join("bin").join(&file_name));
+            }
+        }
+        if let Some(dir) = data_dir_override {
+            candidates.push(dir.join("bin").join(&file_name));
+        }
+        let fallback = data_dir().join("bin").join(&file_name);
+        if !candidates.contains(&fallback) {
+            candidates.push(fallback);
+        }
+        candidates
+            .into_iter()
+            .find(|path| path.is_file())
+            .ok_or_else(|| {
+                format!(
+                    "未找到内核文件 bin/{file_name}；请先启动一次内核或使用完整安装包"
+                )
+            })
+    }
+
+    fn has_tun_caps(path: &Path) -> bool {
+        let Ok(path_c) = CString::new(path.as_os_str().as_bytes()) else {
+            return false;
+        };
+        let Ok(name) = CString::new("security.capability") else {
+            return false;
+        };
+        let mut buf = [0u8; 24];
+        let len = unsafe {
+            libc::getxattr(
+                path_c.as_ptr(),
+                name.as_ptr(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+            )
+        };
+        if len < 8 {
+            return false;
+        }
+        let magic = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+        let revision = magic & 0xff00_0000;
+        if !matches!(revision, 0x0100_0000 | 0x0200_0000 | 0x0300_0000) {
+            return false;
+        }
+        let effective = magic & 1 != 0;
+        if !effective {
+            return false;
+        }
+        let permitted = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
+        permitted & (1 << CAP_NET_ADMIN_BIT) != 0
+    }
+
+    fn find_program(name: &str) -> Option<PathBuf> {
+        let path = std::env::var_os("PATH")?;
+        std::env::split_paths(&path)
+            .map(|dir| dir.join(name))
+            .find(|candidate| candidate.is_file())
+    }
+
+    fn setcap(path: &Path, remove: bool) -> Result<(), String> {
+        let tool = find_program("setcap").ok_or_else(|| {
+            format!(
+                "未找到 setcap（请安装 libcap），或手动执行：sudo setcap {CAP_SPEC} {}",
+                path.display()
+            )
+        })?;
+        let mut args: Vec<String> = vec![tool.to_string_lossy().into_owned()];
+        if remove {
+            args.push("-r".into());
+        } else {
+            args.push(CAP_SPEC.into());
+        }
+        args.push(path.to_string_lossy().into_owned());
+        let output = Command::new("pkexec")
+            .args(&args)
+            .output()
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    format!(
+                        "未找到 pkexec（请安装 polkit），或手动执行：sudo setcap {CAP_SPEC} {}",
+                        path.display()
+                    )
+                } else {
+                    format!("调用 pkexec 失败：{error}")
+                }
+            })?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let detail = stderr.trim();
+            Err(format!(
+                "pkexec setcap 失败（{}）{}",
+                output.status,
+                if detail.is_empty() {
+                    String::new()
+                } else {
+                    format!("：{detail}")
+                }
+            ))
+        }
+    }
+
+    pub fn try_run_cli() -> Option<i32> {
+        None
+    }
+
+    pub fn probe() -> HelperProbe {
+        let ready = kernel_path(None)
+            .map(|path| has_tun_caps(&path))
+            .unwrap_or(false);
+        HelperProbe {
+            ready,
+            current: ready,
+        }
+    }
+
+    pub fn authorize(data_dir: &Path) -> Result<(), String> {
+        let path = kernel_path(Some(data_dir))?;
+        setcap(&path, false)?;
+        if has_tun_caps(&path) {
+            Ok(())
+        } else {
+            Err(format!(
+                "授权后仍未检测到内核 TUN 权限：{}（请确认文件能力已写入）",
+                path.display()
+            ))
+        }
+    }
+
+    pub fn uninstall() -> Result<(), String> {
+        let Ok(path) = kernel_path(None) else {
+            return Ok(());
+        };
+        if !has_tun_caps(&path) {
+            return Ok(());
+        }
+        setcap(&path, true)?;
+        if has_tun_caps(&path) {
+            Err("移除内核 TUN 权限失败".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn start_kernel() -> Result<u32, String> {
+        Err("Linux 下内核由应用直接启动".into())
+    }
+
+    pub fn stop_kernel() -> Result<(), String> {
+        Err("Linux 下内核由应用直接启动".into())
+    }
+
+    pub fn status() -> Result<HelperStatus, String> {
+        Err("Linux 下没有独立的 Helper 服务".into())
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 mod imp {
     use std::path::Path;
 
@@ -1443,23 +1620,23 @@ mod imp {
     }
 
     pub fn authorize(_data_dir: &Path) -> Result<(), String> {
-        Err("仅 Windows 支持 Helper 服务".into())
+        Err("当前平台不支持 TUN Helper".into())
     }
 
     pub fn uninstall() -> Result<(), String> {
-        Err("仅 Windows 支持 Helper 服务".into())
+        Err("当前平台不支持 TUN Helper".into())
     }
 
     pub fn start_kernel() -> Result<u32, String> {
-        Err("仅 Windows 支持 Helper 服务".into())
+        Err("当前平台不支持 TUN Helper".into())
     }
 
     pub fn stop_kernel() -> Result<(), String> {
-        Err("仅 Windows 支持 Helper 服务".into())
+        Err("当前平台不支持 TUN Helper".into())
     }
 
     pub fn status() -> Result<HelperStatus, String> {
-        Err("仅 Windows 支持 Helper 服务".into())
+        Err("当前平台不支持 TUN Helper".into())
     }
 }
 
@@ -1477,18 +1654,22 @@ mod tests {
 
     #[test]
     fn helper_identity_tracks_kernel_fingerprint() {
-        use crate::backend::build_info::{EMBEDDED_KERNEL_FINGERPRINT, HELPER_IDENTITY};
+        use super::super::build_info::{EMBEDDED_KERNEL_FINGERPRINT, HELPER_IDENTITY};
         assert!(HELPER_IDENTITY.contains(EMBEDDED_KERNEL_FINGERPRINT));
     }
 
     #[test]
     fn helper_filename_and_sidecar_track_build() {
-        use crate::backend::build_info::{
+        use super::super::build_info::{
             EMBEDDED_KERNEL_FINGERPRINT, HELPER_EXE_FILENAME, bundled_kernel_size,
             kernel_sidecar_filename,
         };
         assert!(HELPER_EXE_FILENAME.starts_with("myhomo-helper-"));
-        assert!(HELPER_EXE_FILENAME.ends_with(".exe"));
+        if cfg!(windows) {
+            assert!(HELPER_EXE_FILENAME.ends_with(".exe"));
+        } else {
+            assert!(!HELPER_EXE_FILENAME.ends_with(".exe"));
+        }
         assert!(HELPER_EXE_FILENAME.contains(&EMBEDDED_KERNEL_FINGERPRINT[..12]));
         assert!(HELPER_EXE_FILENAME.contains(env!("CARGO_PKG_VERSION")));
         assert!(kernel_sidecar_filename().contains(EMBEDDED_KERNEL_FINGERPRINT));

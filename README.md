@@ -17,18 +17,26 @@
 
 ## 运行
 
-要求 Rust 1.100+（edition 2024）。仅提供 Windows x64 构建；Windows 下以 GUI 子系统构建，启动时不显示控制台窗口。
+要求 Rust 1.100+（edition 2024）。提供 Windows x64 与 Linux x64 构建；Windows 下以 GUI 子系统构建，启动时不显示控制台窗口。
 
-源码仓库不跟踪 `resources/bin/concord.exe` 与 `resources/kernel-release.txt`。推荐先运行 `scripts/fetch-concord.ps1` 自动抓取上游最新 Concord Windows x86_64 可执行文件、校验 `SHA256SUMS` 并写入版本标签；`build.rs` 会据此生成内核指纹、旁路文件名与关于页版本文案。
+源码仓库不跟踪 `resources/bin/concord(.exe)` 与 `resources/kernel-release.txt`。推荐先运行抓取脚本自动抓取上游最新 Concord 对应平台可执行文件、校验 `SHA256SUMS` 并写入版本标签；`build.rs` 会据此生成内核指纹、旁路文件名与关于页版本文案：
+
+- Windows：`scripts/fetch-concord.ps1` → `resources/bin/concord.exe`
+- Linux：`scripts/fetch-concord.sh` → `resources/bin/concord`（默认抓取 `x86_64-unknown-linux-gnu` glibc 构建；Alpine 等 musl 系统可设 `TARGET=x86_64-unknown-linux-musl`）
 
 调试构建保留内嵌内核回退，方便直接运行：
 
 ```bash
 cargo build
+# Windows
 ./target/debug/myhomo.exe
+# Linux
+./target/debug/myhomo
 ```
 
-正式构建不再内嵌内核，`cargo build --release` 会生成 GUI `target/release/myhomo.exe` 与独立的小型 `target/release/myhomo-helper.exe`。安装包与便携包都会携带 `bin/concord-<指纹>.exe` 旁路文件；直接运行构建产物时需要把它放到可执行文件旁的 `bin/` 中，因此日常测试请使用 `cargo run`（调试构建）或运行安装包/完整解压的便携包。
+正式构建不再内嵌内核，`cargo build --release` 会生成 GUI `target/release/myhomo.exe`（Linux 为 `target/release/myhomo`）与独立的小型 `target/release/myhomo-helper.exe`（仅 Windows）。Windows 安装包与便携包会携带 `bin/concord-<指纹>.exe`，Linux Arch 包会携带 `/opt/myhomo/bin/concord-<指纹>` 旁路文件；直接运行构建产物时需要把它放到可执行文件旁的 `bin/` 中，因此日常测试请使用 `cargo run`（调试构建）或运行安装包/便携包/Arch 包。
+
+Linux 桌面依赖：编译器（如 `gcc`/`clang`）、`pkg-config`、`libxkbcommon`、`libxkbcommon-x11`、`libwayland-client`、`libx11`、`libxcb`、`fontconfig`、`freetype2`、`openssl`、`zlib`、`zstd`、`brotli`；图形初始化需要 Wayland 或 X11（含 XWayland）以及可用的 Vulkan/OpenGL 驱动。Arch 可安装 `base-devel rust libxkbcommon libxkbcommon-x11 wayland libx11 libxcb fontconfig freetype2 openssl zlib zstd brotli vulkan-icd-loader`。仓库通过 `[patch.crates-io]` 引用 `vendor/gpui-platform-linux`（Wayland 关闭到托盘的隐藏/重映射逻辑）与 `vendor/gpui-kit-material`（`NavigationRail` 支持按窗口圆角绘制容器背景）。
 
 ### 升级 Concord 内核
 
@@ -40,9 +48,15 @@ cargo build
   powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/fetch-concord.ps1
   ```
 
-  `build.rs` 会自动计算内核指纹并生成关于页版本号，无需再手动修改源码中的版本文案；随后运行 `cargo test` / `cargo build --release`。
+  Linux 上运行：
 
-- 发布 CI：`.github/workflows/release.yml` 在推送 `v*` 标签时执行同一脚本，自动使用构建当时的最新 Concord 内核编译 Windows x64 Release，并用 Inno Setup 生成安装包。发布资产包含安装包 `myhomo-setup-<版本>-windows-x64.exe`、便携包 `myhomo-portable-<版本>-windows-x64.zip`（包含 `myhomo.exe` 与 `bin/concord-<指纹>.exe`）、各自的 SHA256 文件以及供应用内检查更新使用的 `latest.json` 清单；`workflow_dispatch` 可手动触发构建并上传 artifact（不发布 Release）。发布示例：`git tag v0.1.1 && git push origin v0.1.1`。
+  ```bash
+  ./scripts/fetch-concord.sh
+  ```
+
+  可通过 `TARGET=x86_64-unknown-linux-musl` 等覆盖上游三元组（上游 musl 产物是动态链接到 `/lib/ld-musl`，glibc 发行版请使用默认的 gnu 构建）。`build.rs` 会自动计算内核指纹并生成关于页版本号，无需再手动修改源码中的版本文案；随后运行 `cargo test` / `cargo build --release`。
+
+- 发布 CI：`.github/workflows/release.yml` 在推送 `v*` 标签时并行构建 Windows x64 与 Linux Arch x64 Release。Windows 用 Inno Setup 生成安装包；Linux 任务在 `archlinux:base-devel` 容器中运行测试和 `cargo build --release --locked`，再用 `packaging/arch/PKGBUILD` 通过 `makepkg` 生成 Arch Linux 软件包，并在 `publish` 任务中合并 `latest.json`。发布资产包含 Windows 安装包 `myhomo-setup-<版本>-windows-x64.exe`、Windows 便携包 `myhomo-portable-<版本>-windows-x64.zip`（包含 `myhomo.exe` 与 `bin/concord-<指纹>.exe`）、Arch Linux 安装包 `myhomo-<版本>-1-x86_64.pkg.tar.zst`（安装 `/usr/bin/myhomo`、`/opt/myhomo/myhomo`、`/opt/myhomo/bin/concord-<指纹>`、桌面入口与图标）、各自的 SHA256 文件以及供应用内检查更新使用的 `latest.json` 清单；`workflow_dispatch` 可手动触发构建并上传 artifact（不发布 Release）。本地打包可先运行 `scripts/fetch-concord.sh` 与 `cargo build --release --locked`，再执行 `./scripts/package-arch.sh`。发布示例：`git tag v0.1.4 && git push origin main && git push origin v0.1.4`。
 
 - 安装包：使用 Inno Setup，默认安装到 `C:\Program Files\myhomo`，直接安装 `myhomo.exe`、版本化 Helper 程序与 `bin/concord-<指纹>.exe` 旁路内核，创建开始菜单快捷方式与可选桌面快捷方式，并提供标准卸载器；安装/升级时会关闭正在运行的旧进程；版本化文件名避免升级时被运行中的旧 Helper/内核锁定。卸载时会自动执行 `myhomo.exe --uninstall-helper` 停止并移除 Helper 服务，再删除应用、Helper 与内核文件；便携包不含 Helper 旁路程序，仅支持本地内核模式，TUN 需使用安装包。
 
@@ -50,7 +64,7 @@ cargo build
 
 ## 数据目录
 
-`%APPDATA%\myhomo`
+Windows：`%APPDATA%\myhomo`；Linux：`$XDG_CONFIG_HOME/myhomo`（未设置时 `~/.config/myhomo`）。
 
 | 文件 | 说明 |
 | --- | --- |
@@ -59,10 +73,20 @@ cargo build
 | `profiles/*.yaml` | 订阅原文缓存 |
 | `runtime.yaml` | 每次由应用生成的 Concord 运行配置（勿手改） |
 | `config.yaml` | Concord 运行时在数据目录中维护的配置副本 |
-| `bin/concord-<指纹>.exe` | 仅调试构建在缺少安装旁路内核时，从内嵌回退释放的内核；正式安装包/便携包使用应用目录下的旁路内核 |
+| `bin/concord-<指纹>[.exe]` | 仅调试构建在缺少安装旁路内核时，从内嵌回退释放的内核；正式安装包/便携包使用应用目录下的旁路内核（Windows 带 `.exe` 后缀） |
 | `concord.log` / `cache.db` | 内核日志与缓存 |
 
 没有订阅时运行配置回退为 `MATCH,DIRECT`，仅开启本地混合端口，方便先验证连通性。
+
+## Linux 适配
+
+- 窗口与托盘：Linux 默认使用 X11（通常是 XWayland）后端，以便保存并恢复窗口位置和大小；若当前会话没有 `DISPLAY` 会回退到原生 Wayland，也可设置 `MYHOMO_BACKEND=wayland` 强制使用原生 Wayland（原生 Wayland 的 `xdg-shell` 不允许客户端恢复窗口位置，只能恢复尺寸）。自绘标题栏在客户端装饰下显示 Linux 圆角按钮；窗口圆角半径由 `gpui-component` 的 `window_radius` 控制，根容器、标题栏与左侧导航栏都会按 `window_corner_radii` 圆角，避免在窗口边缘出现直角缺口。托盘通过 StatusNotifierItem（D-Bus）实现，需要桌面提供托盘宿主（如 KDE 面板或 GNOME 的 AppIndicator 扩展）；没有托盘时关闭按钮直接退出，`--silent` 也不会隐藏窗口。关闭到托盘在 Linux 上通过 `vendor/gpui-platform-linux` 补丁实现：X11/XWayland 使用最小化 + 托盘激活恢复；Wayland 的 xdg-shell 没有 unminimize 请求，因此关闭到托盘时解除 surface 绑定（attach NULL + commit）隐藏窗口并停止渲染，托盘点击时通过新的 configure 周期重新 attach 缓冲恢复显示（与 FlClash 在 GTK 下 hide/show 的思路一致，避免 xdg_toplevel.set_minimized 后无法从托盘恢复）。标题栏的最小化按钮仍调用 xdg_toplevel.set_minimized，不受此补丁影响。
+- 文件对话框：优先通过 xdg-desktop-portal 的 FileChooser 接口打开，失败时回退 `zenity` / `kdialog`。
+- 开机自启动：写入 `$XDG_CONFIG_HOME/autostart/myhomo.desktop`（未设置时 `~/.config/autostart/myhomo.desktop`），关闭时删除该文件。
+- 系统代理：GNOME 系使用 `gsettings`（`org.gnome.system.proxy`），KDE 使用 `kwriteconfig6`/`kwriteconfig5`（`kioslaverc` 的 `Proxy Settings`）；需要安装对应工具，退出应用时若由本应用开启会自动关闭。
+- 全局快捷键：Linux 仅支持 X11/XWayland（`global-hotkey` 的 XGrabKey）；纯 Wayland 会话会提示暂不支持。
+- TUN：应用仍以普通权限运行；在「设置 → 系统设置 → TUN 权限」通过 `pkexec setcap cap_net_admin,cap_net_raw+ep` 给旁路内核授予文件能力，需要安装 `polkit`（`pkexec`）与 `libcap`（`setcap`），且 `/dev/net/tun` 可用。升级或移动内核文件后需要重新授权；撤销授权同样通过 `pkexec setcap -r`。没有 Helper 服务。
+- 内核进程：Linux 下直接启动旁路内核，并通过 `PR_SET_PDEATHSIG` 让内核随应用退出（正常停止仍发送终止信号）。
 
 ## 注意
 

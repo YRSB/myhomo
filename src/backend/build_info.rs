@@ -1,6 +1,8 @@
 //! Build-time metadata derived from the fetched Concord kernel. Kept free of
 //! heavy dependencies so the standalone Helper binary can share it.
 
+use std::path::PathBuf;
+
 /// 当前内置内核的版本（如 `v0.1.1`），由 `build.rs` 根据 fetch 脚本写入的
 /// `resources/kernel-release.txt` 生成。
 pub const EMBEDDED_KERNEL_VERSION: &str = env!("MYHOMO_KERNEL_VERSION");
@@ -8,8 +10,9 @@ pub const EMBEDDED_KERNEL_VERSION: &str = env!("MYHOMO_KERNEL_VERSION");
 /// 上游 release 的完整标签（如 `v0.1.1+3`），用于关于页展示。
 pub const EMBEDDED_KERNEL_RELEASE: &str = env!("MYHOMO_KERNEL_RELEASE");
 
-/// 内核的构建指纹，由 `build.rs` 根据 `resources/bin/concord.exe` 计算。
-/// 安装包与便携包按指纹命名内核旁路文件，避免升级时覆盖正在运行的旧内核。
+/// 内核的构建指纹，由 `build.rs` 根据 `resources/bin/concord`（Windows 为
+/// `concord.exe`）计算。安装包与便携包按指纹命名内核旁路文件，避免升级时覆盖
+/// 正在运行的旧内核。
 pub const EMBEDDED_KERNEL_FINGERPRINT: &str = env!("MYHOMO_KERNEL_FINGERPRINT");
 
 /// 当前构建期望的内核文件大小，用于在启动前校验旁路内核是否完整。
@@ -37,3 +40,39 @@ pub const HELPER_IDENTITY: &str = concat!(
     "/",
     env!("MYHOMO_KERNEL_FINGERPRINT")
 );
+
+/// 当前用户配置根目录：Windows 使用 `%APPDATA%`，Linux 优先 `XDG_CONFIG_HOME`
+/// 再回退到 `~/.config`。
+pub fn config_dir() -> PathBuf {
+    if cfg!(windows) {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            return PathBuf::from(appdata);
+        }
+    }
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+        let xdg = PathBuf::from(xdg);
+        if !xdg.as_os_str().is_empty() {
+            return xdg;
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        return PathBuf::from(home).join(".config");
+    }
+    std::env::temp_dir()
+}
+
+/// 应用数据目录：配置根目录下的 `myhomo`。
+pub fn data_dir() -> PathBuf {
+    config_dir().join("myhomo")
+}
+
+/// 关于页展示的内核平台标签。
+pub fn kernel_platform_label() -> &'static str {
+    if cfg!(windows) {
+        "Windows x64"
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        "Linux arm64"
+    } else {
+        "Linux x64"
+    }
+}

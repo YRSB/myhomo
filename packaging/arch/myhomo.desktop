@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=myhomo
+GenericName=Proxy Console
+Comment=Concord desktop console built with GPUI and Material 3
+Exec=myhomo
+Icon=myhomo
+Terminal=false
+Categories=Network;Utility;
+Keywords=proxy;concord;clash;
+StartupNotify=true
+StartupWMClass=myhomo

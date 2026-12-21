@@ -3,7 +3,7 @@ use gpui_kit_material::prelude::*;
 
 use crate::app::{APPEARANCES, DNS_MODES, LOG_LEVELS, Myhomo, SettingsPane, THEMES, UpdateState};
 use crate::backend::config::{
-    EDITOR_FONT_SIZES, EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION,
+    EDITOR_FONT_SIZES, EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION, kernel_platform_label,
 };
 use crate::backend::helper;
 use crate::backend::hotkeys::HOTKEY_HELP;
@@ -646,11 +646,12 @@ impl Myhomo {
             setting_row(
                 "close",
                 "关闭按钮最小化到托盘",
-                None,
+                crate::backend::tray::hide_blocked_hint().map(Into::into),
                 Some(
                     MaterialSwitch::new("sw-close-to-tray", "关闭按钮最小化到托盘")
                         .icons(SwitchIcons::Both)
                         .checked(self.settings.close_to_tray)
+                        .disabled(!crate::backend::tray::can_hide_to_tray())
                         .on_change(cx.listener(|this, on: &bool, _, cx| {
                             this.set_close_to_tray(*on, cx);
                             cx.notify();
@@ -771,12 +772,22 @@ impl Myhomo {
                 .error(self.bypass_error.is_some())
                 .w_full(),
         );
+        let proxy_target = if cfg!(target_os = "linux") {
+            format!("桌面系统代理指向 127.0.0.1:{port}（支持 GNOME/KDE）")
+        } else {
+            format!("Windows 系统代理指向 127.0.0.1:{port}")
+        };
+        let bypass_supporting = if cfg!(target_os = "linux") {
+            "写入系统代理忽略列表"
+        } else {
+            "写入 Windows ProxyOverride"
+        };
         let mut proxy_section = section("系统代理")
             .child(group(vec![
                 setting_row(
                     "public",
                     "系统代理",
-                    Some(format!("Windows 系统代理指向 127.0.0.1:{port}").into()),
+                    Some(proxy_target.into()),
                     Some(
                         MaterialSwitch::new("sw-system-proxy", "系统代理")
                             .icons(SwitchIcons::Both)
@@ -791,7 +802,7 @@ impl Myhomo {
                 setting_row_stacked(
                     "block",
                     "排除域名",
-                    Some("写入 Windows ProxyOverride".into()),
+                    Some(bypass_supporting.into()),
                     div()
                         .flex()
                         .items_center()
@@ -820,26 +831,40 @@ impl Myhomo {
 
         let helper_ready = self.helper_ready;
         let helper_outdated = self.helper_outdated;
-        let helper_supporting = if helper_ready && !helper_outdated {
-            "按需服务，仅托管内核与 TUN 时运行；卸载会停止内核与 TUN。"
+        let linux_tun = cfg!(target_os = "linux");
+        let helper_supporting = if linux_tun {
+            if helper_ready && !helper_outdated {
+                "已授予内核 CAP_NET_ADMIN/CAP_NET_RAW 文件能力。".to_string()
+            } else {
+                "未授权；授权后即可开启 TUN（通过 pkexec 调用 setcap）。".to_string()
+            }
+        } else if helper_ready && !helper_outdated {
+            "按需服务，仅托管内核与 TUN 时运行；卸载会停止内核与 TUN。".to_string()
         } else if helper_ready {
-            "需更新以匹配当前版本；更新会请求一次 UAC，应用不重启。"
+            "需更新以匹配当前版本；更新会请求一次 UAC，应用不重启。".to_string()
         } else {
-            "未安装；安装并授权后即可开启 TUN。"
+            "未安装；安装并授权后即可开启 TUN。".to_string()
         };
-        let tun_supporting = if helper_ready && !helper_outdated {
-            "虚拟网卡接管全部流量，由 Helper 托管内核。"
+        let tun_supporting = if linux_tun {
+            if helper_ready && !helper_outdated {
+                "虚拟网卡接管全部流量，由已授权的内核进程创建 TUN。".to_string()
+            } else {
+                "需先授权 TUN 权限".to_string()
+            }
+        } else if helper_ready && !helper_outdated {
+            "虚拟网卡接管全部流量，由 Helper 托管内核。".to_string()
         } else if helper_ready {
-            "虚拟网卡接管全部流量；开启前会先更新 Helper。"
+            "虚拟网卡接管全部流量；开启前会先更新 Helper。".to_string()
         } else {
-            "需先安装并授权 Helper 服务"
+            "需先安装并授权 Helper 服务".to_string()
         };
         let tun_switch_disabled = !helper_ready || self.helper_busy;
+        let uninstall_label = if linux_tun { "撤销授权" } else { "卸载" };
         let uninstall = material_button("uninstall-helper", ButtonVariant::Text)
             .tone(ButtonTone::Danger)
             .button_size(ButtonSize::Small)
             .icon(icon("delete", 18., ColorRole::ERROR))
-            .label("卸载")
+            .label(uninstall_label)
             .disabled(self.helper_busy)
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 // The service is the kernel's host: asked twice.
@@ -851,7 +876,10 @@ impl Myhomo {
                 .flex()
                 .items_center()
                 .gap(rem(4.))
-                .child(status_chip(StatusKind::Success).child("已就绪"))
+                .child(
+                    status_chip(StatusKind::Success)
+                        .child(if linux_tun { "已授权" } else { "已就绪" }),
+                )
                 .child(uninstall)
                 .into_any_element()
         } else if helper_ready {
@@ -876,7 +904,7 @@ impl Myhomo {
             material_button("install-helper", ButtonVariant::Tonal)
                 .button_size(ButtonSize::Small)
                 .icon(icon("admin_panel_settings", 18., ColorRole::PRIMARY))
-                .label("安装并授权")
+                .label(if linux_tun { "授权" } else { "安装并授权" })
                 .disabled(self.helper_busy)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.install_helper(false, cx);
@@ -902,7 +930,7 @@ impl Myhomo {
             ),
             setting_row(
                 "admin_panel_settings",
-                "Helper 服务",
+                if linux_tun { "TUN 权限" } else { "Helper 服务" },
                 Some(helper_supporting.into()),
                 Some(helper_trailing),
             ),
@@ -911,7 +939,9 @@ impl Myhomo {
             tun_section = tun_section.child(notice_banner(
                 "helper-busy",
                 NoticeKind::Info,
-                if helper_outdated {
+                if linux_tun {
+                    "正在等待管理员授权；如已弹出 polkit/pkexec 密码提示，请确认。"
+                } else if helper_outdated {
                     "正在更新 Helper 服务以匹配当前应用版本；如已弹出 UAC，请确认。"
                 } else {
                     "正在等待管理员授权；如已弹出 UAC，请确认。"
@@ -1299,8 +1329,9 @@ impl Myhomo {
 
     fn pane_about(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let data_dir = self.core.data_dir.display().to_string();
+        let platform = kernel_platform_label();
         let kernel = format!(
-            "Concord {EMBEDDED_KERNEL_VERSION}（官方发布 {EMBEDDED_KERNEL_RELEASE}，Windows x64），随安装包/便携包提供。"
+            "Concord {EMBEDDED_KERNEL_VERSION}（官方发布 {EMBEDDED_KERNEL_RELEASE}，{platform}），随安装包/便携包提供。"
         );
         let open = material_button("open-data-dir", ButtonVariant::Text)
             .icon(icon("folder_open", 18., ColorRole::PRIMARY))

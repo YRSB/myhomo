@@ -1,0 +1,126 @@
+[package]
+name = "gpui-kit-material"
+description = "Material 3 design tokens, motion and component adapters for Longbridge GPUI Kit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# MIT (LICENSE, src/motion/LICENSE-material), plus Apache-2.0 for the rules ported
+# from androidx (src/components/LICENSE-androidx, src/shapes/LICENSE-androidx).
+license = "MIT AND Apache-2.0"
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+# What crates.io gets: the library, its tests and fixtures, and the license texts it names.
+include = ["src/**/*", "tests/**/*", "LICENSE", "README.md"]
+keywords = ["material", "material-design", "gpui", "ui", "desktop"]
+categories = ["gui"]
+
+[package.metadata.docs.rs]
+targets = ["x86_64-unknown-linux-gnu"]
+
+[features]
+default = ["full", "serde", "embedded-symbols"]
+embedded-symbols = ["gpui-material-symbols/embed-assets"]
+serde = ["gpui-kit-material-color/serde"]
+# Kit's GPUI Fast backend. Off by default: the backend is the application's choice, and a
+# library turning it on would move every crate on that Kit, and any `gpui` patch the
+# application carries, off upstream GPUI. The Gallery and benches turn it on.
+gpui-fast = ["gpui-kit/gpui-fast", "dep:gpui-fast"]
+
+# Every group below. Backend, symbols and serde stay separate choices.
+full = [
+    "adaptive",
+    "buttons",
+    "containment",
+    "dialogs",
+    "dynamic-color",
+    "feedback",
+    "inputs",
+    "loading",
+    "menus",
+    "navigation",
+    "pickers",
+    "progress",
+    "selection",
+    "shapes",
+    "window-chrome",
+]
+# MaterialButton, IconButton, ButtonGroup, ConnectedButtonGroup, SplitButton, Fab, FabMenu.
+buttons = ["menus", "progress"]
+# LinearProgress, CircularProgress, Stepper.
+progress = []
+# LoadingIndicator, PullToRefresh.
+loading = ["progress", "shapes"]
+# Badge, Snackbar, MaterialTooltip, MaterialCard, drop targets, status chips and notices.
+feedback = []
+# Checkbox, radio, switch, chips, slider, tiles and choice tiles.
+selection = []
+# TextField, SearchField, SearchView.
+inputs = []
+# MaterialMenu, MenuPopup, MaterialContextMenu, and ExposedDropdown when `inputs` is on too.
+menus = []
+# DatePicker, TimePicker.
+pickers = ["buttons", "dep:jiff", "inputs"]
+# MaterialDialog, MaterialBottomSheet, MaterialSideSheet.
+dialogs = []
+# Avatar, MaterialCarousel, MaterialDivider, ListItem.
+containment = ["selection"]
+# NavigationBar, NavigationRail, NavigationDrawer, NavigationSuite, MaterialTabs, TopAppBar,
+# BottomAppBar, Toolbar.
+navigation = ["adaptive", "dialogs", "feedback"]
+# Window size classes, PaneScaffold, FeedLayout.
+adaptive = []
+# TitleBar, CaptionButtons.
+window-chrome = []
+# MaterialShape and Morph.
+shapes = []
+# `color::dynamic`: HCT and seed schemes.
+dynamic-color = ["gpui-kit-material-color/dynamic"]
+
+[dependencies]
+log = "0.4"
+gpui-kit-material-color.workspace = true
+gpui-kit.workspace = true
+gpui-material-symbols = { version = "0.6", default-features = false, features = ["gpui-kit"] }
+gpui-base.workspace = true
+# Pin gpui-fast to the release gpui-kit 1.0.0 builds with: Kit and Base specify `^0.1.23`,
+# but a later gpui-fast (0.1.16 added a blanket `IntoElement` impl that broke Base 0.9.1)
+# is not tested with this release; the workspace vendors 0.1.23 (vendor/gpui-fast).
+gpui-fast = { version = "=0.1.23", default-features = false, optional = true }
+# Already in Cargo.lock through GPUI Base's calendar; the pickers share its date types.
+jiff = { version = "1.0", optional = true }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+web-time = "1"
+
+[dev-dependencies]
+# Only the icon asset-source test uses anyhow.
+anyhow.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+serde_json.workspace = true
+gpui-kit = { workspace = true, features = ["test-support"] }
+
+[[test]]
+name = "block_surface"
+required-features = ["full"]
+
+[[test]]
+name = "compose_shapes"
+required-features = ["shapes"]
+
+[[test]]
+name = "input_move_guard"
+required-features = ["full"]
+
+[[test]]
+name = "kit_theme"
+required-features = ["full"]
+
+[[test]]
+name = "tab_stops"
+required-features = ["full"]
+
+[[test]]
+name = "wheel_guard"
+required-features = ["full"]

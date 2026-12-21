@@ -24,9 +24,12 @@ use super::helper;
 use super::update::UpdateInfo;
 
 /// 调试构建保留内嵌内核作为开发时的回退；正式构建只使用安装包/便携包
-/// 放置在可执行文件旁的 `bin/concord-<指纹>.exe`，避免巨大内嵌可执行文件。
-#[cfg(debug_assertions)]
+/// 放置在可执行文件旁的 `bin/concord-<指纹>`，避免巨大内嵌可执行文件。
+#[cfg(all(debug_assertions, windows))]
 const EMBEDDED_KERNEL: &[u8] = include_bytes!("../../resources/bin/concord.exe");
+
+#[cfg(all(debug_assertions, not(windows)))]
+const EMBEDDED_KERNEL: &[u8] = include_bytes!("../../resources/bin/concord");
 
 #[cfg(windows)]
 type JobHandle = std::os::windows::io::OwnedHandle;
@@ -71,6 +74,43 @@ fn attach_kill_on_close_job(child: &Child) -> Option<JobHandle> {
 #[cfg(not(windows))]
 fn attach_kill_on_close_job(_child: &Child) -> Option<JobHandle> {
     None
+}
+
+/// Linux 的 `PR_SET_PDEATHSIG` 绑定的是创建子进程的*线程*而不是整个进程：
+/// `run_start` 运行在短生命周期线程上，直接在其中 spawn 会让内核随该线程结束
+/// 立即收到 SIGKILL。这里用一个常驻线程负责 spawn，使内核在应用进程退出/崩溃时
+/// 才被系统终止。
+#[cfg(target_os = "linux")]
+fn spawn_kernel_process(command: Command) -> std::io::Result<Child> {
+    use std::process::Child;
+    use std::sync::{LazyLock, Mutex, mpsc};
+
+    type SpawnJob = (Command, mpsc::Sender<std::io::Result<Child>>);
+
+    static SPAWNER: LazyLock<Mutex<mpsc::Sender<SpawnJob>>> = LazyLock::new(|| {
+        let (sender, receiver) = mpsc::channel::<SpawnJob>();
+        std::thread::Builder::new()
+            .name("myhomo-kernel-spawner".into())
+            .spawn(move || {
+                while let Ok((mut command, reply)) = receiver.recv() {
+                    let _ = reply.send(command.spawn());
+                }
+            })
+            .expect("启动内核进程线程失败");
+        Mutex::new(sender)
+    });
+
+    let (reply_tx, reply_rx) = mpsc::channel();
+    let sender = SPAWNER
+        .lock()
+        .map_err(|_| std::io::Error::other("内核启动线程锁已损坏"))?;
+    sender
+        .send((command, reply_tx))
+        .map_err(|_| std::io::Error::other("内核启动线程已退出"))?;
+    drop(sender);
+    reply_rx
+        .recv()
+        .map_err(|_| std::io::Error::other("内核启动线程已退出"))?
 }
 
 static GLOBAL_CORE: LazyLock<Mutex<Option<Weak<Core>>>> = LazyLock::new(|| Mutex::new(None));
@@ -388,6 +428,13 @@ impl Core {
             self.fail(message);
             return;
         }
+        #[cfg(target_os = "linux")]
+        if settings.tun && !helper::is_ready() {
+            self.fail(
+                "TUN 模式需要内核权限：请在“设置 → 系统设置”点击“授权 TUN 权限”，或先关闭 TUN 模式。".into(),
+            );
+            return;
+        }
         let pid = if via_helper {
             self.use_helper.store(true, Ordering::SeqCst);
             match helper::start_kernel() {
@@ -437,7 +484,25 @@ impl Core {
                 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
                 cmd.creation_flags(CREATE_NO_WINDOW);
             }
-            let child = match cmd.spawn() {
+            #[cfg(target_os = "linux")]
+            {
+                use std::os::unix::process::CommandExt;
+                // 应用退出或崩溃时内核随父进程一起终止，近似 Windows 的
+                // KILL_ON_JOB_CLOSE。
+                unsafe {
+                    cmd.pre_exec(|| {
+                        if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        Ok(())
+                    });
+                }
+            }
+            #[cfg(target_os = "linux")]
+            let spawn_result = spawn_kernel_process(cmd);
+            #[cfg(not(target_os = "linux"))]
+            let spawn_result = cmd.spawn();
+            let child = match spawn_result {
                 Ok(child) => child,
                 Err(e) => {
                     self.fail(format!("启动 Concord 内核失败：{e}"));

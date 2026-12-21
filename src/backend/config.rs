@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use yaml_serde::{Mapping, Value};
 
 pub use super::build_info::{
-    EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION, bundled_kernel_size,
-    kernel_sidecar_filename,
+    EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION, bundled_kernel_size, config_dir,
+    data_dir, kernel_platform_label, kernel_sidecar_filename,
 };
 
 /// 系统代理默认排除的地址（Windows ProxyOverride 格式）。
@@ -313,16 +313,6 @@ pub fn profile_stats(text: &str) -> Result<ProfileStats, String> {
 
 fn new_profile_id() -> String {
     format!("p{:x}", now_millis())
-}
-
-pub fn data_dir() -> PathBuf {
-    if let Some(appdata) = std::env::var_os("APPDATA") {
-        PathBuf::from(appdata).join("myhomo")
-    } else if let Some(home) = std::env::var_os("HOME") {
-        PathBuf::from(home).join(".config").join("myhomo")
-    } else {
-        std::env::temp_dir().join("myhomo")
-    }
 }
 
 pub fn now_unix() -> u64 {

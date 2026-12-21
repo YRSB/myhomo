@@ -270,7 +270,17 @@ fn clock_text() -> String {
         unsafe { GetLocalTime(&mut now) };
         (now.wHour, now.wMinute, now.wSecond)
     };
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    let (hour, minute, second) = unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&now, &mut tm).is_null() {
+            (0, 0, 0)
+        } else {
+            (tm.tm_hour as u16, tm.tm_min as u16, tm.tm_sec as u16)
+        }
+    };
+    #[cfg(all(not(windows), not(target_os = "linux")))]
     let (hour, minute, second) = {
         let secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -513,7 +523,11 @@ impl Myhomo {
 
         let sub_url = cx.new(|cx| InputState::new(window, cx));
         let local_path = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(r"C:\path\to\config.yaml")
+            InputState::new(window, cx).placeholder(if cfg!(windows) {
+                r"C:\path\to\config.yaml"
+            } else {
+                "/path/to/config.yaml"
+            })
         });
         let editor_text = cx.new(|cx| {
             let mut state = EditorState::new(window, cx)
@@ -808,23 +822,9 @@ impl Myhomo {
             this.remember_window_bounds(window, cx, false);
         });
         this._subs.push(geom_sub);
-        let view = cx.weak_entity();
+        let close_view = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
-            let tray = view
-                .update(cx, |this, cx| {
-                    this.remember_window_bounds(window, cx, true);
-                    this.persist_settings();
-                    this.settings.close_to_tray
-                })
-                .unwrap_or(true);
-            if tray {
-                // 关闭按钮与 Alt+F4 隐藏到托盘；最小化保持普通最小化，退出由托盘菜单或系统注销触发。
-                crate::backend::tray::hide_window(window);
-                false
-            } else {
-                cx.quit();
-                true
-            }
+            close_request(&close_view, window, cx)
         });
 
         let tray_events = crate::backend::tray::start();
@@ -866,7 +866,9 @@ impl Myhomo {
         if this.settings.auto_launch {
             let _ = autolaunch::apply(true, this.settings.silent_launch);
         }
-        if std::env::args().any(|arg| arg == "--silent") {
+        if std::env::args().any(|arg| arg == "--silent")
+            && crate::backend::tray::can_hide_to_tray()
+        {
             crate::backend::tray::hide_window(window);
         }
 
@@ -1183,10 +1185,14 @@ impl Myhomo {
         self.start_kernel();
     }
 
-    /// 后台请求一次 UAC 仅安装/启动 Helper 服务；GUI 不退出、不重启。
+    /// 后台请求一次管理员授权（Windows UAC / Linux pkexec）安装或更新 Helper 服务 / TUN 权限；
+    /// GUI 不退出、不重启。
     pub(crate) fn install_helper(&mut self, enable_tun: bool, cx: &mut Context<Self>) {
         if self.helper_busy {
-            self.show_snackbar("正在等待 Helper 管理员授权，请先确认 UAC 提示");
+            self.show_snackbar(format!(
+                "正在等待管理员授权，请先确认{}",
+                auth_prompt_label()
+            ));
             cx.notify();
             return;
         }
@@ -1194,17 +1200,18 @@ impl Myhomo {
         if probe.current {
             self.helper_ready = true;
             self.helper_outdated = false;
+            let label = helper_label();
             if enable_tun {
                 self.settings.tun = true;
                 self.persist_settings();
                 if self.kernel_running {
                     self.start_kernel();
-                    self.show_snackbar("Helper 已就绪，TUN 模式已开启，正在重启内核…");
+                    self.show_snackbar(format!("{label}已就绪，TUN 模式已开启，正在重启内核…"));
                 } else {
-                    self.show_snackbar("Helper 已就绪，TUN 模式已开启");
+                    self.show_snackbar(format!("{label}已就绪，TUN 模式已开启"));
                 }
             } else {
-                self.show_snackbar("Helper 服务已就绪");
+                self.show_snackbar(format!("{label}已就绪"));
             }
             cx.notify();
             return;
@@ -1245,7 +1252,10 @@ impl Myhomo {
     /// with it, and the kernel the service hosted stops.
     pub(crate) fn uninstall_helper(&mut self, cx: &mut Context<Self>) {
         if self.helper_busy {
-            self.show_snackbar("正在等待 Helper 管理员授权，请先确认 UAC 提示");
+            self.show_snackbar(format!(
+                "正在等待管理员授权，请先确认{}",
+                auth_prompt_label()
+            ));
             cx.notify();
             return;
         }
@@ -2596,6 +2606,16 @@ impl Myhomo {
                 return;
             }
         }
+        #[cfg(target_os = "linux")]
+        if on {
+            let probe = helper::probe();
+            self.helper_ready = probe.ready;
+            self.helper_outdated = probe.ready && !probe.current;
+            if !probe.ready {
+                self.show_snackbar("请先授权 TUN 权限");
+                return;
+            }
+        }
         self.settings.tun = on;
         self.persist_settings();
         if self.kernel_running {
@@ -3041,7 +3061,9 @@ impl Myhomo {
             .arg(&self.core.data_dir)
             .spawn();
         #[cfg(not(windows))]
-        let _ = &self.core.data_dir;
+        let _ = std::process::Command::new("xdg-open")
+            .arg(&self.core.data_dir)
+            .spawn();
     }
 
     /// The throughput since the last poll, smoothed, from the totals of
@@ -3170,24 +3192,27 @@ impl Myhomo {
                 self.helper_ready = probe.ready;
                 self.helper_outdated = probe.ready && !probe.current;
                 if ok && probe.current {
+                    let label = helper_label();
                     if enable_tun {
                         self.settings.tun = true;
                         self.persist_settings();
                         if self.kernel_running {
                             self.start_kernel();
-                            self.show_snackbar("Helper 已就绪，TUN 模式已开启，正在重启内核…");
+                            self.show_snackbar(format!(
+                                "{label}已就绪，TUN 模式已开启，正在重启内核…"
+                            ));
                         } else {
                             self.show_snackbar(if updated {
-                                "Helper 服务已更新，TUN 模式已开启"
+                                format!("{label}已更新，TUN 模式已开启")
                             } else {
-                                "Helper 服务已安装并就绪，TUN 模式已开启"
+                                format!("{label}已就绪，TUN 模式已开启")
                             });
                         }
                     } else {
                         self.show_snackbar(if updated {
-                            "Helper 服务已更新到当前版本"
+                            format!("{label}已更新到当前版本")
                         } else {
-                            "Helper 服务已安装并就绪"
+                            format!("{label}已就绪")
                         });
                     }
                 } else {
@@ -3195,11 +3220,11 @@ impl Myhomo {
                         self.settings.tun = false;
                         self.persist_settings();
                     }
-                    let text = message.unwrap_or_else(|| "Helper 更新后版本仍不匹配".into());
+                    let text = message.unwrap_or_else(|| "更新后版本仍不匹配".into());
                     if !updated || enable_tun {
-                        self.kernel_message = Some(format!("Helper 服务不可用：{text}"));
+                        self.kernel_message = Some(format!("{}不可用：{text}", helper_label()));
                     }
-                    self.show_snackbar(format!("Helper 授权失败：{}", truncate(&text, 120)));
+                    self.show_snackbar(format!("授权失败：{}", truncate(&text, 120)));
                 }
             }
             CoreEvent::HelperUpdateStarted => {
@@ -3316,10 +3341,18 @@ impl Myhomo {
                 self.helper_ready = probe.ready;
                 self.helper_outdated = probe.ready && !probe.current;
                 if ok {
-                    self.show_snackbar("Helper 服务已卸载");
+                    self.show_snackbar(if cfg!(target_os = "linux") {
+                        "TUN 权限已撤销".to_string()
+                    } else {
+                        "Helper 服务已卸载".to_string()
+                    });
                 } else {
                     let text = message.unwrap_or_else(|| "未知错误".into());
-                    self.show_snackbar(format!("卸载 Helper 失败：{}", truncate(&text, 120)));
+                    self.show_snackbar(format!(
+                        "移除 {} 失败：{}",
+                        helper_label(),
+                        truncate(&text, 120)
+                    ));
                 }
             }
             CoreEvent::Connections(mut conns) => {
@@ -3545,12 +3578,18 @@ impl Myhomo {
     }
 
     /// The rail beside the content.
-    fn render_rail(&mut self, viewport: Size<Pixels>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_rail(
+        &mut self,
+        viewport: Size<Pixels>,
+        content_height: f32,
+        radii: Corners<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         // A window widened past the breakpoint docks the rail instead.
         if f32::from(viewport.width) >= RAIL_DOCKS_AT && self.rail_modal {
             self.rail_modal = false;
         }
-        self.rail_column(false, viewport, cx)
+        self.rail_column(false, viewport, content_height, radii, cx)
             .into_any_element()
     }
 
@@ -3559,6 +3598,8 @@ impl Myhomo {
     fn render_floating_rail(
         &self,
         viewport: Size<Pixels>,
+        content_height: f32,
+        radii: Corners<Pixels>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !self.rail_modal {
@@ -3600,7 +3641,7 @@ impl Myhomo {
                                 key_close(&(), window, cx);
                             }
                         })
-                        .child(self.rail_column(true, viewport, cx)),
+                        .child(self.rail_column(true, viewport, content_height, radii, cx)),
                 )
                 .into_any_element(),
         )
@@ -3608,7 +3649,14 @@ impl Myhomo {
 
     /// One rail, in a column that scrolls when its destinations do not fit
     /// (the kit's rail clips them).
-    fn rail_column(&self, floating: bool, viewport: Size<Pixels>, cx: &mut Context<Self>) -> Div {
+    fn rail_column(
+        &self,
+        floating: bool,
+        viewport: Size<Pixels>,
+        content_height: f32,
+        radii: Corners<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let window_width = f32::from(viewport.width);
         let docks = window_width >= RAIL_DOCKS_AT;
         let expanded = floating || self.rail_docked(window_width);
@@ -3624,11 +3672,22 @@ impl Myhomo {
                 }
             })
             .collect::<Vec<_>>();
-        // The kit's geometry: its top inset, the menu, the FAB and the gap
-        // under them; then the destinations and the bottom inset.
-        let item_height = if expanded { 56. } else { 68. };
-        let need = 44. + 48. + 4. + 56. + 40. + items.len() as f32 * item_height + 20.;
-        let room = f32::from(viewport.height) - TITLE_BAR_HEIGHT;
+        // The kit's geometry: its top inset (44), the Small IconButton menu (40),
+        // the gap (4), the regular FAB (56), the header gap (40), the destinations
+        // with their 4px gaps, and the bottom inset (20). The rail lives inside the
+        // client frame after the title bar, so exclude the frame padding/border
+        // rather than using the raw window viewport height.
+        let item_height = if expanded { 56. } else { 64. };
+        let item_gaps = items.len().saturating_sub(1) as f32 * 4.;
+        let need = 44.
+            + 40.
+            + 4.
+            + 56.
+            + 40.
+            + items.len() as f32 * item_height
+            + item_gaps
+            + 20.;
+        let room = content_height - TITLE_BAR_HEIGHT;
         // A short window takes back most of the kit's top inset, made for a
         // window without a title bar, and the bottom one under the last
         // label; what still does not fit scrolls.
@@ -3643,6 +3702,7 @@ impl Myhomo {
         .expanded(expanded)
         .expanded_width(RAIL_EXPANDED_WIDTH)
         .modal(floating)
+        .corner_radii(radii)
         .menu(self.rail_menu(
             expanded,
             docks,
@@ -4317,13 +4377,20 @@ impl Myhomo {
             )
             .into_any_element()
         } else if self.confirm_uninstall_helper {
+            let linux_tun = cfg!(target_os = "linux");
             framed(
                 MaterialDialog::new("uninstall-helper-dialog")
                     .icon(icon("delete", 24., ColorRole::ERROR))
-                    .headline("卸载 Helper 服务？")
-                    .supporting_text(
-                        "将关闭 TUN 并停止托管的内核，可稍后重新安装。",
-                    )
+                    .headline(if linux_tun {
+                        "撤销 TUN 权限？"
+                    } else {
+                        "卸载 Helper 服务？"
+                    })
+                    .supporting_text(if linux_tun {
+                        "将移除内核文件能力并关闭 TUN，可稍后重新授权。"
+                    } else {
+                        "将关闭 TUN 并停止托管的内核，可稍后重新安装。"
+                    })
                     .width(440.)
                     .action(
                         material_button("uninstall-helper-cancel", ButtonVariant::Text)
@@ -4336,7 +4403,7 @@ impl Myhomo {
                     .action(
                         material_button("uninstall-helper-confirm", ButtonVariant::Filled)
                             .tone(ButtonTone::Danger)
-                            .label("卸载")
+                            .label(if linux_tun { "撤销授权" } else { "卸载" })
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.confirm_uninstall_helper = false;
                                 this.uninstall_helper(cx);
@@ -4434,6 +4501,56 @@ fn window_is_minimized(_window: &Window) -> bool {
     false
 }
 
+fn helper_label() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "TUN 权限"
+    } else {
+        "Helper 服务"
+    }
+}
+
+fn auth_prompt_label() -> &'static str {
+    if cfg!(target_os = "linux") {
+        " polkit/pkexec 提示"
+    } else {
+        " UAC 提示"
+    }
+}
+
+/// 客户端装饰框架下，页面内容可用高度：扣除 WindowBorder 的阴影内边距与 1px 边框。
+fn window_content_height(window: &Window) -> f32 {
+    let paddings = gpui_kit::component::window_paddings(window);
+    let border = match window.window_decorations() {
+        Decorations::Client { tiling } => {
+            (if tiling.top { 0. } else { 1. }) + (if tiling.bottom { 0. } else { 1. })
+        }
+        Decorations::Server => 0.,
+    };
+    f32::from(window.viewport_size().height)
+        - f32::from(paddings.top)
+        - f32::from(paddings.bottom)
+        - border
+}
+
+/// 系统关闭事件与 Linux 自绘关闭按钮共用的关闭处理：托盘可用且用户开启
+/// “关闭到托盘”时隐藏（Linux 上最小化到托盘），否则退出应用。
+fn close_request(view: &WeakEntity<Myhomo>, window: &mut Window, cx: &mut App) -> bool {
+    let hide = view
+        .update(cx, |this, cx| {
+            this.remember_window_bounds(window, cx, true);
+            this.persist_settings();
+            this.settings.close_to_tray && crate::backend::tray::can_hide_to_tray()
+        })
+        .unwrap_or(false);
+    if hide {
+        crate::backend::tray::hide_window(window);
+        false
+    } else {
+        cx.quit();
+        true
+    }
+}
+
 impl Render for Myhomo {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
@@ -4484,8 +4601,10 @@ impl Render for Myhomo {
             });
         }
         let page = self.render_current_page(cx);
-        let rail = self.render_rail(viewport, cx);
-        let floating_rail = self.render_floating_rail(viewport, cx);
+        let content_height = window_content_height(window);
+        let radii = gpui_kit::component::window_corner_radii(window, cx);
+        let rail = self.render_rail(viewport, content_height, radii, cx);
+        let floating_rail = self.render_floating_rail(viewport, content_height, radii, cx);
         let snackbar = self.render_snackbar(cx);
         let dialog = self.render_dialogs(cx);
         let sheet = self.render_log_sheet(cx);
@@ -4493,6 +4612,7 @@ impl Render for Myhomo {
         let over_dialog = dialog.is_some();
         // The modal log sheet covers the whole window, including the caption
         // buttons, so the title bar draws no caption controls while it is up.
+        let close_view = cx.weak_entity();
         let titlebar = if sheet_open {
             div()
                 .flex()
@@ -4500,6 +4620,8 @@ impl Render for Myhomo {
                 .items_center()
                 .h(px(TITLE_BAR_HEIGHT))
                 .px(rem(16.))
+                .rounded_tl(radii.top_left)
+                .rounded_tr(radii.top_right)
                 .bg(color(ColorRole::SURFACE_CONTAINER))
                 .child(text(
                     TypeRole::TitleSmall,
@@ -4509,6 +4631,9 @@ impl Render for Myhomo {
                 .into_any_element()
         } else {
             TitleBar::new("app-titlebar", px(TITLE_BAR_HEIGHT), caption_labels())
+                .on_close(move |window, cx| close_request(&close_view, window, cx))
+                .rounded_tl(radii.top_left)
+                .rounded_tr(radii.top_right)
                 .bg(color(ColorRole::SURFACE_CONTAINER))
                 .child(
                     text(TypeRole::TitleSmall, ColorRole::ON_SURFACE_VARIANT, "myhomo").flex_1(),
@@ -4522,6 +4647,10 @@ impl Render for Myhomo {
             .flex()
             .flex_col()
             .font_family(font_family())
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             .bg(color(ColorRole::SURFACE_CONTAINER))
             .text_color(color(ColorRole::ON_SURFACE))
             .child(

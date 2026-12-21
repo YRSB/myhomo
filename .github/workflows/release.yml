@@ -123,7 +123,7 @@ jobs:
             installer = [ordered]@{ name = $setupName; sha256 = $setupHash }
             portable = [ordered]@{ name = $portableName; sha256 = $portableHash }
           }
-          $manifest | ConvertTo-Json -Depth 4 | Set-Content -Path (Join-Path $distDir 'latest.json') -Encoding ascii
+          $manifest | ConvertTo-Json -Depth 4 | Set-Content -Path (Join-Path $distDir 'latest-windows.json') -Encoding ascii
           $kernel = (Get-Content resources\kernel-release.txt -Raw).Trim()
           @(
             '## myhomo Windows x64 build'
@@ -133,7 +133,7 @@ jobs:
             "- Portable SHA256: ``$portableHash``"
             "- Installer: ``$setupName``"
             "- Installer SHA256: ``$setupHash``"
-            "- Update manifest: ``latest.json``"
+            "- Update manifest: merged in publish job"
           ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY
 
       - name: Upload artifact
@@ -142,28 +142,154 @@ jobs:
           name: myhomo-windows-x64
           path: dist/*
 
+  linux-arch-x64:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 90
+    steps:
+      - name: Install Arch Linux build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            rust python git \
+            pkgconf openssl \
+            libxkbcommon libxkbcommon-x11 \
+            wayland libx11 libxcb \
+            fontconfig freetype2 \
+            zlib zstd brotli
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+
+      - name: Fetch latest Concord kernel
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./scripts/fetch-concord.sh
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build release
+        run: cargo build --release --locked
+
+      - name: Resolve version
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+          fi
+          echo "MYHOMO_VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Build Arch Linux package
+        run: |
+          set -euo pipefail
+          useradd -m -U builder
+          mkdir -p dist
+          chown builder:builder dist
+          runuser -u builder -- env HOME=/home/builder \
+            MYHOMO_VERSION="$MYHOMO_VERSION" ./scripts/package-arch.sh
+
+      - name: Generate update manifest
+        run: |
+          set -euo pipefail
+          pkg="$(find dist -maxdepth 1 -type f \
+            -name "myhomo-${MYHOMO_VERSION}-*.pkg.tar.zst" | head -n1)"
+          if [ -z "$pkg" ]; then
+            echo "未找到 Arch Linux 软件包" >&2
+            exit 1
+          fi
+          pkg_name="$(basename "$pkg")"
+          pkg_hash="$(sha256sum "$pkg" | awk '{ print $1 }')"
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            manifest_tag="$GITHUB_REF_NAME"
+            manifest_url="https://github.com/$GITHUB_REPOSITORY/releases/tag/$GITHUB_REF_NAME"
+          else
+            manifest_tag="v$MYHOMO_VERSION"
+            manifest_url="https://github.com/$GITHUB_REPOSITORY/releases/latest"
+          fi
+          python3 - "$MYHOMO_VERSION" "$manifest_tag" "$manifest_url" "$pkg_name" "$pkg_hash" <<'PY'
+          import json
+          import sys
+          version, tag, url, name, sha = sys.argv[1:6]
+          manifest = {
+              "version": version,
+              "tag": tag,
+              "release_url": url,
+              "linux": {"installer": {"name": name, "sha256": sha}},
+          }
+          with open("dist/latest-linux.json", "w", encoding="utf-8") as stream:
+              json.dump(manifest, stream, indent=2, ensure_ascii=False)
+          PY
+          kernel="$(tr -d '\r\n' < resources/kernel-release.txt)"
+          {
+            echo "## myhomo Linux Arch x64 build"
+            echo
+            echo "- Concord kernel: \`$kernel\`"
+            echo "- Package: \`$pkg_name\`"
+            echo "- Package SHA256: \`$pkg_hash\`"
+            echo "- Update manifest: merged in publish job"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: myhomo-linux-arch-x64
+          path: dist/*
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [windows-x64, linux-arch-x64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: myhomo-*
+          path: dist
+          merge-multiple: true
+
+      - name: Merge update manifest
+        run: |
+          python3 - <<'PY'
+          import json
+          with open("dist/latest-windows.json", encoding="utf-8") as stream:
+              windows = json.load(stream)
+          with open("dist/latest-linux.json", encoding="utf-8") as stream:
+              linux = json.load(stream)
+          manifest = {
+              "version": windows["version"],
+              "tag": windows["tag"],
+              "release_url": windows["release_url"],
+              "installer": windows.get("installer"),
+              "portable": windows.get("portable"),
+              "linux": linux.get("linux"),
+          }
+          with open("dist/latest.json", "w", encoding="utf-8") as stream:
+              json.dump(manifest, stream, indent=2, ensure_ascii=False)
+          PY
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $tag = '${{ github.ref_name }}'
-          $version = $tag -replace '^v', ''
-          $portable = "dist/myhomo-portable-$version-windows-x64.zip"
-          $installer = "dist/myhomo-setup-$version-windows-x64.exe"
-          $manifest = "dist/latest.json"
-          $published = $false
-          try {
-            gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
-            $published = ($LASTEXITCODE -eq 0)
-          } catch {
-            $published = $false
-          }
-          if ($published) {
-            gh release upload $tag $portable "$portable.sha256" $installer "$installer.sha256" $manifest --repo $env:GITHUB_REPOSITORY --clobber
-          } else {
-            gh release create $tag $portable "$portable.sha256" $installer "$installer.sha256" $manifest --repo $env:GITHUB_REPOSITORY --title "myhomo $tag" --verify-tag --generate-notes
-          }
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          files=(
+            dist/latest.json
+            dist/myhomo-portable-*-windows-x64.zip
+            dist/myhomo-portable-*-windows-x64.zip.sha256
+            dist/myhomo-setup-*-windows-x64.exe
+            dist/myhomo-setup-*-windows-x64.exe.sha256
+            dist/myhomo-*-x86_64.pkg.tar.zst
+            dist/myhomo-*-x86_64.pkg.tar.zst.sha256
+          )
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" --title "myhomo $tag" --verify-tag --generate-notes
+          fi

@@ -12,11 +12,19 @@ const DEFAULT_KERNEL_RELEASE: &str = "v0.1.0+3";
 /// script's release tag lets the UI report which upstream release is bundled.
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let path = manifest.join("resources").join("bin").join("concord.exe");
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let kernel_name = if target_os == "windows" {
+        "concord.exe"
+    } else if target_os == "linux" {
+        "concord"
+    } else {
+        panic!("myhomo 仅支持 Windows 与 Linux 目标（当前：{target_os}）");
+    };
+    let path = manifest.join("resources").join("bin").join(kernel_name);
     println!("cargo:rerun-if-changed={}", path.display());
     let bytes = fs::read(&path).unwrap_or_else(|error| {
         panic!(
-            "读取内核 {} 失败：{error}（请先按 README 放入官方 Concord Windows x64 可执行文件）",
+            "读取内核 {} 失败：{error}（Windows 请运行 scripts/fetch-concord.ps1，Linux 请运行 scripts/fetch-concord.sh）",
             path.display()
         )
     });
@@ -30,7 +38,8 @@ fn main() {
     println!("cargo:rustc-env=MYHOMO_KERNEL_SIZE={}", bytes.len());
     let version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string());
     let fingerprint_short = &fingerprint[..12];
-    println!("cargo:rustc-env=MYHOMO_HELPER_FILENAME=myhomo-helper-{version}-{fingerprint_short}.exe");
+    let helper_ext = if target_os == "windows" { ".exe" } else { "" };
+    println!("cargo:rustc-env=MYHOMO_HELPER_FILENAME=myhomo-helper-{version}-{fingerprint_short}{helper_ext}");
 
     let release_path = manifest.join("resources").join("kernel-release.txt");
     println!("cargo:rerun-if-changed={}", release_path.display());

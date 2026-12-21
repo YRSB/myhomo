@@ -104,6 +104,140 @@ fn save_file(
     Some(PathBuf::from(std::ffi::OsString::from_wide(&buffer[..len])))
 }
 
+#[cfg(target_os = "linux")]
+fn first_selected_path(files: &ashpd::desktop::file_chooser::SelectedFiles) -> Option<PathBuf> {
+    files
+        .uris()
+        .iter()
+        .find_map(|uri| url::Url::parse(uri.as_str()).ok()?.to_file_path().ok())
+}
+
+#[cfg(target_os = "linux")]
+fn portal_open_file(title: &str, patterns: &[&str]) -> Result<Option<PathBuf>, String> {
+    use ashpd::desktop::file_chooser::{FileFilter, SelectedFiles};
+
+    let mut request = SelectedFiles::open_file().title(title).modal(true);
+    if !patterns.is_empty() {
+        let mut filter = FileFilter::new("支持的文件");
+        for pattern in patterns {
+            filter = filter.glob(pattern);
+        }
+        request = request.filter(filter);
+    }
+    let result = pollster::block_on(async {
+        match request.send().await {
+            Ok(request) => match request.response() {
+                Ok(files) => Ok(Some(files)),
+                Err(ashpd::Error::Response(_)) => Ok(None),
+                Err(error) => Err(error.to_string()),
+            },
+            Err(error) => Err(error.to_string()),
+        }
+    })?;
+    Ok(result.as_ref().and_then(first_selected_path))
+}
+
+#[cfg(target_os = "linux")]
+fn portal_save_file(
+    title: &str,
+    patterns: &[&str],
+    default_name: &str,
+) -> Result<Option<PathBuf>, String> {
+    use ashpd::desktop::file_chooser::{FileFilter, SelectedFiles};
+
+    let mut request = SelectedFiles::save_file()
+        .title(title)
+        .modal(true)
+        .current_name(default_name);
+    if !patterns.is_empty() {
+        let mut filter = FileFilter::new("支持的文件");
+        for pattern in patterns {
+            filter = filter.glob(pattern);
+        }
+        request = request.filter(filter);
+    }
+    let result = pollster::block_on(async {
+        match request.send().await {
+            Ok(request) => match request.response() {
+                Ok(files) => Ok(Some(files)),
+                Err(ashpd::Error::Response(_)) => Ok(None),
+                Err(error) => Err(error.to_string()),
+            },
+            Err(error) => Err(error.to_string()),
+        }
+    })?;
+    Ok(result.as_ref().and_then(first_selected_path))
+}
+
+#[cfg(target_os = "linux")]
+fn command_dialog(program: &str, args: &[String]) -> Option<PathBuf> {
+    let output = std::process::Command::new(program).args(args).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!path.is_empty()).then(|| PathBuf::from(path))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_open_file(title: &str, patterns: &[&str]) -> Option<PathBuf> {
+    match portal_open_file(title, patterns) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("myhomo: xdg-desktop-portal 文件选择失败：{error}；尝试 zenity/kdialog");
+            let filter = format!("{} | {}", "支持的文件", patterns.join(" "));
+            let zenity = vec![
+                "--file-selection".to_string(),
+                format!("--title={title}"),
+                format!("--file-filter={filter}"),
+            ];
+            if let Some(path) = command_dialog("zenity", &zenity) {
+                return Some(path);
+            }
+            let kdialog_filter = format!("{}|{}", patterns.join(" "), "支持的文件");
+            let kdialog_args = vec![
+                "--title".to_string(),
+                title.to_string(),
+                "--getopenfilename".to_string(),
+                ".".to_string(),
+                kdialog_filter,
+            ];
+            command_dialog("kdialog", &kdialog_args)
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_save_file(title: &str, patterns: &[&str], default_name: &str) -> Option<PathBuf> {
+    match portal_save_file(title, patterns, default_name) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("myhomo: xdg-desktop-portal 保存对话框失败：{error}；尝试 zenity/kdialog");
+            let filter = format!("{} | {}", "支持的文件", patterns.join(" "));
+            let zenity = vec![
+                "--file-selection".to_string(),
+                "--save".to_string(),
+                "--confirm-overwrite".to_string(),
+                format!("--title={title}"),
+                format!("--filename={default_name}"),
+                format!("--file-filter={filter}"),
+            ];
+            if let Some(path) = command_dialog("zenity", &zenity) {
+                return Some(path);
+            }
+            let kdialog_filter = format!("{}|{}", patterns.join(" "), "支持的文件");
+            let kdialog_args = vec![
+                "--title".to_string(),
+                title.to_string(),
+                "--getsavefilename".to_string(),
+                default_name.to_string(),
+                kdialog_filter,
+            ];
+            command_dialog("kdialog", &kdialog_args)
+        }
+    }
+}
+
 /// 选择一个 YAML 配置文件；取消时返回 `None`。
 pub fn pick_yaml_file(owner: isize) -> Option<PathBuf> {
     #[cfg(windows)]
@@ -114,7 +248,12 @@ pub fn pick_yaml_file(owner: isize) -> Option<PathBuf> {
             "YAML 配置 (*.yaml;*.yml)\0*.yaml;*.yml\0所有文件 (*.*)\0*.*\0\0",
         )
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = owner;
+        linux_open_file("选择本地配置文件", &["*.yaml", "*.yml"])
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = owner;
         None
@@ -131,7 +270,12 @@ pub fn pick_backup_file(owner: isize) -> Option<PathBuf> {
             "myhomo 备份 (*.json)\0*.json\0所有文件 (*.*)\0*.*\0\0",
         )
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = owner;
+        linux_open_file("选择备份文件", &["*.json"])
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = owner;
         None
@@ -150,7 +294,12 @@ pub fn save_backup_file(owner: isize, default_name: &str) -> Option<PathBuf> {
             "json",
         )
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = owner;
+        linux_save_file("导出备份", &["*.json"], default_name)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (owner, default_name);
         None
@@ -169,7 +318,12 @@ pub fn save_log_file(owner: isize, default_name: &str) -> Option<PathBuf> {
             "txt",
         )
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = owner;
+        linux_save_file("导出日志", &["*.txt"], default_name)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (owner, default_name);
         None

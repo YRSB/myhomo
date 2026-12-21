@@ -4,7 +4,7 @@
 //! 与“退出”，左键点击恢复主窗口。关闭时隐藏而非销毁由主窗口的关闭回调处理。
 //! 托盘线程只负责系统窗口与菜单，通过通道把操作送回 GPUI。
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 use gpui_kit::Window;
 
 /// 托盘向应用主线程发送的操作。
@@ -549,20 +549,279 @@ mod imp {
 #[cfg(windows)]
 pub use imp::{hide_window, show_window, shutdown, start, toggle_window};
 
-#[cfg(not(windows))]
+#[cfg(windows)]
+pub fn can_hide_to_tray() -> bool {
+    true
+}
+
+#[cfg(windows)]
+pub fn hide_blocked_hint() -> Option<&'static str> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+mod linux_imp {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{LazyLock, Mutex};
+
+    use gpui_kit::Window;
+    use ksni::blocking::{Handle, TrayMethods};
+    use ksni::menu::{MenuItem, StandardItem};
+
+    use super::TrayEvent;
+
+    struct MyTray {
+        events: async_channel::Sender<TrayEvent>,
+    }
+
+    impl ksni::Tray for MyTray {
+        fn id(&self) -> String {
+            "myhomo".into()
+        }
+
+        fn title(&self) -> String {
+            "myhomo".into()
+        }
+
+        fn status(&self) -> ksni::Status {
+            ksni::Status::Active
+        }
+
+        fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+            vec![brand_icon()]
+        }
+
+        fn activate(&mut self, _x: i32, _y: i32) {
+            let _ = self.events.try_send(TrayEvent::Show);
+        }
+
+        fn menu(&self) -> Vec<MenuItem<Self>> {
+            vec![
+                StandardItem {
+                    label: "显示主窗口".into(),
+                    activate: Box::new(|tray: &mut Self| {
+                        let _ = tray.events.try_send(TrayEvent::Show);
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+                MenuItem::Separator,
+                StandardItem {
+                    label: "退出".into(),
+                    activate: Box::new(|tray: &mut Self| {
+                        let _ = tray.events.try_send(TrayEvent::Quit);
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            ]
+        }
+        }
+
+    static TRAY: LazyLock<Mutex<Option<Handle<MyTray>>>> = LazyLock::new(|| Mutex::new(None));
+    static HIDDEN: AtomicBool = AtomicBool::new(false);
+
+    pub fn start() -> async_channel::Receiver<TrayEvent> {
+        let (sender, receiver) = async_channel::unbounded();
+        let tray = MyTray { events: sender };
+        match tray.spawn() {
+            Ok(handle) => {
+                if let Ok(mut slot) = TRAY.lock() {
+                    *slot = Some(handle);
+                }
+            }
+            Err(error) => {
+                eprintln!("myhomo: 无法创建系统托盘（{error}），关闭按钮将直接退出");
+            }
+        }
+        receiver
+    }
+
+    fn is_available() -> bool {
+        TRAY.lock().map(|slot| slot.is_some()).unwrap_or(false)
+    }
+
+    pub fn can_hide_to_tray() -> bool {
+        is_available()
+    }
+
+    pub fn hide_blocked_hint() -> Option<&'static str> {
+        if !is_available() {
+            Some("当前桌面未提供系统托盘，关闭按钮将直接退出")
+        } else {
+            None
+        }
+    }
+
+    pub fn hide_window(window: &Window) {
+        HIDDEN.store(true, Ordering::SeqCst);
+        #[cfg(target_os = "linux")]
+        gpui_platform_linux::begin_tray_hide();
+        window.minimize_window();
+        #[cfg(target_os = "linux")]
+        gpui_platform_linux::end_tray_hide();
+    }
+
+    pub fn show_window(window: &Window) {
+        HIDDEN.store(false, Ordering::SeqCst);
+        window.activate_window();
+    }
+
+    pub fn toggle_window(window: &Window) {
+        if HIDDEN.load(Ordering::SeqCst) || !window.is_visible() {
+            show_window(window);
+        } else {
+            hide_window(window);
+        }
+    }
+
+    pub fn shutdown() {
+        let handle = TRAY.lock().ok().and_then(|mut slot| slot.take());
+        if let Some(handle) = handle {
+            handle.shutdown().wait();
+        }
+    }
+
+    /// 生成 32×32 的 ARGB 品牌托盘图标（与 Windows 托盘图标同一造型）。
+    fn brand_icon() -> ksni::Icon {
+        const SIZE: i32 = 32;
+        const TOP: (f32, f32, f32) = (0x67 as f32, 0x50 as f32, 0xA4 as f32);
+        const BOTTOM: (f32, f32, f32) = (0x4F as f32, 0x37 as f32, 0x8B as f32);
+        const BOUNDS_LEFT: f32 = 2.0;
+        const BOUNDS_TOP: f32 = 2.0;
+        const BOUNDS_RIGHT: f32 = 30.0;
+        const BOUNDS_BOTTOM: f32 = 30.0;
+        const CORNER_RADIUS: f32 = 7.0;
+        const STROKE_RADIUS: f32 = 1.65;
+        const STROKES: [(f32, f32, f32, f32); 7] = [
+            (8.5, 13.0, 8.5, 21.0),
+            (8.5, 13.0, 12.0, 10.8),
+            (12.0, 10.8, 15.5, 13.0),
+            (15.5, 13.0, 15.5, 21.0),
+            (15.5, 13.0, 19.5, 10.8),
+            (19.5, 10.8, 23.5, 13.0),
+            (23.5, 13.0, 23.5, 21.0),
+        ];
+        const SAMPLES: i32 = 4;
+
+        let mut data = vec![0u8; (SIZE * SIZE * 4) as usize];
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                let mut inside = 0;
+                let mut glyph = 0;
+                for sy in 0..SAMPLES {
+                    for sx in 0..SAMPLES {
+                        let sample_x = x as f32 + (sx as f32 + 0.5) / SAMPLES as f32;
+                        let sample_y = y as f32 + (sy as f32 + 0.5) / SAMPLES as f32;
+                        if !inside_rounded_rect(
+                            sample_x,
+                            sample_y,
+                            BOUNDS_LEFT,
+                            BOUNDS_TOP,
+                            BOUNDS_RIGHT,
+                            BOUNDS_BOTTOM,
+                            CORNER_RADIUS,
+                        ) {
+                            continue;
+                        }
+                        inside += 1;
+                        if STROKES.iter().any(|&(ax, ay, bx, by)| {
+                            segment_distance(sample_x, sample_y, ax, ay, bx, by) <= STROKE_RADIUS
+                        }) {
+                            glyph += 1;
+                        }
+                    }
+                }
+                let total = (SAMPLES * SAMPLES) as f32;
+                let alpha = inside as f32 / total;
+                let glyph_alpha = glyph as f32 / total;
+                let t = (y as f32 / (SIZE - 1) as f32).clamp(0.0, 1.0);
+                let mut red = TOP.0 + (BOTTOM.0 - TOP.0) * t;
+                let mut green = TOP.1 + (BOTTOM.1 - TOP.1) * t;
+                let mut blue = TOP.2 + (BOTTOM.2 - TOP.2) * t;
+                if glyph_alpha > 0.0 {
+                    red += (255.0 - red) * glyph_alpha;
+                    green += (255.0 - green) * glyph_alpha;
+                    blue += (255.0 - blue) * glyph_alpha;
+                }
+                let index = ((y * SIZE + x) * 4) as usize;
+                // StatusNotifierItem 的 ARGB32 为网络字节序。
+                data[index] = (alpha * 255.0).round() as u8;
+                data[index + 1] = red.round() as u8;
+                data[index + 2] = green.round() as u8;
+                data[index + 3] = blue.round() as u8;
+            }
+        }
+        ksni::Icon {
+            width: SIZE,
+            height: SIZE,
+            data,
+        }
+    }
+
+    fn inside_rounded_rect(
+        x: f32,
+        y: f32,
+        left: f32,
+        top: f32,
+        right: f32,
+        bottom: f32,
+        radius: f32,
+    ) -> bool {
+        let half_width = (right - left) / 2.0;
+        let half_height = (bottom - top) / 2.0;
+        let center_x = (left + right) / 2.0;
+        let center_y = (top + bottom) / 2.0;
+        let qx = (x - center_x).abs() - (half_width - radius);
+        let qy = (y - center_y).abs() - (half_height - radius);
+        let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+        outside + qx.max(qy).min(0.0) <= radius
+    }
+
+    fn segment_distance(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+        let dx = bx - ax;
+        let dy = by - ay;
+        let length_squared = dx * dx + dy * dy;
+        let t = if length_squared <= f32::EPSILON {
+            0.0
+        } else {
+            (((px - ax) * dx + (py - ay) * dy) / length_squared).clamp(0.0, 1.0)
+        };
+        let closest_x = ax + dx * t;
+        let closest_y = ay + dy * t;
+        ((px - closest_x).powi(2) + (py - closest_y).powi(2)).sqrt()
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub use linux_imp::{
+    can_hide_to_tray, hide_blocked_hint, hide_window, show_window, shutdown, start, toggle_window,
+};
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn hide_window(_window: &Window) {}
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn show_window(_window: &Window) {}
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn toggle_window(_window: &Window) {}
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn start() -> async_channel::Receiver<TrayEvent> {
     let (_events, rx) = async_channel::unbounded();
     rx
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn shutdown() {}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn can_hide_to_tray() -> bool {
+    false
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn hide_blocked_hint() -> Option<&'static str> {
+    Some("当前平台不支持关闭到托盘")
+}

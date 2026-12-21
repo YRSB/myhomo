@@ -114,17 +114,23 @@ pub fn latin<E: Styled>(mut element: E) -> E {
     element
 }
 
-/// An address, a port or a log line, in monospace.
-pub fn mono(content: impl Into<SharedString>) -> Div {
+/// Applies the monospace face and its fallbacks to any styled element, so
+/// code editors and code text share the log and address typography.
+pub fn mono_style<E: Styled>(mut element: E) -> E {
     let (family, fallback) = mono_family();
-    let mut element = div().font_family(family).text_size(rem(13.));
+    element = element.font_family(family).text_size(rem(13.));
     let style = element.text_style();
     style.font_fallbacks = Some(FontFallbacks::from_fonts(vec![
         fallback.to_owned(),
         font_family().to_owned(),
         emoji_family().to_owned(),
     ]));
-    element.child(content.into())
+    element
+}
+
+/// An address, a port or a log line, in monospace.
+pub fn mono(content: impl Into<SharedString>) -> Div {
+    mono_style(div()).child(content.into())
 }
 
 // Icons.

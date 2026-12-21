@@ -4,6 +4,7 @@ mod app;
 mod backend;
 mod pages;
 mod ui;
+mod yaml;
 
 use app::{Myhomo, THEMES};
 use backend::config::Settings;
@@ -118,6 +119,7 @@ fn main() {
                 Contrast::Standard,
             );
             theme::init_component_theme(scheme, 1.0, cx);
+            app::sync_component_highlight_theme(cx);
 
             let (window_bounds, display_id) = restored_window_bounds(&settings, cx);
             let window_options = WindowOptions {

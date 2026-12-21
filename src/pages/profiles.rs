@@ -1,3 +1,6 @@
+use std::ops::Range;
+
+use gpui_kit::component::input::{Editor, GutterStyle};
 use gpui_kit::{prelude::*, *};
 use gpui_kit_material::prelude::*;
 
@@ -5,6 +8,7 @@ use crate::app::{Myhomo, ProfilesView};
 use crate::backend::api::{ProxyProvider, RuleProvider};
 use crate::backend::config::{ago_text, rfc3339_to_unix};
 use crate::ui::*;
+use crate::yaml;
 
 /// The tints the subscription tiles take in turn, so neighbours read apart.
 const TINTS: [Tint; 4] = [Tint::Blue, Tint::Teal, Tint::Purple, Tint::Green];
@@ -61,7 +65,12 @@ fn provider_look(remote: bool) -> (&'static str, Tint) {
 }
 
 /// A read-only code viewer with line numbers, scrolling through `handle`.
-fn code_panel(id: &'static str, handle: &ScrollHandle, content: &str) -> AnyElement {
+fn code_panel(
+    id: &'static str,
+    handle: &ScrollHandle,
+    content: &str,
+    document: &yaml::Document,
+) -> AnyElement {
     let lines: Vec<AnyElement> = if content.is_empty() {
         vec![div()
             .px(rem(16.))
@@ -73,9 +82,29 @@ fn code_panel(id: &'static str, handle: &ScrollHandle, content: &str) -> AnyElem
             ))
             .into_any_element()]
     } else {
-        content.lines()
-            .enumerate()
-            .map(|(index, line)| {
+        let mut lines = Vec::new();
+        let mut offset = 0usize;
+        for (index, raw) in content.split_inclusive('\n').enumerate() {
+            let line = raw.strip_suffix('\n').unwrap_or(raw);
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            let line_start = offset;
+            offset += raw.len();
+            let line_end = line_start + line.len();
+            let highlights: Vec<(Range<usize>, HighlightStyle)> = document
+                .overlapping(&(line_start..line_end))
+                .iter()
+                .filter_map(|span| {
+                    let start = span.start.max(line_start);
+                    let end = span.end.min(line_end);
+                    (start < end).then(|| {
+                        (
+                            start - line_start..end - line_start,
+                            yaml::highlight_style(span.kind),
+                        )
+                    })
+                })
+                .collect();
+            lines.push(
                 div()
                     .flex()
                     .items_start()
@@ -89,15 +118,19 @@ fn code_panel(id: &'static str, handle: &ScrollHandle, content: &str) -> AnyElem
                             .text_color(color(ColorRole::OUTLINE)),
                     )
                     .child(
-                        mono(line.to_string())
+                        mono_style(div())
                             .flex_1()
                             .min_w_0()
                             .line_height(rem(20.))
-                            .text_color(color(ColorRole::ON_SURFACE)),
+                            .text_color(color(ColorRole::ON_SURFACE))
+                            .child(
+                                StyledText::new(line.to_string()).with_highlights(highlights),
+                            ),
                     )
-                    .into_any_element()
-            })
-            .collect()
+                    .into_any_element(),
+            );
+        }
+        lines
     };
     let content = div()
         .id(id)
@@ -456,53 +489,72 @@ impl Myhomo {
                     .into_any_element(),
             );
         }
-        let scrolled = editing && is_scrolled(&self.scrolls.profile_config);
+        let scrolled = false;
         let header =
             self.subview_header(profile.name.clone(), Some(subtitle), scrolled, back_tip, saving, actions, cx);
         let body = if editing {
-            let editor = TextField::multi_line("profile-editor", &self.editor_text)
-                .variant(TextFieldVariant::Outlined)
-                .label("配置文件内容（YAML）")
-                .error(self.config_error.is_some())
-                .w_full();
-            let content = div()
-                .id("profile-config-edit-scroll")
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .track_scroll(&self.scrolls.profile_config)
-                .overflow_y_scroll()
-                .child(
-                    div()
-                        .px(rem(PAGE_PAD))
-                        .py(rem(16.))
-                        .flex()
-                        .flex_col()
-                        .gap(rem(12.))
-                        .when_some(self.config_error.clone(), |d, error| {
-                            d.child(notice_banner(
-                                "profile-config-error",
-                                NoticeKind::Danger,
-                                error,
-                            ))
-                        })
-                        .child(input_context_menu(
-                            "input-menu-profile-editor",
-                            self.editor_text.clone(),
-                            editor,
-                        ))
-                        .child(footnote(
-                            "保存前会用内嵌内核预检；若当前正在使用该配置且内核运行中，保存后会立即热重载。",
-                        )),
-                );
-            div()
+            let gutter_style = GutterStyle::default()
+                .with_gap(rem(12.))
+                .with_line_number_color(color(ColorRole::OUTLINE).into())
+                .with_active_line_number_color(color(ColorRole::ON_SURFACE_VARIANT).into());
+            let editor = mono_style(Editor::new(&self.editor_text))
+                .appearance(false)
+                .bordered(false)
+                .h(relative(1.))
+                .line_height(rem(20.))
+                .text_color(color(ColorRole::ON_SURFACE))
+                .gutter_style(gutter_style)
+                .aria_label("配置文件内容（YAML）");
+            let error = self.config_error.is_some();
+            let panel = div()
                 .relative()
                 .flex_1()
                 .min_h_0()
+                .w_full()
                 .flex()
                 .flex_col()
-                .child(content)
-                .child(scrollbar_overlay(&self.scrolls.profile_config))
+                .rounded(rem(16.))
+                .border_1()
+                .border_color(if error {
+                    color(ColorRole::ERROR)
+                } else {
+                    color(ColorRole::OUTLINE_VARIANT)
+                })
+                .bg(color(ColorRole::SURFACE_CONTAINER_LOWEST))
+                .overflow_hidden()
+                .child(
+                    input_context_menu(
+                        "input-menu-profile-editor",
+                        self.editor_text.clone(),
+                        editor,
+                    )
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col(),
+                );
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .flex_col()
+                .px(rem(PAGE_PAD))
+                .pt(rem(16.))
+                .pb(rem(PAGE_PAD))
+                .gap(rem(12.))
+                .when_some(self.config_error.clone(), |d, error| {
+                    d.child(notice_banner(
+                        "profile-config-error",
+                        NoticeKind::Danger,
+                        error,
+                    ))
+                })
+                .child(panel)
+                .child(footnote(
+                    "保存前会用内嵌内核预检；若当前正在使用该配置且内核运行中，保存后会立即热重载。",
+                ))
                 .into_any_element()
         } else {
             let note = if local {
@@ -524,6 +576,7 @@ impl Myhomo {
                     "profile-config-scroll",
                     &self.scrolls.profile_config,
                     &self.config_text,
+                    &self.config_yaml,
                 ))
                 .into_any_element()
         };
@@ -762,6 +815,7 @@ impl Myhomo {
                 "runtime-config-scroll",
                 &self.scrolls.runtime_config,
                 &self.runtime_text,
+                &self.runtime_yaml,
             ));
         }
         div()

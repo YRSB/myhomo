@@ -11,7 +11,7 @@ async-channel = "2.5"
 reqwest = { version = "0.12.28", features = ["blocking", "json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-serde_yaml = "0.9"
+yaml_serde = "0.10"
 regex = "1"
 percent-encoding = "2.3"
 raw-window-handle = "0.6"

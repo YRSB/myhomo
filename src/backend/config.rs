@@ -128,6 +128,13 @@ pub struct Settings {
     pub log_hide_enabled: bool,
     /// 日志页保留的日志条数上限，超出后丢弃最早的日志。
     pub log_limit: usize,
+    /// 连接页自动刷新间隔（毫秒）；0 表示手动刷新。
+    pub conns_refresh_ms: u64,
+    /// 连接页排序字段：`start`、`host`、`process`、`rule`、`chains`、
+    /// `network`、`source`、`speed` 或 `total`。
+    pub conns_sort: String,
+    /// 连接页排序是否倒序。
+    pub conns_sort_desc: bool,
     /// 上次窗口的位置与大小（逻辑像素）；缺少时居中打开。
     pub window_x: Option<f32>,
     pub window_y: Option<f32>,
@@ -190,6 +197,9 @@ impl Default for Settings {
             log_hide_regex: String::new(),
             log_hide_enabled: false,
             log_limit: 600,
+            conns_refresh_ms: 1500,
+            conns_sort: "start".into(),
+            conns_sort_desc: true,
             window_x: None,
             window_y: None,
             window_width: None,

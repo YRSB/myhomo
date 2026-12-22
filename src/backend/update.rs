@@ -69,7 +69,7 @@ pub struct UpdateInfo {
 }
 
 impl UpdateInfo {
-    /// 用于界面展示的版本标签，优先使用发布标签（如 `v0.1.4`）。
+    /// 用于界面展示的版本标签，优先使用发布标签（如 `v0.1.5`）。
     pub fn label(&self) -> String {
         let tag = self.tag.trim();
         if tag.is_empty() {

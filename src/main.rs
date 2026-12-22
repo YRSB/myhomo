@@ -185,10 +185,13 @@ fn main() {
             });
 
             let (window_bounds, display_id) = restored_window_bounds(&settings, cx);
-            let mut window_options = WindowOptions {
+            // 客户端装饰的阴影和圆角需要透明表面；X11 后端据此选择 ARGB visual。
+            let window_options = WindowOptions {
                 window_bounds: Some(window_bounds),
                 display_id,
                 window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
+                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                window_background: gpui_kit::WindowBackgroundAppearance::Transparent,
                 ..title_bar_window_options(
                     "myhomo",
                     px(TITLE_BAR_HEIGHT),
@@ -196,12 +199,6 @@ fn main() {
                     cx,
                 )
             };
-            // 客户端装饰的阴影和圆角需要透明表面；X11 后端据此选择 ARGB visual。
-            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-            {
-                window_options.window_background =
-                    gpui_kit::WindowBackgroundAppearance::Transparent;
-            }
             gpui_kit::open_window(window_options, cx, move |window, cx| {
                 window.set_rem_size(px(BASE_PX));
                 cx.new(|cx| Myhomo::new(window, cx))

@@ -208,6 +208,10 @@ pub enum CoreEvent {
     DnsCacheCleared {
         message: Option<String>,
     },
+    /// 清空 Fake-IP 映射缓存请求结束；`message` 有值即失败原因。
+    FakeIpCacheCleared {
+        message: Option<String>,
+    },
     /// 备份导出结束；`message` 为空且 `ok` 为假表示用户取消。
     BackupExported {
         ok: bool,

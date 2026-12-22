@@ -688,26 +688,34 @@ fn spawn_watchdog(core: Arc<Core>, session: u64) {
         if core.session.load(Ordering::SeqCst) != session {
             break;
         }
-        let exited = if core.use_helper.load(Ordering::SeqCst) {
+        let via_helper = core.use_helper.load(Ordering::SeqCst);
+        let helper_exit = if via_helper {
             match helper::status() {
                 Ok(status) if status.running => {
                     helper_errors = 0;
                     None
                 }
-                Ok(_) => {
-                    core.use_helper.store(false, Ordering::SeqCst);
-                    Some("Helper 内核已退出".to_string())
-                }
+                Ok(_) => Some("Helper 内核已退出".to_string()),
                 Err(e) => {
                     helper_errors += 1;
                     if helper_errors >= 3 {
-                        core.use_helper.store(false, Ordering::SeqCst);
                         Some(format!("Helper 服务不可用：{e}"))
                     } else {
                         None
                     }
                 }
             }
+        } else {
+            None
+        };
+        // Serialize observation and cleanup with start/stop/reload, and only
+        // claim the exit when this session is still current.
+        let _guard = core.op_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if core.session.load(Ordering::SeqCst) != session {
+            break;
+        }
+        let exited = if via_helper {
+            helper_exit
         } else {
             let mut slot = core.kernel.lock().unwrap_or_else(|e| e.into_inner());
             match slot.as_mut() {
@@ -726,13 +734,22 @@ fn spawn_watchdog(core: Arc<Core>, session: u64) {
             }
         };
         if let Some(status) = exited {
+            if core
+                .session
+                .compare_exchange(
+                    session,
+                    session.wrapping_add(1),
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                )
+                .is_err()
+            {
+                break;
+            }
+            if via_helper {
+                core.use_helper.store(false, Ordering::SeqCst);
+            }
             core.pid.store(0, Ordering::SeqCst);
-            let _ = core.session.compare_exchange(
-                session,
-                session.wrapping_add(1),
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            );
             if let Ok(mut slot) = core.api.write() {
                 *slot = None;
             }

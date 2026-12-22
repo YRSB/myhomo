@@ -1,5 +1,6 @@
-use std::collections::BTreeSet;
+use std::collections::VecDeque;
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui_kit::base::{SelectableText, TextSelection};
 use gpui_kit::{prelude::*, *};
@@ -139,6 +140,7 @@ fn search_tokens(query: &str) -> Vec<(String, bool)> {
     tokens
 }
 
+#[derive(Clone)]
 struct QueryTerm {
     regex: Regex,
     excluded: bool,
@@ -146,6 +148,7 @@ struct QueryTerm {
 
 /// A compiled search or exclusion filter. Whitespace-separated terms all have
 /// to match; each term may hit the time, level, source or content fields.
+#[derive(Clone)]
 struct QueryMatcher {
     terms: Vec<QueryTerm>,
     error: Option<String>,
@@ -224,6 +227,86 @@ pub(crate) fn hide_rule_error(query: &str) -> Option<String> {
     QueryMatcher::exclude(query).error
 }
 
+/// The filter inputs the log console's visible view was built for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LogFilterSpec {
+    pub query: String,
+    pub hide_query: String,
+    pub regex: bool,
+    pub hide_enabled: bool,
+    pub level: &'static str,
+    pub source: Option<String>,
+}
+
+/// A compiled level, source, search and exclusion filter for log lines.
+pub(crate) struct LogFilter {
+    spec: LogFilterSpec,
+    include: QueryMatcher,
+    exclude: QueryMatcher,
+    exclude_active: bool,
+}
+
+impl LogFilter {
+    pub(crate) fn new(spec: LogFilterSpec) -> Self {
+        let include = QueryMatcher::search(&spec.query, spec.regex);
+        let exclude = QueryMatcher::exclude(&spec.hide_query);
+        let exclude_active = spec.hide_enabled
+            && !spec.hide_query.trim().is_empty()
+            && exclude.error.is_none();
+        Self {
+            spec,
+            include,
+            exclude,
+            exclude_active,
+        }
+    }
+
+    pub(crate) fn spec(&self) -> &LogFilterSpec {
+        &self.spec
+    }
+
+    pub(crate) fn matches(&self, line: &LogLine) -> bool {
+        let bucket = log_bucket(&line.entry.level);
+        if self.spec.level != "all" && bucket != self.spec.level {
+            return false;
+        }
+        let source = log_source(&line.entry.payload);
+        if let Some(wanted) = self.spec.source.as_deref()
+            && source != wanted
+        {
+            return false;
+        }
+        let tag = log_style(bucket).0;
+        let fields = [
+            line.at.as_str(),
+            tag,
+            line.entry.level.as_str(),
+            source,
+            line.entry.payload.as_str(),
+        ];
+        if self.include.active() && !self.include.matches(&fields) {
+            return false;
+        }
+        if self.exclude_active && self.exclude.matches(&fields) {
+            return false;
+        }
+        true
+    }
+
+    fn errors(&self) -> Vec<String> {
+        let mut errors = Vec::new();
+        if let Some(error) = &self.include.error {
+            errors.push(format!("搜索：{error}"));
+        }
+        if self.spec.hide_enabled
+            && let Some(error) = &self.exclude.error
+        {
+            errors.push(format!("排除规则：{error}"));
+        }
+        errors
+    }
+}
+
 /// The monospace text style log rows are laid out with, including its
 /// selectable runs.
 fn log_text_style(ink: ColorRole) -> TextStyleRefinement {
@@ -288,92 +371,234 @@ fn combined_highlights(
     out
 }
 
+/// One log row: its timestamp, colored level and wrapped message.
+fn log_row(
+    line: &LogLine,
+    include_match: &QueryMatcher,
+    include_active: bool,
+    time_style: &TextStyleRefinement,
+    cell_style: &TextStyleRefinement,
+    match_style: HighlightStyle,
+    hover: Rgba,
+) -> AnyElement {
+    let bucket = log_bucket(&line.entry.level);
+    let (tag, ink) = log_style(bucket);
+    let payload = line.entry.payload.as_str();
+    let (display_payload, payload_map) = wrap_long_tokens(payload);
+    let mut time_matches = Vec::new();
+    let mut tag_matches = Vec::new();
+    let mut payload_matches = Vec::new();
+    if include_active {
+        include_match.highlight(&line.at, 0, &mut time_matches);
+        include_match.highlight(tag, 0, &mut tag_matches);
+        include_match.highlight(payload, 0, &mut payload_matches);
+    }
+    let payload_matches: Vec<Range<usize>> = payload_matches
+        .into_iter()
+        .map(|range| mapped_range(range, &payload_map, display_payload.len()))
+        .collect();
+    let time_highlights = combined_highlights(line.at.len(), &[], &time_matches, match_style);
+    let tag_base = [(
+        0..tag.len(),
+        HighlightStyle {
+            color: Some(color(ink).into()),
+            font_weight: Some(FontWeight::SEMIBOLD),
+            ..Default::default()
+        },
+    )];
+    let tag_highlights = combined_highlights(tag.len(), &tag_base, &tag_matches, match_style);
+    let payload_highlights = combined_highlights(
+        display_payload.len(),
+        &[],
+        &payload_matches,
+        match_style,
+    );
+    // Three columns: only the message column wraps, so long payloads stay
+    // under the content rather than the timestamp.
+    div()
+        .id(("log-line", line.id))
+        .flex()
+        .items_start()
+        .gap(rem(12.))
+        .w_full()
+        .min_w_0()
+        .px(rem(16.))
+        .py(rem(5.))
+        .cursor_text()
+        .hover(move |style| style.bg(hover))
+        .child(
+            div().flex_none().w(rem(76.)).child(
+                SelectableText::new(("log-time", line.id), line.at.clone())
+                    .document_order(line.id * 4)
+                    .text_style(time_style.clone())
+                    .highlights(time_highlights),
+            ),
+        )
+        .child(
+            div().flex_none().w(rem(52.)).child(
+                SelectableText::new(("log-level", line.id), tag)
+                    .document_order(line.id * 4 + 1)
+                    .text_style(cell_style.clone())
+                    .highlights(tag_highlights),
+            ),
+        )
+        .child(
+            div().flex_1().min_w_0().child(
+                SelectableText::new(("log-message", line.id), display_payload)
+                    .document_order(line.id * 4 + 2)
+                    .text_style(cell_style.clone())
+                    .highlights(payload_highlights),
+            ),
+        )
+        .into_any_element()
+}
+
 impl Myhomo {
     fn log_sources(&self) -> Vec<String> {
-        let mut sources = BTreeSet::new();
-        for line in &self.logs {
-            let source = log_source(&line.entry.payload);
-            if !source.is_empty() {
-                sources.insert(source.to_owned());
+        let mut sources: Vec<String> = self.log_source_counts.keys().cloned().collect();
+        if let Some(current) = &self.log_source
+            && !self.log_source_counts.contains_key(current)
+        {
+            sources.push(current.clone());
+        }
+        sources.sort();
+        sources
+    }
+
+    fn log_matches_filter(&self, line: &LogLine) -> bool {
+        self.logs_filter
+            .as_ref()
+            .is_some_and(|filter| filter.matches(line))
+    }
+
+    /// Adds a received line to the retained log and the filtered view, keeping
+    /// the list and source counts in step. Returns whether the line is visible
+    /// under the current filter.
+    pub(crate) fn push_log_line(&mut self, line: Rc<LogLine>, limit: usize) -> bool {
+        let source = log_source(&line.entry.payload);
+        if !source.is_empty() {
+            *self.log_source_counts.entry(source.to_owned()).or_default() += 1;
+        }
+        let matched = self.log_matches_filter(&line);
+        self.logs.push_front(line.clone());
+        if matched {
+            Rc::make_mut(&mut self.logs_view).push_front(line);
+            if self.page == "logs" {
+                self.logs_list.splice(0..0, 1);
+            } else {
+                self.logs_list_dirty = true;
             }
         }
-        if let Some(current) = &self.log_source {
-            sources.insert(current.clone());
+        self.trim_logs(limit);
+        matched
+    }
+
+    /// Drops the oldest logs beyond `limit`, from the retained log, filtered
+    /// view, list state and source counts alike.
+    pub(crate) fn trim_logs(&mut self, limit: usize) {
+        while self.logs.len() > limit {
+            let Some(line) = self.logs.pop_back() else {
+                break;
+            };
+            let source = log_source(&line.entry.payload);
+            if !source.is_empty() {
+                let remove = match self.log_source_counts.get_mut(source) {
+                    Some(count) => {
+                        *count -= 1;
+                        *count == 0
+                    }
+                    None => false,
+                };
+                if remove {
+                    self.log_source_counts.remove(source);
+                }
+            }
+            if self.log_matches_filter(&line) {
+                let view = Rc::make_mut(&mut self.logs_view);
+                if view.back().is_some_and(|last| last.id == line.id) {
+                    let len = view.len();
+                    view.pop_back();
+                    if self.page == "logs" {
+                        if len > 0 {
+                            self.logs_list.splice(len - 1..len, 0);
+                        }
+                    } else {
+                        self.logs_list_dirty = true;
+                    }
+                }
+            }
         }
-        sources.into_iter().collect()
+    }
+
+    /// Rebuilds the virtual list's extent for the current filtered view with
+    /// an initial row-height hint so the scrollbar is usable before rows are
+    /// measured. Off-page log changes only update the view; the list is reset
+    /// here when the page opens instead.
+    pub(crate) fn reset_logs_list(&mut self) {
+        // A wrapped two-line row is the common case; real heights replace
+        // the hint as rows come into view.
+        self.logs_list
+            .reset_with_uniform_height(self.logs_view.len(), px(56.));
+    }
+
+    /// The console opens on its newest line.
+    pub(crate) fn log_scroll_to_top(&self) {
+        self.logs_list.scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.),
+        });
+    }
+
+    pub(crate) fn clear_logs(&mut self, cx: &mut Context<Self>) {
+        self.logs.clear();
+        self.log_source_counts.clear();
+        Rc::make_mut(&mut self.logs_view).clear();
+        if self.page == "logs" {
+            self.logs_list.reset(0);
+            self.logs_list_dirty = false;
+        } else {
+            self.logs_list_dirty = true;
+        }
+        cx.notify();
     }
 
     pub(crate) fn page_logs(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        // The console follows its newest line at the top while it shows it.
-        // With no line arrived since the last frame, an offset that actually
-        // moved is the reader's scroll: away from the top it pauses
-        // following, back at the top it resumes. Compared with the previous
-        // offset, not the current position, so toggling follow at the top
-        // sticks.
-        let scroll = &self.scrolls.logs;
-        let scroll_y = scroll.offset().y.as_f32();
-        let max_y = scroll.max_offset().y.as_f32();
-        let at_top = scroll.offset().y >= px(-8.);
-        if self.logs_rendered == self.logs.len()
-            && max_y == self.logs_max_scroll_y
-            && scroll_y != self.logs_scroll_y
-        {
-            self.log_follow = at_top;
-        }
-        self.logs_scroll_y = scroll_y;
-        self.logs_max_scroll_y = max_y;
-        self.logs_rendered = self.logs.len();
-
         let query = self.logs_query.read(cx).value().to_string();
         let hide_query = self.logs_hide_query.read(cx).value().to_string();
-        let include_match = QueryMatcher::search(&query, self.settings.log_regex);
-        let exclude_match = QueryMatcher::exclude(&hide_query);
-        let hide_enabled = self.settings.log_hide_enabled;
-        let exclude_active =
-            hide_enabled && !hide_query.trim().is_empty() && exclude_match.error.is_none();
-        let mut errors = Vec::new();
-        if let Some(error) = &include_match.error {
-            errors.push(format!("搜索：{error}"));
+        let spec = LogFilterSpec {
+            query: query.clone(),
+            hide_query,
+            regex: self.settings.log_regex,
+            hide_enabled: self.settings.log_hide_enabled,
+            level: self.log_filter,
+            source: self.log_source.clone(),
+        };
+        if self
+            .logs_filter
+            .as_ref()
+            .is_none_or(|filter| filter.spec() != &spec)
+        {
+            let filter = LogFilter::new(spec);
+            let view: VecDeque<Rc<LogLine>> = self
+                .logs
+                .iter()
+                .filter(|line| filter.matches(line))
+                .cloned()
+                .collect();
+            self.logs_view = Rc::new(view);
+            self.reset_logs_list();
+            self.logs_list_dirty = false;
+            self.logs_filter = Some(filter);
         }
-        if hide_enabled {
-            if let Some(error) = &exclude_match.error {
-                errors.push(format!("排除规则：{error}"));
-            }
-        }
+        // The console follows its newest line at the top; scrolling away from
+        // the top pauses following, scrolling back resumes it.
+        let top = self.logs_list.logical_scroll_top();
+        self.log_follow = top.item_ix == 0 && top.offset_in_item <= px(8.);
 
-        let level_filter = self.log_filter;
-        let source_filter = self.log_source.as_deref();
-        let matching: Vec<&LogLine> = self
-            .logs
-            .iter()
-            .filter(|line| {
-                let bucket = log_bucket(&line.entry.level);
-                if level_filter != "all" && bucket != level_filter {
-                    return false;
-                }
-                if let Some(source) = source_filter {
-                    if log_source(&line.entry.payload) != source {
-                        return false;
-                    }
-                }
-                let tag = log_style(bucket).0;
-                let fields = [
-                    line.at.as_str(),
-                    tag,
-                    line.entry.level.as_str(),
-                    log_source(&line.entry.payload),
-                    line.entry.payload.as_str(),
-                ];
-                if include_match.active() && !include_match.matches(&fields) {
-                    return false;
-                }
-                if exclude_active && exclude_match.matches(&fields) {
-                    return false;
-                }
-                true
-            })
-            .collect();
-        let matched = matching.len();
+        let log_filter_state = self.logs_filter.as_ref().expect("log filter");
+        let include_match = log_filter_state.include.clone();
+        let errors = log_filter_state.errors();
+        let matched = self.logs_view.len();
         let total = self.logs.len();
 
         let search = SearchField::new(&self.logs_query)
@@ -406,7 +631,7 @@ impl Myhomo {
                     this.log_filter = id;
                     // A filter keeps following from the newest line.
                     this.log_follow = true;
-                    this.scrolls.logs.set_offset(Point::default());
+                    this.log_scroll_to_top();
                     cx.notify();
                 }
             }));
@@ -440,7 +665,7 @@ impl Myhomo {
                     source_choices.get(*index - 1).cloned()
                 };
                 if this.log_follow {
-                    this.scrolls.logs.set_offset(Point::default());
+                    this.log_scroll_to_top();
                 }
                 cx.notify();
             }));
@@ -485,7 +710,7 @@ impl Myhomo {
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.log_paused = !this.log_paused;
                             if !this.log_paused && this.log_follow {
-                                this.scrolls.logs.set_offset(Point::default());
+                                this.log_scroll_to_top();
                             }
                             cx.notify();
                         })),
@@ -516,89 +741,33 @@ impl Myhomo {
             background_color: Some(color(ColorRole::TERTIARY_CONTAINER).into()),
             ..Default::default()
         };
-        let visible_copy: Vec<String> = matching.iter().map(|line| log_row_text(line)).collect();
         let time_style = log_text_style(ColorRole::ON_SURFACE_VARIANT);
         let cell_style = log_text_style(ColorRole::ON_SURFACE);
-        let lines: Vec<AnyElement> = matching
-            .iter()
-            .map(|line| {
-                let bucket = log_bucket(&line.entry.level);
-                let (tag, ink) = log_style(bucket);
-                let hover = gpui_kit_material::tokens::state::hovered(
-                    color(ColorRole::SURFACE_CONTAINER_LOWEST),
-                    color(ColorRole::ON_SURFACE),
-                );
-                let payload = line.entry.payload.as_str();
-                let (display_payload, payload_map) = wrap_long_tokens(payload);
-                let mut time_matches = Vec::new();
-                let mut tag_matches = Vec::new();
-                let mut payload_matches = Vec::new();
-                if include_match.active() {
-                    include_match.highlight(&line.at, 0, &mut time_matches);
-                    include_match.highlight(tag, 0, &mut tag_matches);
-                    include_match.highlight(payload, 0, &mut payload_matches);
-                }
-                let payload_matches: Vec<Range<usize>> = payload_matches
-                    .into_iter()
-                    .map(|range| mapped_range(range, &payload_map, display_payload.len()))
-                    .collect();
-                let time_highlights =
-                    combined_highlights(line.at.len(), &[], &time_matches, match_style);
-                let tag_base = [(
-                    0..tag.len(),
-                    HighlightStyle {
-                        color: Some(color(ink).into()),
-                        font_weight: Some(FontWeight::SEMIBOLD),
-                        ..Default::default()
-                    },
-                )];
-                let tag_highlights = combined_highlights(tag.len(), &tag_base, &tag_matches, match_style);
-                let payload_highlights = combined_highlights(
-                    display_payload.len(),
-                    &[],
-                    &payload_matches,
-                    match_style,
-                );
-                // Three columns: only the message column wraps, so long
-                // payloads stay under the content rather than the timestamp.
-                div()
-                    .id(("log-line", line.id))
-                    .flex()
-                    .items_start()
-                    .gap(rem(12.))
-                    .w_full()
-                    .min_w_0()
-                    .px(rem(16.))
-                    .py(rem(5.))
-                    .cursor_text()
-                    .hover(move |style| style.bg(hover))
-                    .child(
-                        div().flex_none().w(rem(76.)).child(
-                            SelectableText::new(("log-time", line.id), line.at.clone())
-                                .document_order(line.id * 4)
-                                .text_style(time_style.clone())
-                                .highlights(time_highlights),
-                        ),
+        let hover = gpui_kit_material::tokens::state::hovered(
+            color(ColorRole::SURFACE_CONTAINER_LOWEST),
+            color(ColorRole::ON_SURFACE),
+        );
+        let rows = self.logs_view.clone();
+        let include_active = include_match.active();
+        let log_list = list(self.logs_list.clone(), move |ix, _window, _cx| {
+            rows.get(ix)
+                .map(|line| {
+                    log_row(
+                        line,
+                        &include_match,
+                        include_active,
+                        &time_style,
+                        &cell_style,
+                        match_style,
+                        hover,
                     )
-                    .child(
-                        div().flex_none().w(rem(52.)).child(
-                            SelectableText::new(("log-level", line.id), tag)
-                                .document_order(line.id * 4 + 1)
-                                .text_style(cell_style.clone())
-                                .highlights(tag_highlights),
-                        ),
-                    )
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            SelectableText::new(("log-message", line.id), display_payload)
-                                .document_order(line.id * 4 + 2)
-                                .text_style(cell_style.clone())
-                                .highlights(payload_highlights),
-                        ),
-                    )
-                    .into_any_element()
-            })
-            .collect();
+                })
+                .unwrap_or_else(|| div().into_any_element())
+        })
+        .w_full()
+        .flex_1()
+        .min_h_0()
+        .py(rem(8.));
 
         let empty_state = if self.logs.is_empty() {
             if self.log_paused {
@@ -645,37 +814,27 @@ impl Myhomo {
         let context_menu = MaterialContextMenu::new("log-context-menu", move |_window, _cx| {
             let selected = context_selection.clone();
             let has_selection = !selected.trim().is_empty();
-            let all_text = visible_copy.join("\n");
-            let has_visible = !visible_copy.is_empty();
-            MaterialMenu::new("log-context-menu-items")
-                .item(
-                    MaterialMenuItem::new("复制选中文本")
-                        .leading(symbol("content_copy", false))
-                        .trailing_text("Ctrl+C")
-                        .disabled(!has_selection)
-                        .on_click(move |_, _, cx| {
-                            if !selected.trim().is_empty() {
-                                cx.write_to_clipboard(ClipboardItem::new_string(selected.clone()));
-                            }
-                        }),
-                )
-                .item(
-                    MaterialMenuItem::new("复制全部可见日志")
-                        .leading(symbol("copy_all", false))
-                        .disabled(!has_visible)
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(all_text.clone()));
-                        }),
-                )
+            MaterialMenu::new("log-context-menu-items").item(
+                MaterialMenuItem::new("复制选中文本")
+                    .leading(symbol("content_copy", false))
+                    .trailing_text("Ctrl+C")
+                    .disabled(!has_selection)
+                    .on_click(move |_, _, cx| {
+                        if !selected.trim().is_empty() {
+                            cx.write_to_clipboard(ClipboardItem::new_string(selected.clone()));
+                        }
+                    }),
+            )
         });
+        let empty = self.logs_view.is_empty();
         let content = div()
             .id("log-scroll")
             .flex_1()
             .min_h_0()
             .w_full()
             .min_w_0()
-            .track_scroll(scroll)
-            .overflow_y_scroll()
+            .flex()
+            .flex_col()
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, _: &MouseDownEvent, window, cx| {
@@ -684,16 +843,8 @@ impl Myhomo {
                     cx.notify();
                 }),
             )
-            .when(lines.is_empty(), |d| d.child(empty_state))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .min_w_0()
-                    .py(rem(8.))
-                    .children(lines),
-            );
+            .when(empty, |d| d.child(empty_state))
+            .when(!empty, |d| d.child(log_list));
         let scroll_area = div()
             .relative()
             .flex_1()
@@ -704,7 +855,7 @@ impl Myhomo {
             .flex_col()
             .child(context_menu)
             .child(content)
-            .child(scrollbar_overlay(scroll));
+            .child(scrollbar_overlay(&self.logs_list));
         let console = div()
             .size_full()
             .flex()
@@ -794,6 +945,32 @@ mod tests {
                 ("gateway timeout".into(), true),
             ]
         );
+    }
+
+    #[test]
+    fn filter_combines_level_source_and_terms() {
+        let entry = |level: &str, payload: &str| LogLine {
+            id: 0,
+            at: "13:00:00".into(),
+            entry: crate::backend::api::LogEntry {
+                level: level.into(),
+                payload: payload.into(),
+            },
+        };
+        let spec = LogFilterSpec {
+            query: "dial".into(),
+            hide_query: "timeout".into(),
+            regex: false,
+            hide_enabled: true,
+            level: "warning",
+            source: Some("[TCP]".into()),
+        };
+        let filter = LogFilter::new(spec);
+        assert!(filter.matches(&entry("warning", "[TCP] dial failed")));
+        assert!(!filter.matches(&entry("info", "[TCP] dial failed")));
+        assert!(!filter.matches(&entry("warning", "[DNS] dial failed")));
+        assert!(!filter.matches(&entry("warning", "[TCP] dial timeout")));
+        assert!(!filter.matches(&entry("warning", "[TCP] connected")));
     }
 
     #[test]

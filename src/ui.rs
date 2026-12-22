@@ -2,7 +2,7 @@
 //! frame, hero cards, tables and settings rows.
 use std::{cell::RefCell, collections::HashMap};
 
-use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle, ScrollbarMode};
 use gpui_kit::{prelude::*, *};
 use gpui_kit_material::color::themes::{Contrast, ThemeId, ThemeMode};
 use gpui_kit_material::icons::{Icon, Style, Symbol};
@@ -427,7 +427,7 @@ pub fn is_scrolled(handle: &ScrollHandle) -> bool {
 /// `vertical_scrollbar` attaches the overlay inside the scroll container, so
 /// it scrolls away with the content; placing it as a sibling of the scroll
 /// area keeps it over the viewport.
-pub fn scrollbar_overlay(handle: &ScrollHandle) -> Div {
+pub fn scrollbar_overlay<H: ScrollbarHandle + Clone>(handle: &H) -> Div {
     div().absolute().inset_0().child(
         Scrollbar::vertical(handle)
             .mode(ScrollbarMode::Always)

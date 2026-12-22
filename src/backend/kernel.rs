@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_channel::Sender;
 
@@ -247,6 +247,8 @@ pub struct Core {
     op_lock: Mutex<()>,
     use_helper: AtomicBool,
     helper_update_declined: AtomicBool,
+    /// 连接页自动轮询 `/connections` 的间隔（毫秒）；0 表示暂停自动轮询。
+    conns_interval_ms: AtomicU64,
     pub pid: AtomicU32,
 }
 
@@ -262,6 +264,7 @@ impl Core {
             op_lock: Mutex::new(()),
             use_helper: AtomicBool::new(false),
             helper_update_declined: AtomicBool::new(false),
+            conns_interval_ms: AtomicU64::new(1500),
             pid: AtomicU32::new(0),
         });
         if let Ok(mut slot) = GLOBAL_CORE.lock() {
@@ -276,6 +279,11 @@ impl Core {
 
     pub fn emit(&self, event: CoreEvent) {
         send_event(&self.events, event);
+    }
+
+    /// 调整连接轮询间隔；已有监控线程会在下一个检查点按新间隔生效。
+    pub fn set_conns_interval_ms(&self, millis: u64) {
+        self.conns_interval_ms.store(millis, Ordering::Relaxed);
     }
 
     pub fn start(self: &Arc<Self>, settings: Settings, profile: Option<Profile>) {
@@ -626,16 +634,24 @@ fn spawn_logs(core: Arc<Core>, session: u64, api: Api) {
 
 fn spawn_monitor(core: Arc<Core>, session: u64, api: Api) {
     std::thread::spawn(move || {
+        let mut last: Option<Instant> = None;
         while core.session.load(Ordering::SeqCst) == session {
-            if let Ok(conns) = api.connections() {
-                core.emit(CoreEvent::Connections(conns));
-            }
-            for _ in 0..6 {
-                if core.session.load(Ordering::SeqCst) != session {
-                    return;
+            let interval = core.conns_interval_ms.load(Ordering::Relaxed);
+            let due = match last {
+                Some(at) => interval > 0 && at.elapsed() >= Duration::from_millis(interval),
+                None => interval > 0,
+            };
+            if due {
+                if let Ok(conns) = api.connections() {
+                    core.emit(CoreEvent::Connections(conns));
                 }
-                std::thread::sleep(Duration::from_millis(250));
+                last = Some(Instant::now());
+            } else if interval == 0 {
+                // 手动刷新期间不计时，恢复自动刷新时立即拉取一次。
+                last = None;
             }
+            // 100ms 粒度让刷新频率的调整尽快生效。
+            std::thread::sleep(Duration::from_millis(100));
         }
     });
 }

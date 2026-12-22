@@ -107,6 +107,30 @@ pub(crate) const MODES: [(&str, &str, &str); 3] = [
     ("direct", "直连", "bolt"),
 ];
 
+/// 连接页自动刷新间隔选项（毫秒；0 表示手动刷新）。
+pub(crate) const CONN_REFRESH_OPTIONS: [(u64, &str); 6] = [
+    (1000, "1 秒"),
+    (1500, "1.5 秒"),
+    (2000, "2 秒"),
+    (5000, "5 秒"),
+    (10000, "10 秒"),
+    (0, "手动"),
+];
+pub(crate) const DEFAULT_CONN_REFRESH_MS: u64 = 1500;
+
+/// 连接页排序字段：值与中文标签。
+pub(crate) const CONN_SORTS: [(&str, &str); 9] = [
+    ("start", "开始时间"),
+    ("host", "目标"),
+    ("process", "进程"),
+    ("rule", "规则"),
+    ("chains", "代理链"),
+    ("network", "网络类型"),
+    ("source", "源地址"),
+    ("speed", "速度"),
+    ("total", "总流量"),
+];
+
 pub(crate) fn mode_label(mode: &str) -> &'static str {
     MODES
         .iter()
@@ -219,6 +243,27 @@ pub(crate) struct LogLine {
     pub entry: LogEntry,
 }
 
+/// One connection's throughput between consecutive polls of `/connections`.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ConnSpeed {
+    pub down: f64,
+    pub up: f64,
+    at: Option<Instant>,
+    mark_down: u64,
+    mark_up: u64,
+}
+
+impl ConnSpeed {
+    #[cfg(test)]
+    pub(crate) fn rates(down: f64, up: f64) -> Self {
+        Self {
+            down,
+            up,
+            ..Default::default()
+        }
+    }
+}
+
 /// The range the log retention setting accepts.
 pub(crate) const LOG_LIMIT_MIN: usize = 10;
 pub(crate) const LOG_LIMIT_MAX: usize = 100_000;
@@ -327,6 +372,10 @@ pub struct Myhomo {
     pub(crate) logs_limit_input: Entity<InputState>,
     /// 连接页搜索框。
     pub(crate) conns_query: Entity<InputState>,
+    /// 连接页刷新频率 Select 是否展开。
+    pub(crate) conns_refresh_open: bool,
+    /// 连接页排序菜单是否展开。
+    pub(crate) conns_sort_open: bool,
     /// Whether the proxy-group options menu is open.
     pub(crate) group_options_open: bool,
     pub(crate) mixed_port_input: Entity<InputState>,
@@ -444,6 +493,8 @@ pub struct Myhomo {
     /// The rule provider being fetched again.
     pub(crate) rule_set_updating: Option<String>,
     pub(crate) conns: Connections,
+    /// Per-connection throughput in bytes per second, keyed by connection id.
+    pub(crate) conn_speeds: HashMap<String, ConnSpeed>,
     /// Throughput in bytes per second, smoothed over the last polls.
     pub(crate) rate_down: f64,
     pub(crate) rate_up: f64,
@@ -518,7 +569,16 @@ impl Myhomo {
         let start_on_launch = std::env::args().any(|arg| arg == "--start-kernel");
         let data_dir = data_dir();
         let _ = fs::create_dir_all(&data_dir);
-        let settings = load_settings(&data_dir);
+        let mut settings = load_settings(&data_dir);
+        if !CONN_REFRESH_OPTIONS
+            .iter()
+            .any(|(ms, _)| *ms == settings.conns_refresh_ms)
+        {
+            settings.conns_refresh_ms = DEFAULT_CONN_REFRESH_MS;
+        }
+        if !CONN_SORTS.iter().any(|(id, _)| *id == settings.conns_sort) {
+            settings.conns_sort = "start".into();
+        }
         let profiles = load_profiles(&data_dir);
 
         let sub_url = cx.new(|cx| InputState::new(window, cx));
@@ -609,6 +669,7 @@ impl Myhomo {
 
         let (tx, rx) = async_channel::unbounded::<CoreEvent>();
         let core = Core::new(data_dir, tx);
+        core.set_conns_interval_ms(settings.conns_refresh_ms);
         let subs = vec![
             cx.observe(&rules_query, |_, _, cx| cx.notify()),
             cx.observe(&proxies_query, |_, _, cx| cx.notify()),
@@ -701,6 +762,8 @@ impl Myhomo {
             logs_hide_query,
             logs_limit_input,
             conns_query,
+            conns_refresh_open: false,
+            conns_sort_open: false,
             group_options_open: false,
             mixed_port_input,
             controller_port_input,
@@ -780,6 +843,7 @@ impl Myhomo {
             proxy_provider_updating: None,
             rule_set_updating: None,
             conns: Connections::default(),
+            conn_speeds: HashMap::new(),
             rate_down: 0.,
             rate_up: 0.,
             traffic_mark: None,
@@ -1157,6 +1221,10 @@ impl Myhomo {
         if page != "logs" {
             self.log_settings_open = false;
             self.log_source_open = false;
+        }
+        if page != "connections" {
+            self.conns_refresh_open = false;
+            self.conns_sort_open = false;
         }
         if page == "profiles" {
             self.profiles_view = ProfilesView::List;
@@ -2645,6 +2713,7 @@ impl Myhomo {
 
     pub(crate) fn close_connection(&mut self, id: String) {
         self.conns.connections.retain(|c| c.id != id);
+        self.conn_speeds.remove(&id);
         if let Some(api) = self.core.api() {
             let tx = self.core.events.clone();
             std::thread::spawn(move || {
@@ -2657,6 +2726,7 @@ impl Myhomo {
 
     pub(crate) fn close_all_connections(&mut self) {
         self.conns.connections.clear();
+        self.conn_speeds.clear();
         if let Some(api) = self.core.api() {
             let tx = self.core.events.clone();
             std::thread::spawn(move || {
@@ -3068,6 +3138,46 @@ impl Myhomo {
 
     /// The throughput since the last poll, smoothed, from the totals of
     /// consecutive polls of the kernel's connections.
+    /// Each connection's throughput from its cumulative counters at consecutive
+    /// polls, smoothed so a burst does not flicker a row's figure.
+    fn measure_conn_speeds(&mut self, conns: &Connections) {
+        let now = Instant::now();
+        let mut speeds = HashMap::with_capacity(conns.connections.len());
+        for conn in &conns.connections {
+            let mut speed = self.conn_speeds.get(&conn.id).copied().unwrap_or_default();
+            match speed.at {
+                Some(at) => {
+                    let seconds = now.saturating_duration_since(at).as_secs_f64();
+                    if seconds > 0.2 {
+                        let down =
+                            conn.download.saturating_sub(speed.mark_down) as f64 / seconds;
+                        let up = conn.upload.saturating_sub(speed.mark_up) as f64 / seconds;
+                        speed.down = if speed.down > 0. {
+                            speed.down * 0.35 + down * 0.65
+                        } else {
+                            down
+                        };
+                        speed.up = if speed.up > 0. {
+                            speed.up * 0.35 + up * 0.65
+                        } else {
+                            up
+                        };
+                        speed.mark_down = conn.download;
+                        speed.mark_up = conn.upload;
+                        speed.at = Some(now);
+                    }
+                }
+                None => {
+                    speed.mark_down = conn.download;
+                    speed.mark_up = conn.upload;
+                    speed.at = Some(now);
+                }
+            }
+            speeds.insert(conn.id.clone(), speed);
+        }
+        self.conn_speeds = speeds;
+    }
+
     fn measure_traffic(&mut self, conns: &Connections) {
         let now = Instant::now();
         if let Some((at, down, up)) = self.traffic_mark {
@@ -3121,6 +3231,7 @@ impl Myhomo {
                 self.traffic_mark = None;
                 self.rate_down = 0.;
                 self.rate_up = 0.;
+                self.conn_speeds.clear();
                 self.delays.clear();
                 self.testing.clear();
                 self.testing_nodes.clear();
@@ -3149,6 +3260,7 @@ impl Myhomo {
                 self.proxy_providers_loaded = false;
                 self.proxy_provider_updating = None;
                 self.conns = Connections::default();
+                self.conn_speeds.clear();
                 self.delays.clear();
                 self.testing.clear();
                 self.testing_nodes.clear();
@@ -3168,6 +3280,7 @@ impl Myhomo {
                 self.proxy_providers_loaded = false;
                 self.proxy_provider_updating = None;
                 self.conns = Connections::default();
+                self.conn_speeds.clear();
                 self.delays.clear();
                 self.testing.clear();
                 self.testing_nodes.clear();
@@ -3357,6 +3470,7 @@ impl Myhomo {
             }
             CoreEvent::Connections(mut conns) => {
                 self.measure_traffic(&conns);
+                self.measure_conn_speeds(&conns);
                 // Newest first, so the rows keep their places between polls.
                 conns.connections.sort_by(|a, b| b.start.cmp(&a.start));
                 self.conns = conns;

@@ -286,44 +286,6 @@ pub fn is_trusted_release_url(url: &str) -> bool {
     path == "/YRSB/myhomo/releases" || path.starts_with("/YRSB/myhomo/releases/")
 }
 
-/// 用系统默认浏览器打开发布页地址。
-pub fn open_url(url: &str) -> Result<(), String> {
-    if !is_trusted_release_url(url) {
-        return Err("无效的发布页地址".into());
-    }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::UI::Shell::ShellExecuteW;
-        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-
-        let operation: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
-        let target: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
-        let result = unsafe {
-            ShellExecuteW(
-                std::ptr::null_mut(),
-                operation.as_ptr(),
-                target.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                SW_SHOWNORMAL,
-            )
-        };
-        if result as usize > 32 {
-            Ok(())
-        } else {
-            Err(format!("打开浏览器失败（错误 {}）", result as usize))
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(url)
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| format!("打开浏览器失败：{error}"))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::io::{Read, Write};

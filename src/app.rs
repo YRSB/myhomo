@@ -3162,10 +3162,12 @@ impl Myhomo {
     }
 
     pub(crate) fn open_update_release(&mut self, url: &str, cx: &mut Context<Self>) {
-        if let Err(error) = update::open_url(url) {
-            self.show_snackbar(error);
+        if !update::is_trusted_release_url(url) {
+            self.show_snackbar("无效的发布页地址");
+            cx.notify();
+            return;
         }
-        cx.notify();
+        cx.open_url(url);
     }
 
     pub(crate) fn open_data_dir(&self) {

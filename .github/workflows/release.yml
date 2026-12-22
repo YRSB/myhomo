@@ -48,7 +48,6 @@ jobs:
           $root = (Get-Location).Path
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME -replace '^v', '' } else { '0.0.0-dev' }
-          $cargoVersion = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
 
           Add-Type -TypeDefinition @"
           using System;
@@ -73,26 +72,18 @@ jobs:
           $kernelSource = Join-Path $root 'resources\bin\concord.exe'
           $fingerprint = [MyhomoKernelHash]::Fnv1a64($kernelSource)
           $kernelName = "concord-$fingerprint.exe"
-          $helperName = "myhomo-helper-$cargoVersion-$($fingerprint.Substring(0,12)).exe"
+          $helperNameFile = Join-Path $root 'target\release\myhomo-helper-filename.txt'
+          if (-not (Test-Path -LiteralPath $helperNameFile)) { throw "Missing $helperNameFile" }
+          $helperName = (Get-Content -LiteralPath $helperNameFile -Raw).Trim()
+          if (-not $helperName) { throw "Empty helper filename in $helperNameFile" }
 
+          Write-Host "Helper package: $helperName"
           $packageDir = Join-Path $root 'dist\package'
           $packageBin = Join-Path $packageDir 'bin'
           New-Item -ItemType Directory -Force -Path $packageBin | Out-Null
           Copy-Item -Force target\release\myhomo.exe (Join-Path $packageDir 'myhomo.exe')
           Copy-Item -Force target\release\myhomo-helper.exe (Join-Path $packageDir $helperName)
           Copy-Item -Force $kernelSource (Join-Path $packageBin $kernelName)
-
-          $portableDir = Join-Path $root 'dist\portable'
-          $portableBin = Join-Path $portableDir 'bin'
-          New-Item -ItemType Directory -Force -Path $portableBin | Out-Null
-          Copy-Item -Force target\release\myhomo.exe (Join-Path $portableDir 'myhomo.exe')
-          Copy-Item -Force $kernelSource (Join-Path $portableBin $kernelName)
-          $portableName = "myhomo-portable-$version-windows-x64.zip"
-          $portablePath = Join-Path 'dist' $portableName
-          if (Test-Path -LiteralPath $portablePath) { Remove-Item -Force -LiteralPath $portablePath }
-          Compress-Archive -Path (Join-Path $portableDir '*') -DestinationPath $portablePath -CompressionLevel Optimal
-          $portableHash = (Get-FileHash -LiteralPath $portablePath -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$portableHash  $portableName" | Set-Content -Path "$portablePath.sha256" -Encoding ascii
 
           $iscc = $null
           $command = Get-Command iscc.exe -ErrorAction SilentlyContinue
@@ -121,7 +112,6 @@ jobs:
             tag = $manifestTag
             release_url = $manifestUrl
             installer = [ordered]@{ name = $setupName; sha256 = $setupHash }
-            portable = [ordered]@{ name = $portableName; sha256 = $portableHash }
           }
           $manifest | ConvertTo-Json -Depth 4 | Set-Content -Path (Join-Path $distDir 'latest-windows.json') -Encoding ascii
           $kernel = (Get-Content resources\kernel-release.txt -Raw).Trim()
@@ -129,8 +119,6 @@ jobs:
             '## myhomo Windows x64 build'
             ''
             "- Concord kernel: ``$kernel`` (``$fingerprint``)"
-            "- Portable: ``$portableName``"
-            "- Portable SHA256: ``$portableHash``"
             "- Installer: ``$setupName``"
             "- Installer SHA256: ``$setupHash``"
             "- Update manifest: merged in publish job"
@@ -266,7 +254,6 @@ jobs:
               "tag": windows["tag"],
               "release_url": windows["release_url"],
               "installer": windows.get("installer"),
-              "portable": windows.get("portable"),
               "linux": linux.get("linux"),
           }
           with open("dist/latest.json", "w", encoding="utf-8") as stream:
@@ -281,8 +268,6 @@ jobs:
           tag="$GITHUB_REF_NAME"
           files=(
             dist/latest.json
-            dist/myhomo-portable-*-windows-x64.zip
-            dist/myhomo-portable-*-windows-x64.zip.sha256
             dist/myhomo-setup-*-windows-x64.exe
             dist/myhomo-setup-*-windows-x64.exe.sha256
             dist/myhomo-*-x86_64.pkg.tar.zst

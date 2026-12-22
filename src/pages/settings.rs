@@ -841,7 +841,7 @@ impl Myhomo {
         } else if helper_ready && !helper_outdated {
             "按需服务，仅托管内核与 TUN 时运行；卸载会停止内核与 TUN。".to_string()
         } else if helper_ready {
-            "需更新以匹配当前版本；更新会请求一次 UAC，应用不重启。".to_string()
+            "需更新以匹配当前内核或 Helper 组件；更新会请求一次 UAC，应用不重启。".to_string()
         } else {
             "未安装；安装并授权后即可开启 TUN。".to_string()
         };
@@ -942,7 +942,7 @@ impl Myhomo {
                 if linux_tun {
                     "正在等待管理员授权；如已弹出 polkit/pkexec 密码提示，请确认。"
                 } else if helper_outdated {
-                    "正在更新 Helper 服务以匹配当前应用版本；如已弹出 UAC，请确认。"
+                    "正在更新 Helper 服务以匹配当前内核或 Helper 组件；如已弹出 UAC，请确认。"
                 } else {
                     "正在等待管理员授权；如已弹出 UAC，请确认。"
                 },
@@ -1331,7 +1331,7 @@ impl Myhomo {
         let data_dir = self.core.data_dir.display().to_string();
         let platform = kernel_platform_label();
         let kernel = format!(
-            "Concord {EMBEDDED_KERNEL_VERSION}（官方发布 {EMBEDDED_KERNEL_RELEASE}，{platform}），随安装包/便携包提供。"
+            "Concord {EMBEDDED_KERNEL_VERSION}（官方发布 {EMBEDDED_KERNEL_RELEASE}，{platform}），随安装包提供。"
         );
         let open = material_button("open-data-dir", ButtonVariant::Text)
             .icon(icon("folder_open", 18., ColorRole::PRIMARY))

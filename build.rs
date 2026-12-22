@@ -6,10 +6,46 @@ use std::path::PathBuf;
 /// written by scripts/fetch-concord.ps1.
 const DEFAULT_KERNEL_RELEASE: &str = "v0.1.0+3";
 
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+/// Helper 的构建输入：独立 Helper 二进制实际编译的全部源码。与应用版本解耦，
+/// 只有 Helper 自身或内置内核变化时才改变服务身份，避免纯应用更新要求
+/// 重新注册 Helper 服务。
+const HELPER_SOURCES: [&str; 3] = [
+    "src/bin/myhomo-helper.rs",
+    "src/backend/helper.rs",
+    "src/backend/build_info.rs",
+];
+
+fn hash_bytes(mut hash: u64, bytes: &[u8]) -> u64 {
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    hash
+}
+
+fn helper_source_hash(kernel_fingerprint: &str, manifest: &PathBuf) -> String {
+    let mut hash = hash_bytes(FNV_OFFSET, kernel_fingerprint.as_bytes());
+    hash = hash_bytes(hash, &[0]);
+    for relative in HELPER_SOURCES {
+        let path = manifest.join(relative);
+        println!("cargo:rerun-if-changed={}", path.display());
+        let bytes = fs::read(&path).unwrap_or_else(|error| {
+            panic!("读取 Helper 源文件 {} 失败：{error}", path.display())
+        });
+        hash = hash_bytes(hash, &bytes);
+        hash = hash_bytes(hash, &[0]);
+    }
+    format!("{hash:016x}")
+}
+
 /// FNV-1a 64-bit of the bundled Concord executable, plus its size and a
-/// versioned Helper filename derived from it. The app and Helper identify the
-/// sidecar kernel placed by the installer or portable archive, and the fetch
-/// script's release tag lets the UI report which upstream release is bundled.
+/// Helper filename derived from the Helper sources and the kernel fingerprint.
+/// The app and Helper identify the sidecar kernel placed by the installer,
+/// and the fetch script's release tag lets the UI report which upstream
+/// release is bundled.
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
@@ -28,18 +64,26 @@ fn main() {
             path.display()
         )
     });
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for byte in &bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    let fingerprint = format!("{hash:016x}");
+    let fingerprint = format!("{:016x}", hash_bytes(FNV_OFFSET, &bytes));
     println!("cargo:rustc-env=MYHOMO_KERNEL_FINGERPRINT={fingerprint}");
     println!("cargo:rustc-env=MYHOMO_KERNEL_SIZE={}", bytes.len());
-    let version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string());
     let fingerprint_short = &fingerprint[..12];
     let helper_ext = if target_os == "windows" { ".exe" } else { "" };
-    println!("cargo:rustc-env=MYHOMO_HELPER_FILENAME=myhomo-helper-{version}-{fingerprint_short}{helper_ext}");
+    let helper_hash = helper_source_hash(&fingerprint, &manifest);
+    let helper_short = &helper_hash[..12];
+    let helper_filename = format!("myhomo-helper-{fingerprint_short}-{helper_short}{helper_ext}");
+    println!("cargo:rustc-env=MYHOMO_HELPER_IDENTITY={helper_hash}/{fingerprint}");
+    println!("cargo:rustc-env=MYHOMO_HELPER_FILENAME={helper_filename}");
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+    let profile = env::var("PROFILE").unwrap_or_default();
+    if let Some(profile_dir) = out_dir
+        .ancestors()
+        .find(|dir| dir.file_name().and_then(|name| name.to_str()) == Some(profile.as_str()))
+    {
+        if let Err(error) = fs::write(profile_dir.join("myhomo-helper-filename.txt"), &helper_filename) {
+            println!("cargo:warning=写入 Helper 文件名失败：{error}");
+        }
+    }
 
     let release_path = manifest.join("resources").join("kernel-release.txt");
     println!("cargo:rerun-if-changed={}", release_path.display());

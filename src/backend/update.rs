@@ -26,8 +26,6 @@ pub struct ReleaseAsset {
 struct PlatformAssets {
     #[serde(default)]
     installer: Option<ReleaseAsset>,
-    #[serde(default)]
-    portable: Option<ReleaseAsset>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -38,8 +36,6 @@ struct UpdateManifest {
     release_url: String,
     #[serde(default)]
     installer: Option<ReleaseAsset>,
-    #[serde(default)]
-    portable: Option<ReleaseAsset>,
     #[serde(default)]
     linux: Option<PlatformAssets>,
 }
@@ -63,9 +59,6 @@ pub struct UpdateInfo {
     /// 预留给后续应用内下载：安装包文件名与 SHA-256。
     #[allow(dead_code)]
     pub installer: Option<ReleaseAsset>,
-    /// 预留给后续应用内下载：便携包文件名与 SHA-256。
-    #[allow(dead_code)]
-    pub portable: Option<ReleaseAsset>,
 }
 
 impl UpdateInfo {
@@ -146,16 +139,13 @@ fn request_error(what: &str, error: reqwest::Error) -> String {
     }
 }
 
-fn platform_assets(
-    manifest: &UpdateManifest,
-    target_os: &str,
-) -> (Option<ReleaseAsset>, Option<ReleaseAsset>) {
+fn platform_installer(manifest: &UpdateManifest, target_os: &str) -> Option<ReleaseAsset> {
     if target_os == "linux" {
         if let Some(linux) = manifest.linux.as_ref() {
-            return (linux.installer.clone(), linux.portable.clone());
+            return linux.installer.clone();
         }
     }
-    (manifest.installer.clone(), manifest.portable.clone())
+    manifest.installer.clone()
 }
 
 fn info_from_manifest(manifest: UpdateManifest, current: &str) -> Result<UpdateInfo, String> {
@@ -172,9 +162,8 @@ fn info_from_manifest(manifest: UpdateManifest, current: &str) -> Result<UpdateI
     } else {
         "windows"
     };
-    let (installer, portable) = platform_assets(&manifest, target_os);
+    let installer = platform_installer(&manifest, target_os);
     validate_asset(installer.as_ref(), "安装包")?;
-    validate_asset(portable.as_ref(), "便携包")?;
     let is_newer = compare_versions(&latest, &current) == Some(Ordering::Greater);
     let tag = manifest.tag.trim();
     Ok(UpdateInfo {
@@ -187,7 +176,6 @@ fn info_from_manifest(manifest: UpdateManifest, current: &str) -> Result<UpdateI
         is_newer,
         release_url,
         installer,
-        portable,
     })
 }
 
@@ -210,7 +198,6 @@ fn info_from_api(release: ApiRelease, current: &str) -> Result<UpdateInfo, Strin
         is_newer,
         release_url,
         installer: None,
-        portable: None,
     })
 }
 
@@ -356,7 +343,6 @@ mod tests {
                 name: "myhomo-setup-0.2.0-windows-x64.exe".into(),
                 sha256: "a".repeat(64),
             }),
-            portable: None,
             linux: None,
         };
         let info = info_from_manifest(manifest, "0.1.3").unwrap();
@@ -369,7 +355,6 @@ mod tests {
             tag: String::new(),
             release_url: "https://github.com/YRSB/myhomo/releases".into(),
             installer: None,
-            portable: None,
             linux: None,
         };
         let info = info_from_manifest(same, "0.1.3").unwrap();
@@ -381,7 +366,6 @@ mod tests {
             tag: "v0.2.0".into(),
             release_url: "https://example.com/release".into(),
             installer: None,
-            portable: None,
             linux: None,
         };
         assert!(info_from_manifest(bad_url, "0.1.3").is_err());
@@ -394,7 +378,6 @@ mod tests {
                 name: "setup.exe".into(),
                 sha256: "xyz".into(),
             }),
-            portable: None,
             linux: None,
         };
         assert!(info_from_manifest(bad_hash, "0.1.3").is_err());
@@ -404,22 +387,19 @@ mod tests {
             tag: "v0.2.0".into(),
             release_url: "https://github.com/YRSB/myhomo/releases/tag/v0.2.0".into(),
             installer: None,
-            portable: None,
             linux: Some(PlatformAssets {
-                installer: None,
-                portable: Some(ReleaseAsset {
-                    name: "myhomo-portable-0.2.0-linux-x64.tar.gz".into(),
+                installer: Some(ReleaseAsset {
+                    name: "myhomo-0.2.0-1-x86_64.pkg.tar.zst".into(),
                     sha256: "b".repeat(64),
                 }),
             }),
         };
-        let (_, linux_portable) = platform_assets(&manifest, "linux");
+        let linux_installer = platform_installer(&manifest, "linux");
         assert_eq!(
-            linux_portable.unwrap().name,
-            "myhomo-portable-0.2.0-linux-x64.tar.gz"
+            linux_installer.unwrap().name,
+            "myhomo-0.2.0-1-x86_64.pkg.tar.zst"
         );
-        let (_, windows_portable) = platform_assets(&manifest, "windows");
-        assert!(windows_portable.is_none());
+        assert!(platform_installer(&manifest, "windows").is_none());
     }
 
     #[test]

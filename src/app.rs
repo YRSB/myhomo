@@ -3385,24 +3385,6 @@ impl Myhomo {
                     self.show_snackbar(format!("授权失败：{}", truncate(&text, 120)));
                 }
             }
-            CoreEvent::HelperUpdateStarted => {
-                self.helper_busy = true;
-                self.helper_ready = true;
-                self.helper_outdated = true;
-                self.show_snackbar("检测到旧版 Helper 服务，正在请求管理员授权更新…");
-            }
-            CoreEvent::HelperUpdated { ok, message } => {
-                self.helper_busy = false;
-                let probe = helper::probe();
-                self.helper_ready = probe.ready;
-                self.helper_outdated = probe.ready && !probe.current;
-                if ok {
-                    self.show_snackbar("Helper 服务已更新，正在使用当前版本内核");
-                } else {
-                    let text = message.unwrap_or_else(|| "未知错误".into());
-                    self.show_snackbar(format!("更新 Helper 服务失败：{}", truncate(&text, 120)));
-                }
-            }
             CoreEvent::Configs(configs) => {
                 if matches!(configs.mode.as_str(), "rule" | "global" | "direct") {
                     self.settings.mode = configs.mode;

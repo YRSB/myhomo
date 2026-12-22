@@ -42,6 +42,7 @@ Name: "{autoprograms}\myhomo"; Filename: "{app}\myhomo.exe"; WorkingDir: "{app}"
 Name: "{autodesktop}\myhomo"; Filename: "{app}\myhomo.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
+Filename: "{app}\myhomo.exe"; Parameters: "--sync-helper-service"; Flags: runhidden waituntilterminated; StatusMsg: "正在同步 Helper 服务..."
 Filename: "{app}\myhomo.exe"; Description: "{cm:LaunchProgram,myhomo}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]

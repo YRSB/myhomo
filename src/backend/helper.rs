@@ -136,6 +136,7 @@ mod imp {
     const DISPLAY_NAME: &str = "MyHomo Helper Service";
     const PIPE_NAME: &str = r"\\.\pipe\myhomo-helper";
     const ERROR_CANCELLED: u32 = 1223;
+    const ERROR_SERVICE_DOES_NOT_EXIST: u32 = 1060;
 
     static RUNTIME: OnceLock<Arc<HelperRuntime>> = OnceLock::new();
 
@@ -904,6 +905,56 @@ mod imp {
     }
 
     /// `QueryServiceConfig` returns the full quoted command line, including
+    /// arguments; split it into tokens without interpreting shell syntax.
+    fn split_command_line(command: &Path) -> Vec<String> {
+        let raw = command.as_os_str().to_string_lossy();
+        let mut tokens = Vec::new();
+        let mut current = String::new();
+        let mut in_quotes = false;
+        let mut has_token = false;
+        for ch in raw.chars() {
+            match ch {
+                '"' => {
+                    in_quotes = !in_quotes;
+                    has_token = true;
+                }
+                ch if ch.is_whitespace() && !in_quotes => {
+                    if has_token {
+                        tokens.push(std::mem::take(&mut current));
+                        has_token = false;
+                    }
+                }
+                ch => {
+                    current.push(ch);
+                    has_token = true;
+                }
+            }
+        }
+        if has_token {
+            tokens.push(current);
+        }
+        tokens
+    }
+
+    /// 从已注册服务的命令行继承 `--owner-sid` 与 `--data-dir`，供安装器
+    /// 升级 Helper 时沿用原本授权的账户与数据目录。
+    pub(super) fn service_launch_params(command: &Path) -> Option<(String, PathBuf)> {
+        let tokens = split_command_line(command);
+        let value_after = |key: &str| {
+            tokens
+                .iter()
+                .position(|token| token == key)
+                .and_then(|index| tokens.get(index + 1))
+        };
+        let owner_sid = value_after("--owner-sid")
+            .filter(|value| !value.is_empty())?
+            .clone();
+        let data_dir = value_after("--data-dir")
+            .filter(|value| !value.is_empty())?;
+        Some((owner_sid, PathBuf::from(data_dir)))
+    }
+
+    /// `QueryServiceConfig` returns the full quoted command line, including
     /// arguments; extract the executable path and compare it to our sidecar.
     pub(super) fn service_command_matches(command: &Path, expected: &Path) -> bool {
         let raw = command.as_os_str().to_string_lossy();
@@ -1023,6 +1074,71 @@ mod imp {
         Ok(())
     }
 
+    /// 创建并校验按需 Helper 服务：指向当前安装目录按构建身份命名的 Helper 文件，
+    /// 授予安装账户最小权限 DACL，启动一次确认能加载旁路内核后恢复停止状态。
+    fn configure_helper_service(
+        manager: &ServiceManager,
+        helper_exe: &Path,
+        owner_sid: &str,
+        data_dir: &Path,
+    ) -> Result<(), String> {
+        let launch_arguments = vec![
+            OsString::from("--helper-service"),
+            OsString::from("--owner-sid"),
+            OsString::from(owner_sid),
+            OsString::from("--data-dir"),
+            data_dir.as_os_str().to_os_string(),
+        ];
+        let info = ServiceInfo {
+            name: OsString::from(SERVICE_NAME),
+            display_name: OsString::from(DISPLAY_NAME),
+            service_type: ServiceType::OWN_PROCESS,
+            // 仅按需运行：由应用在启动 Helper 托管的内核前拉起，停止内核或
+            // 应用退出后随之停止，不再是开机常驻的 SYSTEM 服务。
+            start_type: ServiceStartType::OnDemand,
+            error_control: ServiceErrorControl::Normal,
+            executable_path: helper_exe.to_path_buf(),
+            launch_arguments,
+            dependencies: Vec::new(),
+            account_name: None,
+            account_password: None,
+        };
+        let service = manager
+            .create_service(
+                &info,
+                ServiceAccess::START
+                    | ServiceAccess::QUERY_STATUS
+                    | ServiceAccess::STOP
+                    | ServiceAccess::WRITE_DAC,
+            )
+            .map_err(|e| format!("注册 Helper 服务失败：{e}"))?;
+        set_service_dacl(&service, owner_sid)?;
+        // Start once to verify the service runtime finds the sidecar kernel
+        // and binds its pipe, then return to the stopped on-demand state.
+        service
+            .start::<&OsStr>(&[])
+            .map_err(|e| format!("启动 Helper 服务失败：{e}"))?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match service.query_status() {
+                Ok(status) if status.current_state == ServiceState::Running => break,
+                Ok(status) if status.current_state == ServiceState::Stopped => {
+                    return Err(format!(
+                        "Helper 服务启动后立即停止：{}",
+                        log_tail(&helper_log_path(), 500)
+                    ));
+                }
+                _ => {}
+            }
+            if Instant::now() >= deadline {
+                return Err("Helper 服务启动超时".into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        stop_service_handle(&service);
+        Ok(())
+    }
+
     fn install_helper(owner_pid: u32, data_dir: &Path) -> Result<(), String> {
         let owner_sid = process_user_sid(owner_pid).map_err(|e| format!("读取请求账户失败：{e}"))?;
         let my_sid = current_user_sid()?;
@@ -1050,62 +1166,84 @@ mod imp {
         .map_err(|e| format!("打开服务管理器失败：{e}"))?;
         remove_service(&manager)?;
         cleanup_old_sidecars(&install_dir);
-        let launch_arguments = vec![
-            OsString::from("--helper-service"),
-            OsString::from("--owner-sid"),
-            OsString::from(owner_sid.clone()),
-            OsString::from("--data-dir"),
-            data_dir.as_os_str().to_os_string(),
-        ];
-        let info = ServiceInfo {
-            name: OsString::from(SERVICE_NAME),
-            display_name: OsString::from(DISPLAY_NAME),
-            service_type: ServiceType::OWN_PROCESS,
-            // 仅按需运行：由应用在启动 Helper 托管的内核前拉起，停止内核或
-            // 应用退出后随之停止，不再是开机常驻的 SYSTEM 服务。
-            start_type: ServiceStartType::OnDemand,
-            error_control: ServiceErrorControl::Normal,
-            executable_path: helper_exe,
-            launch_arguments,
-            dependencies: Vec::new(),
-            account_name: None,
-            account_password: None,
-        };
-        let service = manager
-            .create_service(
-                &info,
-                ServiceAccess::START
-                    | ServiceAccess::QUERY_STATUS
-                    | ServiceAccess::STOP
-                    | ServiceAccess::WRITE_DAC,
-            )
-            .map_err(|e| format!("注册 Helper 服务失败：{e}"))?;
-        set_service_dacl(&service, &owner_sid)?;
-        // Start once to verify the service runtime finds the sidecar kernel
-        // and binds its pipe, then return to the stopped on-demand state.
-        service
-            .start::<&OsStr>(&[])
-            .map_err(|e| format!("启动 Helper 服务失败：{e}"))?;
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            match service.query_status() {
-                Ok(status) if status.current_state == ServiceState::Running => break,
-                Ok(status) if status.current_state == ServiceState::Stopped => {
-                    return Err(format!(
-                        "Helper 服务启动后立即停止：{}",
-                        log_tail(&helper_log_path(), 500)
-                    ));
-                }
-                _ => {}
-            }
-            if Instant::now() >= deadline {
-                return Err("Helper 服务启动超时".into());
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        stop_service_handle(&service);
+        configure_helper_service(&manager, &helper_exe, &owner_sid, &data_dir)?;
         helper_log("helper installed; service configured for on-demand use");
         Ok(())
+    }
+
+    pub(super) enum ServiceSyncPlan {
+        NoService,
+        Current,
+        Recreate {
+            owner_sid: String,
+            data_dir: PathBuf,
+        },
+    }
+
+    /// 纯函数决定安装器同步动作：未注册时保持首次启用 TUN 的显式授权流程；
+    /// 已指向当前 Helper 时不动服务，避免打断正在运行的 TUN；否则继承旧服务
+    /// 的账户与数据目录并重建服务。
+    pub(super) fn plan_service_sync(
+        existing_command: Option<&Path>,
+        expected_helper: &Path,
+    ) -> Result<ServiceSyncPlan, String> {
+        let Some(existing_command) = existing_command else {
+            return Ok(ServiceSyncPlan::NoService);
+        };
+        if service_command_matches(existing_command, expected_helper) {
+            return Ok(ServiceSyncPlan::Current);
+        }
+        let (owner_sid, data_dir) = service_launch_params(existing_command)
+            .ok_or_else(|| "无法从现有 Helper 服务配置读取账户与数据目录".to_string())?;
+        Ok(ServiceSyncPlan::Recreate { owner_sid, data_dir })
+    }
+
+    fn sync_helper_service() -> Result<(), String> {
+        let exe = std::env::current_exe().map_err(|e| format!("读取程序路径失败：{e}"))?;
+        let install_dir = exe
+            .parent()
+            .ok_or_else(|| "无法确定安装目录".to_string())?
+            .to_path_buf();
+        let helper_exe = install_dir.join(HELPER_EXE_FILENAME);
+        if !helper_exe.is_file() {
+            return Err(format!(
+                "未找到安装目录中的 Helper 组件：{}",
+                helper_exe.display()
+            ));
+        }
+        locate_helper_kernel(&install_dir)?;
+        let manager = ServiceManager::local_computer(
+            None::<&str>,
+            ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE,
+        )
+        .map_err(|e| format!("打开服务管理器失败：{e}"))?;
+        let existing_command = match manager.open_service(
+            SERVICE_NAME,
+            ServiceAccess::QUERY_STATUS | ServiceAccess::QUERY_CONFIG,
+        ) {
+            Ok(service) => Some(
+                service
+                    .query_config()
+                    .map_err(|e| format!("读取 Helper 服务配置失败：{e}"))?
+                    .executable_path,
+            ),
+            Err(windows_service::Error::Winapi(error))
+                if error.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) =>
+            {
+                None
+            }
+            Err(error) => return Err(format!("打开 Helper 服务失败：{error}")),
+        };
+        match plan_service_sync(existing_command.as_deref(), &helper_exe)? {
+            ServiceSyncPlan::NoService | ServiceSyncPlan::Current => Ok(()),
+            ServiceSyncPlan::Recreate { owner_sid, data_dir } => {
+                remove_service(&manager)?;
+                cleanup_old_sidecars(&install_dir);
+                configure_helper_service(&manager, &helper_exe, &owner_sid, &data_dir)?;
+                helper_log("helper service synchronized after install");
+                Ok(())
+            }
+        }
     }
 
     fn uninstall_helper() -> Result<(), String> {
@@ -1401,6 +1539,13 @@ mod imp {
             }
             return Some(if result.is_ok() { 0 } else { 1 });
         }
+        if args.iter().any(|arg| arg == "--sync-helper-service") {
+            let result = sync_helper_service();
+            if let Err(error) = &result {
+                helper_log(&format!("sync failed: {error}"));
+            }
+            return Some(if result.is_ok() { 0 } else { 1 });
+        }
         if args.iter().any(|arg| arg == "--uninstall-helper") {
             let result = uninstall_helper();
             if let Err(error) = &result {
@@ -1661,7 +1806,7 @@ mod tests {
     #[test]
     fn helper_filename_and_sidecar_track_build() {
         use super::super::build_info::{
-            EMBEDDED_KERNEL_FINGERPRINT, HELPER_EXE_FILENAME, bundled_kernel_size,
+            EMBEDDED_KERNEL_FINGERPRINT, HELPER_EXE_FILENAME, HELPER_IDENTITY, bundled_kernel_size,
             kernel_sidecar_filename,
         };
         assert!(HELPER_EXE_FILENAME.starts_with("myhomo-helper-"));
@@ -1671,9 +1816,57 @@ mod tests {
             assert!(!HELPER_EXE_FILENAME.ends_with(".exe"));
         }
         assert!(HELPER_EXE_FILENAME.contains(&EMBEDDED_KERNEL_FINGERPRINT[..12]));
-        assert!(HELPER_EXE_FILENAME.contains(env!("CARGO_PKG_VERSION")));
+        assert!(HELPER_IDENTITY.ends_with(EMBEDDED_KERNEL_FINGERPRINT));
+        assert!(!HELPER_EXE_FILENAME.contains(env!("CARGO_PKG_VERSION")));
+        assert!(!HELPER_IDENTITY.contains(env!("CARGO_PKG_VERSION")));
         assert!(kernel_sidecar_filename().contains(EMBEDDED_KERNEL_FINGERPRINT));
         assert!(bundled_kernel_size() > 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn service_sync_plan_skips_missing_or_current_service() {
+        use std::path::{Path, PathBuf};
+        let expected = PathBuf::from(r"C:\Program Files\myhomo")
+            .join(super::super::build_info::HELPER_EXE_FILENAME);
+        assert!(matches!(
+            super::imp::plan_service_sync(None, &expected).unwrap(),
+            super::imp::ServiceSyncPlan::NoService
+        ));
+        let current = format!(
+            r#""{}" --helper-service --owner-sid S-1-5-21-1-2-3-1001 --data-dir C:\Users\nobody\AppData\Roaming\myhomo"#,
+            expected.display()
+        );
+        assert!(matches!(
+            super::imp::plan_service_sync(Some(Path::new(&current)), &expected).unwrap(),
+            super::imp::ServiceSyncPlan::Current
+        ));
+        let old = Path::new(
+            r#""C:\Program Files\myhomo\myhomo-helper-legacy.exe" --helper-service --owner-sid S-1-5-21-1-2-3-1001 --data-dir C:\Users\nobody\AppData\Roaming\myhomo"#,
+        );
+        match super::imp::plan_service_sync(Some(old), &expected).unwrap() {
+            super::imp::ServiceSyncPlan::Recreate { owner_sid, data_dir } => {
+                assert_eq!(owner_sid, "S-1-5-21-1-2-3-1001");
+                assert_eq!(data_dir, std::path::PathBuf::from(r"C:\Users\nobody\AppData\Roaming\myhomo"));
+            }
+            _ => panic!("expected recreate plan for stale helper path"),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn service_launch_params_inherits_owner_and_data_dir() {
+        use std::path::{Path, PathBuf};
+        let command = Path::new(
+            r#""C:\Program Files\myhomo\myhomo-helper-9a90fdc87e07-abcdef123456.exe" --helper-service --owner-sid S-1-5-21-1-2-3-1001 --data-dir "C:\Users\Some One\AppData\Roaming\myhomo""#,
+        );
+        let (owner_sid, data_dir) = super::imp::service_launch_params(command).unwrap();
+        assert_eq!(owner_sid, "S-1-5-21-1-2-3-1001");
+        assert_eq!(
+            data_dir,
+            PathBuf::from(r"C:\Users\Some One\AppData\Roaming\myhomo")
+        );
+        assert!(super::imp::service_launch_params(Path::new(r"C:\x\helper.exe --helper-service")).is_none());
     }
 
     #[cfg(windows)]

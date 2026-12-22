@@ -23,7 +23,7 @@ use super::build_info::EMBEDDED_KERNEL_FINGERPRINT;
 use super::helper;
 use super::update::UpdateInfo;
 
-/// 调试构建保留内嵌内核作为开发时的回退；正式构建只使用安装包/便携包
+/// 调试构建保留内嵌内核作为开发时的回退；正式构建只使用安装包
 /// 放置在可执行文件旁的 `bin/concord-<指纹>`，避免巨大内嵌可执行文件。
 #[cfg(all(debug_assertions, windows))]
 const EMBEDDED_KERNEL: &[u8] = include_bytes!("../../resources/bin/concord.exe");
@@ -192,13 +192,6 @@ pub enum CoreEvent {
         enable_tun: bool,
         updated: bool,
     },
-    /// 内核启动时发现已安装的 Helper 版本过旧，正在请求 UAC 自动更新。
-    HelperUpdateStarted,
-    /// 内核启动触发的 Helper 自动更新结束；`message` 有值即失败原因。
-    HelperUpdated {
-        ok: bool,
-        message: Option<String>,
-    },
     /// Helper 服务卸载的结果；`message` 有值即失败原因。
     HelperRemoved {
         ok: bool,
@@ -250,7 +243,6 @@ pub struct Core {
     job: Mutex<Option<JobHandle>>,
     op_lock: Mutex<()>,
     use_helper: AtomicBool,
-    helper_update_declined: AtomicBool,
     /// 连接页自动轮询 `/connections` 的间隔（毫秒）；0 表示暂停自动轮询。
     conns_interval_ms: AtomicU64,
     pub pid: AtomicU32,
@@ -267,7 +259,6 @@ impl Core {
             job: Mutex::new(None),
             op_lock: Mutex::new(()),
             use_helper: AtomicBool::new(false),
-            helper_update_declined: AtomicBool::new(false),
             conns_interval_ms: AtomicU64::new(1500),
             pid: AtomicU32::new(0),
         });
@@ -392,48 +383,21 @@ impl Core {
         };
         let log_path = self.data_dir.join("concord.log");
         let api = Api::new(settings.controller_port, &settings.secret);
-        let mut via_helper = false;
-        if cfg!(windows) {
-            let probe = helper::probe();
-            if probe.current {
-                via_helper = true;
-            } else if probe.ready && !self.helper_update_declined.load(Ordering::SeqCst) {
-                // 应用升级后旧的 Helper 服务仍在运行；在后台请求一次 UAC 将其
-                // 替换为当前构建，避免继续由旧服务托管旧内核。
-                self.emit(CoreEvent::HelperUpdateStarted);
-                let result = helper::authorize(&self.data_dir);
-                let after = helper::probe();
-                if result.is_ok() && after.current {
-                    self.emit(CoreEvent::HelperUpdated {
-                        ok: true,
-                        message: None,
-                    });
-                    if self.session.load(Ordering::SeqCst) != session {
-                        return;
-                    }
-                    via_helper = true;
-                } else {
-                    self.helper_update_declined.store(true, Ordering::SeqCst);
-                    let message = result
-                        .err()
-                        .unwrap_or_else(|| "Helper 服务更新后版本仍不匹配".into());
-                    self.emit(CoreEvent::HelperUpdated {
-                        ok: false,
-                        message: Some(message.clone()),
-                    });
-                    if self.session.load(Ordering::SeqCst) != session {
-                        return;
-                    }
-                    if settings.tun {
-                        self.fail(format!("Helper 服务需要更新后才能启用 TUN 模式：{message}"));
-                        return;
-                    }
-                }
+        // 安装器已在升级阶段同步 Helper 服务；启动时不再为更新 Helper 请求
+        // UAC，服务不匹配时非 TUN 回退本地内核，由设置页处理显式更新。
+        let via_helper = {
+            #[cfg(windows)]
+            {
+                helper::probe().current
             }
-        }
+            #[cfg(not(windows))]
+            {
+                false
+            }
+        };
         if cfg!(windows) && settings.tun && !via_helper {
             let message = if helper::is_ready() {
-                "Helper 服务版本与当前应用不匹配：请在“设置”页更新 Helper 服务后重试。".into()
+                "Helper 服务与当前内核或应用不匹配：请在“设置 → 系统设置”更新 Helper 服务后重试。".into()
             } else {
                 "TUN 模式需要 Helper 服务：请在“设置”页点击“安装并授权 Helper”，或先关闭 TUN 模式。".into()
             };
@@ -774,7 +738,7 @@ fn sidecar_kernel_path() -> Result<PathBuf, String> {
     Ok(dir.join("bin").join(kernel_sidecar_filename()))
 }
 
-/// 优先使用安装包或便携包放在应用目录 `bin` 下的内核文件，校验其大小。
+/// 优先使用安装包放在应用目录 `bin` 下的内核文件，校验其大小。
 /// 正式构建不会在运行时释放任何可执行文件；调试构建在没有旁路内核时仍可
 /// 使用内嵌内核回退到数据目录，方便本地 `cargo run`。
 fn ensure_kernel(data_dir: &Path) -> Result<PathBuf, String> {
@@ -784,7 +748,7 @@ fn ensure_kernel(data_dir: &Path) -> Result<PathBuf, String> {
         Ok(meta) if meta.len() == expected_size && expected_size > 0 => return Ok(sidecar),
         Ok(meta) => {
             return Err(format!(
-                "内核文件大小不匹配：{}（期望 {} 字节，实际 {} 字节；请重新安装或重新解压便携包）",
+                "内核文件大小不匹配：{}（期望 {} 字节，实际 {} 字节；请重新安装 myhomo）",
                 sidecar.display(),
                 expected_size,
                 meta.len()
@@ -803,7 +767,7 @@ fn ensure_kernel(data_dir: &Path) -> Result<PathBuf, String> {
     {
         let _ = data_dir;
         Err(format!(
-            "未找到内核文件：{}（请使用安装包安装 myhomo，或完整解压便携压缩包）",
+            "未找到内核文件：{}（请使用安装包安装 myhomo）",
             sidecar.display()
         ))
     }

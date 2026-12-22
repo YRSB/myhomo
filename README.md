@@ -1,11 +1,11 @@
 # myhomo
 
-基于 GPUI 与 gpui-kit-material 0.7 的 Concord 桌面控制台，内核由安装包/便携包随应用提供。
+基于 GPUI 与 gpui-kit-material 0.7 的 Concord 桌面控制台，内核由安装包随应用提供。
 
 ## 功能
 
-- 内核与旁路文件：官方 Concord（Windows x86_64）由安装包/便携包直接放在应用目录的 `bin/concord-<指纹>.exe`，`build.rs` 计算内核指纹、文件大小与版本号。正式构建不再内嵌内核，也不会在运行时复制或释放任何可执行文件；启动前校验旁路内核大小并执行 `concord -t` 预检。调试构建缺少旁路内核时仍可回退使用内嵌内核（写入数据目录 `bin/`，方便本地 `cargo run`）。Helper 服务未就绪或旧版更新取消时作为本地子进程运行，已就绪且版本一致时改为经由 Helper 启动；始终通过 external-controller REST API 控制。
-- TUN 与 Helper 服务：应用始终以普通权限运行。安装包直接把 `myhomo.exe`、独立的小型 Helper 程序（版本化的 `myhomo-helper-<版本>-<指纹前12位>.exe`）与 `bin/concord-<指纹>.exe` 安装到 `C:\Program Files\myhomo`；首次开启 TUN 或点击“安装并授权 Helper”时仅弹出一次 UAC，只注册按需启动的 Windows 服务并校验它能运行，GUI 不重启。服务启动类型为手动（按需），不随系统开机常驻：只有应用要经由 Helper 启动内核时才拉起服务，停止内核、退出应用或空闲超时后服务随之停止；同时为该服务设置最小权限 DACL，仅允许安装者账户启动/停止/查询，配置修改与删除仍限管理员。Helper 以 LocalSystem 运行，通过命名管道（校验调用方 SID 等于安装时记录的 owner SID）托管 Concord 内核与 TUN，内核随所有者 GUI 进程退出或崩溃而停止，并由 Job Object 兜底。Helper 会报告自身的构建标识：应用升级后首次启动内核或开启 TUN 时发现旧版 Helper，会自动请求一次 UAC 重新注册服务，使其指向新版本化的 Helper 与内核文件并清理旧版文件，无需手动卸载重装；取消授权则回退本地内核（TUN 需重新更新 Helper 后再开启），设置页显示「需更新」与「更新」按钮。TUN 配置会自动补齐 `auto-route`、`auto-detect-interface`、`dns-hijack: any:53` 与 `fake-ip` DNS 基线，并经过 Concord 预检后才会启动内核。
+- 内核与旁路文件：官方 Concord（Windows x86_64）由安装包直接放在应用目录的 `bin/concord-<指纹>.exe`，`build.rs` 计算内核指纹、文件大小与版本号。正式构建不再内嵌内核，也不会在运行时复制或释放任何可执行文件；启动前校验旁路内核大小并执行 `concord -t` 预检。调试构建缺少旁路内核时仍可回退使用内嵌内核（写入数据目录 `bin/`，方便本地 `cargo run`）。Helper 服务未就绪或与当前构建不匹配时作为本地子进程运行，已就绪且构建身份一致时改为经由 Helper 启动；始终通过 external-controller REST API 控制。
+- TUN 与 Helper 服务：应用始终以普通权限运行。安装包直接把 `myhomo.exe`、独立的小型 Helper 程序（按 Helper 构建身份命名的 `myhomo-helper-<内核指纹前12位>-<Helper构建哈希前12位>.exe`）与 `bin/concord-<指纹>.exe` 安装到 `C:\Program Files\myhomo`；首次开启 TUN 或点击“安装并授权 Helper”时仅弹出一次 UAC，只注册按需启动的 Windows 服务并校验它能运行，GUI 不重启。Helper 构建身份只由 Helper 源码与内置内核指纹决定，与应用版本无关；安装器升级时会以管理员身份静默同步已有服务注册并清理旧旁路文件，因此后续应用更新启动时不再请求 UAC，原 TUN 配置开箱即用。服务启动类型为手动（按需），不随系统开机常驻：只有应用要经由 Helper 启动内核时才拉起服务，停止内核、退出应用或空闲超时后服务随之停止；同时为该服务设置最小权限 DACL，仅允许安装者账户启动/停止/查询，配置修改与删除仍限管理员。Helper 以 LocalSystem 运行，通过命名管道（校验调用方 SID 等于安装时记录的 owner SID）托管 Concord 内核与 TUN，内核随所有者 GUI 进程退出或崩溃而停止，并由 Job Object 兜底。Helper 会报告自身的构建标识：应用升级后若服务仍指向旧构建，安装器会在升级阶段静默重建服务注册并清理旧版 Helper 与内核文件；应用启动时发现服务不匹配不会自动请求 UAC，非 TUN 模式回退本地内核，TUN 模式提示到设置页手动更新（设置页显示「需更新」与「更新」按钮）。TUN 配置会自动补齐 `auto-route`、`auto-detect-interface`、`dns-hijack: any:53` 与 `fake-ip` DNS 基线，并经过 Concord 预检后才会启动内核。
 - 窗口：通过 gpui-kit-material `title_bar_window_options` 隐藏系统标题栏，自绘标题栏（应用名与最小化/最大化/关闭；支持拖动、双击最大化、贴边缩放）。内容位于窗口内的圆角面板中，排版沿用 Material 3 Expressive（参考同库作者的桌面客户端 gdirect）：导航栏、大标题、色调状态卡、分段列表与描边表格。导航栏顶部有菜单按钮：窗口足够宽时展开/收起为带文字的侧栏并记住选择；较窄时展开为浮在内容上的临时侧栏（点遮罩、按 Esc 或选定页面后关闭）。其下的内核按钮停止时显示播放图标、运行时显示停止图标，悬停提示「启动内核」/「停止内核」。提示条数秒后自动消失。窗口位置、大小与最大化状态在移动/缩放及关闭时保存，下次启动恢复（若保存的位置已不在任何显示器可见范围内，会收回到最近的显示器中）。触屏与手写笔可拖动页面滚动（点按等同鼠标单击，松手带惯性，列表、表格与代理组标签条都支持）。应用内文本输入框的右键菜单使用应用内 Material 菜单（剪切、复制、粘贴、全选，按可用状态禁用，弹出菜单时保留已选中文本的高亮），不再弹出系统菜单。关闭按钮与 Alt+F4 默认把窗口隐藏到系统托盘而不是退出（可在设置页关闭「关闭按钮最小化到托盘」，改为直接退出应用），最小化则保持普通最小化到任务栏；托盘菜单「退出」才会真正退出：托盘图标（悬停提示 myhomo）左键点击恢复并激活主窗口（普通最小化的窗口也可恢复），右键菜单提供「显示主窗口」与「退出」；「退出」会移除托盘图标并执行退出清理。窗口较窄时表格自动收起次要列、设置页变为单栏。
 - 首页与代理组：首页显示内核状态卡（运行状态、当前订阅、实时上下行速率，可直接切换出站模式“规则/全局/直连”）与“运行概况”分段列表（代理组与节点数、规则数、活动连接数、当前订阅，点击各行进入对应页面）。导航栏的“代理组”页按订阅顺序排列代理组（参考 FlClash 的列表布局）：每组默认折叠为一张圆角组头条，点击后向下展开（卡片带描边和浅色底，组头与网格之间有分隔线）：组头含类型图标与标签（手动选择、自动测速、智能选择、故障转移、负载均衡等）、当前线路或首选摘要与对应延迟（按快慢着色）、定位到当前节点、按组测速（闪电）与折叠按钮；展开后卡片在同一框体内向下铺开节点网格（上下留白一致），并随窗口宽度自动重排为紧凑卡片（每张卡片显示节点名（最多两行），右上角为勾选（使用中）或图钉（首选）图标，底部显示协议或组类型（英文短名 Auto/Select/Smart/Fallback/LoadBalance/Relay）、按快慢着色的延迟以及单独测速按钮（闪电；组类型卡片也可直接测速），点击卡片即切换该组当前节点）；折叠后只剩组头条。“选项 → 显示形式”可在“列表”与“分页”两种布局间切换（保存在设置中，默认列表）：分页布局参考 FlClash 的标签页视图，顶部是单行横向排列、可左右滚动的分组标签（鼠标滚轮在标签上滚动即横向移动，左右两侧带向左/向右滚动箭头按钮可用左键点击翻动，选中项以主色高亮），右侧是定位当前节点与测试当前组的图标按钮，下方只显示所选组的节点卡片网格，切换标签后回到网格顶部。支持按组名或节点名搜索（附无匹配空态）；“选项”菜单可切换排序（默认顺序、按延迟、按名称）与筛选：“隐藏超时代理”（当前节点、无法测速的内置节点及整组都会超时的情形不会被隐藏）和“显示隐藏代理组”（默认隐藏配置里标记为 `hidden: true` 的代理组，开启后列表与分页两种形式都会显示它们；内核的 `GLOBAL` 全局选择组常驻显示，不受 hidden 与开关影响）；手动选择组点击即选中，URLTest/Smart/Fallback 等可固定首选的组点击节点会设为首选、再点一次取消固定，不可选中的组（如负载均衡）点击时提示“当前代理组无法选中”。测速可单节点、按组或“全部测速”（按当前搜索过滤出的组排队逐组进行，同一叶子节点在一轮全部测速中只测一次，多个组共享同一节点时不会重复测速），请求内核 `/proxies/{节点}/delay`（测速链接与延迟超时可在设置页修改，默认 `https://www.gstatic.com/generate_204`、5 秒超时，超时或失败记为 0）；测速期间按钮与对应节点卡片显示加载态，单组测速用 8 个工作线程并行探测组内节点。界面约每 3 秒读取一次内核 `/proxies`，因此配置中按 `interval` 定时测速的代理组由内核自动刷新后，延迟数值与当前节点也会同步更新。
 - 订阅：支持远程订阅链接与本地 YAML 配置文件。远程订阅在对话框中粘贴链接导入（回车提交，失败原因显示在对话框内）；本地配置在对话框中输入路径或点「浏览」用系统文件对话框选择，复制到数据目录后导入并自动选中。列表区分「远程」「本地」标签，显示节点与提供者数量，支持切换、远程更新、删除（带确认对话框）；导入的配置自动融合进生成的运行配置，切换或保存编辑后会触发热重载。每个配置都可查看与编辑：只读代码视图带行号与 YAML 语法高亮，点「编辑」进入同样带行号与语法高亮的代码编辑器（支持拖选与右键剪切/复制/粘贴/全选；自动换行与字号可在设置页调整），保存前用 Concord 预检，失败时保留编辑内容并显示原因，成功后写回并在使用中且内核运行时热重载。远程订阅行尾的计时器按钮可设置自动更新（开关与 1–720 小时间隔）；应用运行期间每分钟检查一次，到期后自动重新拉取并保留自动更新配置，失败约 5 分钟后重试。订阅页底部的「配置与提供者」提供两个入口：「配置提供者」列出当前内核加载的 proxy-providers（来源、节点数、更新时间）与 rule-providers（行为、格式、条数、更新时间），可逐项「更新」让内核重新拉取远程资源或重读本地文件；「运行时配置」只读查看 myhomo 生成的 `runtime.yaml`。
@@ -34,7 +34,7 @@ cargo build
 ./target/debug/myhomo
 ```
 
-正式构建不再内嵌内核，`cargo build --release` 会生成 GUI `target/release/myhomo.exe`（Linux 为 `target/release/myhomo`）与独立的小型 `target/release/myhomo-helper.exe`（仅 Windows）。Windows 安装包与便携包会携带 `bin/concord-<指纹>.exe`，Linux Arch 包会携带 `/opt/myhomo/bin/concord-<指纹>` 旁路文件；直接运行构建产物时需要把它放到可执行文件旁的 `bin/` 中，因此日常测试请使用 `cargo run`（调试构建）或运行安装包/便携包/Arch 包。
+正式构建不再内嵌内核，`cargo build --release` 会生成 GUI `target/release/myhomo.exe`（Linux 为 `target/release/myhomo`）与独立的小型 `target/release/myhomo-helper.exe`（仅 Windows）。Windows 安装包会携带 `bin/concord-<指纹>.exe`，Linux Arch 包会携带 `/opt/myhomo/bin/concord-<指纹>` 旁路文件；直接运行构建产物时需要把它放到可执行文件旁的 `bin/` 中，因此日常测试请使用 `cargo run`（调试构建）或运行安装包/Arch 包。
 
 Linux 桌面依赖：编译器（如 `gcc`/`clang`）、`pkg-config`、`libxkbcommon`、`libxkbcommon-x11`、`libwayland-client`、`libx11`、`libxcb`、`fontconfig`、`freetype2`、`openssl`、`zlib`、`zstd`、`brotli`；图形初始化需要 Wayland 或 X11（含 XWayland）以及可用的 Vulkan/OpenGL 驱动。Arch 可安装 `base-devel rust libxkbcommon libxkbcommon-x11 wayland libx11 libxcb fontconfig freetype2 openssl zlib zstd brotli vulkan-icd-loader`。仓库通过 `[patch.crates-io]` 引用 `vendor/gpui-platform-linux`（Wayland 关闭到托盘的隐藏/重映射逻辑）与 `vendor/gpui-kit-material`（`NavigationRail` 支持按窗口圆角绘制容器背景）。
 
@@ -56,11 +56,11 @@ Linux 桌面依赖：编译器（如 `gcc`/`clang`）、`pkg-config`、`libxkbco
 
   可通过 `TARGET=x86_64-unknown-linux-musl` 等覆盖上游三元组（上游 musl 产物是动态链接到 `/lib/ld-musl`，glibc 发行版请使用默认的 gnu 构建）。`build.rs` 会自动计算内核指纹并生成关于页版本号，无需再手动修改源码中的版本文案；随后运行 `cargo test` / `cargo build --release`。
 
-- 发布 CI：`.github/workflows/release.yml` 在推送 `v*` 标签时并行构建 Windows x64 与 Linux Arch x64 Release。Windows 用 Inno Setup 生成安装包；Linux 任务在 `archlinux:base-devel` 容器中运行测试和 `cargo build --release --locked`，再用 `packaging/arch/PKGBUILD` 通过 `makepkg` 生成 Arch Linux 软件包，并在 `publish` 任务中合并 `latest.json`。发布资产包含 Windows 安装包 `myhomo-setup-<版本>-windows-x64.exe`、Windows 便携包 `myhomo-portable-<版本>-windows-x64.zip`（包含 `myhomo.exe` 与 `bin/concord-<指纹>.exe`）、Arch Linux 安装包 `myhomo-<版本>-1-x86_64.pkg.tar.zst`（安装 `/usr/bin/myhomo`、`/opt/myhomo/myhomo`、`/opt/myhomo/bin/concord-<指纹>`、桌面入口与图标）、各自的 SHA256 文件以及供应用内检查更新使用的 `latest.json` 清单；`workflow_dispatch` 可手动触发构建并上传 artifact（不发布 Release）。本地打包可先运行 `scripts/fetch-concord.sh` 与 `cargo build --release --locked`，再执行 `./scripts/package-arch.sh`。发布示例：`git tag v0.1.6 && git push origin main && git push origin v0.1.6`。
+- 发布 CI：`.github/workflows/release.yml` 在推送 `v*` 标签时并行构建 Windows x64 与 Linux Arch x64 Release。Windows 用 Inno Setup 生成安装包；Linux 任务在 `archlinux:base-devel` 容器中运行测试和 `cargo build --release --locked`，再用 `packaging/arch/PKGBUILD` 通过 `makepkg` 生成 Arch Linux 软件包，并在 `publish` 任务中合并 `latest.json`。发布资产包含 Windows 安装包 `myhomo-setup-<版本>-windows-x64.exe`、Arch Linux 安装包 `myhomo-<版本>-1-x86_64.pkg.tar.zst`（安装 `/usr/bin/myhomo`、`/opt/myhomo/myhomo`、`/opt/myhomo/bin/concord-<指纹>`、桌面入口与图标）、各自的 SHA256 文件以及供应用内检查更新使用的 `latest.json` 清单；`workflow_dispatch` 可手动触发构建并上传 artifact（不发布 Release）。本地打包可先运行 `scripts/fetch-concord.sh` 与 `cargo build --release --locked`，再执行 `./scripts/package-arch.sh`。发布示例：`git tag v0.1.6 && git push origin main && git push origin v0.1.6`。
 
-- 安装包：使用 Inno Setup，默认安装到 `C:\Program Files\myhomo`，直接安装 `myhomo.exe`、版本化 Helper 程序与 `bin/concord-<指纹>.exe` 旁路内核，创建开始菜单快捷方式与可选桌面快捷方式，并提供标准卸载器；安装/升级时会关闭正在运行的旧进程；版本化文件名避免升级时被运行中的旧 Helper/内核锁定。卸载时会自动执行 `myhomo.exe --uninstall-helper` 停止并移除 Helper 服务，再删除应用、Helper 与内核文件；便携包不含 Helper 旁路程序，仅支持本地内核模式，TUN 需使用安装包。
+- 安装包：使用 Inno Setup，默认安装到 `C:\Program Files\myhomo`，直接安装 `myhomo.exe`、按 Helper 构建身份命名的 Helper 程序与 `bin/concord-<指纹>.exe` 旁路内核，创建开始菜单快捷方式与可选桌面快捷方式，并提供标准卸载器；安装/升级时会关闭正在运行的旧进程；按构建身份命名的文件名避免升级时被运行中的旧 Helper/内核锁定。安装结束时以已提权的安装器调用 `myhomo.exe --sync-helper-service` 静默同步已有 Helper 服务注册（未安装时跳过，已指向当前 Helper 时直接返回），并清理旧旁路文件。卸载时会自动执行 `myhomo.exe --uninstall-helper` 停止并移除 Helper 服务，再删除应用、Helper 与内核文件。
 
-- 用户侧：安装新版 myhomo 后会安装新的指纹内核与版本化 Helper 文件；本地内核直接使用新旁路文件，已安装的 Helper 服务会在首次启动内核或开启 TUN 时提示一次 UAC 自动更新服务注册并清理旧版 Helper/内核文件，无需手动卸载重装。
+- 用户侧：安装新版 myhomo 后会安装新的指纹内核与按构建身份命名的 Helper 文件。纯应用更新不改变 Helper 构建身份，已安装的 Helper 服务无需变更；内核或 Helper 源码更新时，安装器在升级阶段静默重建服务注册并清理旧版 Helper/内核文件，无需额外 UAC。应用启动时不再自动请求 UAC 更新 Helper：服务与当前构建不匹配时，非 TUN 模式回退本地新内核启动，TUN 模式提示到「设置 → 系统设置」手动更新 Helper。
 
 ## 数据目录
 
@@ -73,7 +73,7 @@ Windows：`%APPDATA%\myhomo`；Linux：`$XDG_CONFIG_HOME/myhomo`（未设置时 
 | `profiles/*.yaml` | 订阅原文缓存 |
 | `runtime.yaml` | 每次由应用生成的 Concord 运行配置（勿手改） |
 | `config.yaml` | Concord 运行时在数据目录中维护的配置副本 |
-| `bin/concord-<指纹>[.exe]` | 仅调试构建在缺少安装旁路内核时，从内嵌回退释放的内核；正式安装包/便携包使用应用目录下的旁路内核（Windows 带 `.exe` 后缀） |
+| `bin/concord-<指纹>[.exe]` | 仅调试构建在缺少安装旁路内核时，从内嵌回退释放的内核；正式安装包使用应用目录下的旁路内核（Windows 带 `.exe` 后缀） |
 | `concord.log` / `cache.db` | 内核日志与缓存 |
 
 没有订阅时运行配置回退为 `MATCH,DIRECT`，仅开启本地混合端口，方便先验证连通性。
@@ -90,13 +90,13 @@ Windows：`%APPDATA%\myhomo`；Linux：`$XDG_CONFIG_HOME/myhomo`（未设置时 
 
 ## 注意
 
-- TUN 模式与 Helper 服务：首次开启 TUN 或点击安装时弹出 UAC 仅用于注册指向安装目录固定文件的按需 Helper 服务（不复制或释放可执行文件）；应用升级后首次启动内核时检测到旧版 Helper 也会请求一次 UAC 自动更新服务注册；首次安装取消授权会恢复 TUN 关闭状态并继续以普通权限运行，升级更新取消时非 TUN 模式回退本地最新内核、TUN 模式需重新更新 Helper 后再开启。
-- 按需 Helper 服务注册为 Windows 服务 `MyHomoHelperService`（LocalSystem，手动启动/按需启动），仅在应用需要托管内核与 TUN 时短暂运行；停止内核、GUI 退出或崩溃、或空闲 15 秒后服务自动停止，不再随系统开机常驻。安装包/便携包中的内核由安装器或压缩包提供，应用运行时只校验并执行已有旁路文件。
+- TUN 模式与 Helper 服务：首次开启 TUN 或点击安装时弹出 UAC 仅用于注册指向安装目录按构建身份命名的 Helper 文件的按需 Helper 服务（不复制或释放可执行文件）；通过安装包升级时由已提权的安装器静默同步已有服务注册，应用启动时不再自动请求 UAC 更新 Helper。若服务与当前构建不匹配（例如未通过安装包覆盖应用），启动时非 TUN 模式回退本地新内核、不弹 UAC，TUN 模式提示在「设置 → 系统设置」手动点击更新；首次安装取消授权会恢复 TUN 关闭状态并继续以普通权限运行。
+- 按需 Helper 服务注册为 Windows 服务 `MyHomoHelperService`（LocalSystem，手动启动/按需启动），仅在应用需要托管内核与 TUN 时短暂运行；停止内核、GUI 退出或崩溃、或空闲 15 秒后服务自动停止，不再随系统开机常驻。安装包中的内核由安装器提供，应用运行时只校验并执行已有旁路文件。
 - 系统代理仅修改 `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings` 的 `ProxyEnable` / `ProxyServer` / `ProxyOverride` 并通知 WinINet 刷新；退出应用时若由本应用开启则自动关闭。
 - 开机自启动仅写入当前用户 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `myhomo` 值（路径加 `--silent` 参数），不注册系统服务也不触发 UAC；应用启动时若已开启会按当前可执行文件路径刷新该值。全局快捷键通过 Windows `RegisterHotKey` 注册，若组合键已被其他程序占用则不会生效，退出应用时自动注销。
 - 应用内检查更新只请求本仓库 GitHub Releases 的清单/API，校验发布地址属于 `https://github.com/YRSB/myhomo/releases` 后才允许打开；当前版本只提供检查与打开发布页，不会自动下载或运行安装包。
 - 备份文件为 JSON（含设置、订阅元数据与配置文件原文），可能包含订阅链接、节点信息与控制密钥，请妥善保管；恢复备份不会删除备份之外多出的本地配置文件，但会以备份中的订阅列表为准。
 - 订阅需为 Concord 可加载的 YAML（含 `proxies` 或 `proxy-providers`）；订阅列表里的节点数量取自 `proxies` 字段。
 - 随包内核仅包含 Concord，不包含其他内核实现；界面标题和关于信息均指向 Concord。
-- Helper 服务就绪且与当前应用版本一致时，内核经由 Helper 启动，而 Helper 使用安装时记录的数据目录（通常就是安装者当时的 `%APPDATA%\myhomo`）：应用若以别的数据目录启动，「启动内核」仍会让 Helper 用其自身数据目录的 `runtime.yaml` 与端口拉起内核。
+- Helper 服务就绪且其构建身份与当前内核及 Helper 源码一致时，内核经由 Helper 启动，而 Helper 使用安装时记录的数据目录（通常就是安装者当时的 `%APPDATA%\myhomo`）：应用若以别的数据目录启动，「启动内核」仍会让 Helper 用其自身数据目录的 `runtime.yaml` 与端口拉起内核。
 - 卸载 Helper：在「设置 → 系统设置 → Helper 服务」点「卸载」并确认（会再弹一次 UAC），仅停止并移除 Helper 服务注册，安装包安装的 Helper 与内核旁路文件仍由安装器/卸载器管理；卸载 myhomo 时会自动删除这些文件。也可以管理员终端执行 `<应用路径>\myhomo.exe --uninstall-helper`，或手工执行 `sc stop MyHomoHelperService`、`sc delete MyHomoHelperService`。通过安装包卸载时会自动执行该清理。

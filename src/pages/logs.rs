@@ -146,10 +146,11 @@ struct QueryTerm {
     excluded: bool,
 }
 
-/// A compiled search or exclusion filter. Whitespace-separated terms all have
-/// to match; each term may hit the time, level, source or content fields.
+/// A compiled search or exclusion filter shared by the log and connection
+/// pages. Whitespace-separated terms all have to match; each term hits any of
+/// the fields passed to [`Self::matches`]. Matching is case-insensitive.
 #[derive(Clone)]
-struct QueryMatcher {
+pub(crate) struct QueryMatcher {
     terms: Vec<QueryTerm>,
     error: Option<String>,
 }
@@ -186,19 +187,22 @@ impl QueryMatcher {
     }
 
     /// The exclusion rule always uses regex terms; all of them have to match
-    /// before the line is hidden.
-    fn exclude(query: &str) -> Self {
+    /// before the row is hidden. An invalid regex leaves the matcher inactive.
+    pub(crate) fn exclude(query: &str) -> Self {
         let tokens = query
             .split_whitespace()
             .map(|token| (token.to_owned(), false));
         Self::build(tokens, true)
     }
 
-    fn active(&self) -> bool {
+    /// Whether the matcher has at least one term and no invalid regex.
+    pub(crate) fn active(&self) -> bool {
         self.error.is_none() && !self.terms.is_empty()
     }
 
-    fn matches(&self, fields: &[&str]) -> bool {
+    /// Whether every term hits at least one of `fields`; an excluded search
+    /// term instead requires none of the fields to hit.
+    pub(crate) fn matches(&self, fields: &[&str]) -> bool {
         self.terms.iter().all(|term| {
             let hit = fields.iter().any(|field| term.regex.is_match(field));
             if term.excluded { !hit } else { hit }

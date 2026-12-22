@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{prelude::*, *};
 use gpui_kit_material::prelude::*;
 
@@ -9,6 +10,7 @@ use crate::app::{
 };
 use crate::backend::api::{ConnMetadata, Connection};
 use crate::backend::config::{split_bytes, split_speed};
+use crate::pages::logs::{QueryMatcher, hide_rule_error};
 use crate::ui::*;
 
 /// The most connections the list draws.
@@ -216,6 +218,38 @@ fn connection_matches(conn: &Connection, query: &str) -> bool {
         .all(|(term, excluded)| haystack.contains(term) != *excluded)
 }
 
+/// The exclusion matcher when the rule is enabled and its regex is valid;
+/// blank rules and invalid regexes do not filter.
+fn connections_exclude_matcher(enabled: bool, query: &str) -> Option<QueryMatcher> {
+    if !enabled {
+        return None;
+    }
+    let matcher = QueryMatcher::exclude(query);
+    matcher.active().then_some(matcher)
+}
+
+/// Whether the connection's displayed fields hit every term of the rule.
+fn connection_excluded(conn: &Connection, matcher: &QueryMatcher) -> bool {
+    let meta = &conn.metadata;
+    let target_text = target(meta);
+    let chain = chain_text(conn);
+    matcher.matches(&[
+        target_text.as_str(),
+        meta.host.as_str(),
+        meta.destination_ip.as_str(),
+        meta.destination_port.as_str(),
+        meta.source_ip.as_str(),
+        meta.source_port.as_str(),
+        meta.process.as_str(),
+        process_name(&meta.process),
+        meta.network.as_str(),
+        meta.kind.as_str(),
+        conn.rule.as_str(),
+        conn.rule_payload.as_str(),
+        chain.as_str(),
+    ])
+}
+
 impl Myhomo {
     pub(crate) fn page_connections(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let body = self.connections_body(cx);
@@ -225,27 +259,18 @@ impl Myhomo {
             self.connections_search(cx),
             self.connections_sort_popup(cx),
             self.connections_sort_direction(cx),
-            self.connections_refresh_select(cx),
-            MaterialTooltip::plain("refresh-conns-tip", "刷新连接")
+            MaterialTooltip::plain("conns-settings-tip", "连接设置")
                 .trigger(
-                    IconButton::new("refresh-conns", symbol("refresh", false), "刷新连接")
-                        .disabled(!running)
-                        .on_click(click_action(cx, |this| this.refresh_connections())),
+                    IconButton::new("conns-settings", symbol("tune", false), "连接设置")
+                        .variant(IconButtonVariant::Tonal)
+                        .toggle(true)
+                        .selected(self.conns_settings_open)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.conns_settings_open = true;
+                            cx.notify();
+                        })),
                 )
                 .into_any_element(),
-            busy_button(
-                "flush-dns-cache",
-                ButtonVariant::Tonal,
-                icon("dns", 18., ColorRole::PRIMARY),
-                "清空 DNS 缓存",
-                self.dns_cache_busy,
-                cx,
-            )
-            .disabled(!running || self.dns_cache_busy)
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.clear_dns_cache(cx);
-            }))
-            .into_any_element(),
             material_button("close-all-conns", ButtonVariant::Outlined)
                 .tone(ButtonTone::Danger)
                 .icon(icon("delete", 18., ColorRole::ERROR))
@@ -311,7 +336,8 @@ impl Myhomo {
         ExposedDropdown::new("conns-refresh-select", "刷新频率")
             .variant(TextFieldVariant::Outlined)
             .density(TextFieldDensity::Compact)
-            .width(132.)
+            .show_label(false)
+            .full_width()
             .options(options)
             .selected(Some(selected))
             .open(self.conns_refresh_open)
@@ -331,6 +357,154 @@ impl Myhomo {
                 cx.notify();
             }))
             .into_any_element()
+    }
+
+    /// 连接设置的 Side sheet，盖在整个窗口上，与日志设置一致。
+    pub(crate) fn render_conns_sheet(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.conns_settings_open {
+            return None;
+        }
+        let running = self.kernel_running;
+        let dismiss = {
+            let view = cx.weak_entity();
+            move |_: &mut Window, cx: &mut App| {
+                let _ = view.update(cx, |this, cx| {
+                    this.conns_settings_open = false;
+                    this.conns_refresh_open = false;
+                    cx.notify();
+                });
+            }
+        };
+        let flush_dns = busy_button(
+            "flush-dns-cache",
+            ButtonVariant::Tonal,
+            icon("dns", 18., ColorRole::PRIMARY),
+            "清空 DNS 缓存",
+            self.dns_cache_busy,
+            cx,
+        )
+        .flex_1()
+        .disabled(!running || self.dns_cache_busy)
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.clear_dns_cache(cx);
+        }));
+        let flush_fakeip = busy_button(
+            "flush-fakeip-cache",
+            ButtonVariant::Tonal,
+            icon("restart_alt", 18., ColorRole::PRIMARY),
+            "清空 Fake-IP",
+            self.fakeip_cache_busy,
+            cx,
+        )
+        .flex_1()
+        .disabled(!running || self.fakeip_cache_busy)
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.clear_fakeip_cache(cx);
+        }));
+        let hide_value = self.conns_hide_query.read(cx).value().to_string();
+        let hide_error = hide_rule_error(&hide_value);
+        let hide_switch = MaterialSwitch::new("conns-hide-switch", "排除连接")
+            .icons(SwitchIcons::Both)
+            .checked(self.settings.conns_hide_enabled)
+            .on_change(cx.listener(|this, on: &bool, _, cx| {
+                this.settings.conns_hide_enabled = *on;
+                this.persist_settings();
+                cx.notify();
+            }));
+        let mut hide_field = TextField::new("conns-hide-rule", &self.conns_hide_query)
+            .variant(TextFieldVariant::Outlined)
+            .density(TextFieldDensity::Compact)
+            .label("排除规则")
+            .leading_icon(icon("block", 18., ColorRole::ON_SURFACE_VARIANT))
+            .error(hide_error.is_some())
+            .w_full();
+        if let Some(error) = hide_error {
+            hide_field = hide_field.supporting_text(error);
+        }
+        let content = div()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .px(rem(24.))
+            .py(rem(8.))
+            .flex()
+            .flex_col()
+            .gap(rem(18.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(rem(12.))
+                    .child(text(TypeRole::TitleSmall, ColorRole::ON_SURFACE, "刷新频率"))
+                    .child(self.connections_refresh_select(cx)),
+            )
+            .child(
+                div()
+                    .h(px(1.))
+                    .w_full()
+                    .bg(color(ColorRole::OUTLINE_VARIANT)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(rem(12.))
+                    .child(text(TypeRole::TitleSmall, ColorRole::ON_SURFACE, "排除连接"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(rem(12.))
+                            .child(
+                                div().flex_1().min_w_0().child(text(
+                                    TypeRole::BodyLarge,
+                                    ColorRole::ON_SURFACE,
+                                    "排除匹配",
+                                )),
+                            )
+                            .child(hide_switch),
+                    )
+                    .child(input_context_menu(
+                        "input-menu-conns-hide",
+                        self.conns_hide_query.clone(),
+                        hide_field,
+                    )),
+            )
+            .child(
+                div()
+                    .h(px(1.))
+                    .w_full()
+                    .bg(color(ColorRole::OUTLINE_VARIANT)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(rem(12.))
+                    .child(text(TypeRole::TitleSmall, ColorRole::ON_SURFACE, "缓存"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .w_full()
+                            .gap(rem(8.))
+                            .child(flush_dns)
+                            .child(flush_fakeip),
+                    ),
+            );
+        Some(
+            MaterialSideSheet::new("conns-settings-sheet")
+                .open(true)
+                .modal(true)
+                .contained(true)
+                .headline("连接设置")
+                .close_button("关闭")
+                .width(rem(380.))
+                .on_dismiss(dismiss)
+                .child(content)
+                .into_any_element(),
+        )
     }
 
     fn connections_sort_popup(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -426,11 +600,19 @@ impl Myhomo {
         let (rate_down, rate_down_unit) = split_speed(self.rate_down);
         let (rate_up, rate_up_unit) = split_speed(self.rate_up);
         let query = self.conns_query.read(cx).value().trim().to_string();
+        let hide_query = self.conns_hide_query.read(cx).value().to_string();
+        let exclude = connections_exclude_matcher(self.settings.conns_hide_enabled, &hide_query);
+        let filtering = !query.is_empty() || exclude.is_some();
         let mut matching: Vec<&Connection> = self
             .conns
             .connections
             .iter()
-            .filter(|conn| connection_matches(conn, &query))
+            .filter(|conn| {
+                connection_matches(conn, &query)
+                    && !exclude
+                        .as_ref()
+                        .is_some_and(|matcher| connection_excluded(conn, matcher))
+            })
             .collect();
         sort_connections(
             &mut matching,
@@ -456,10 +638,10 @@ impl Myhomo {
                 text(
                     TypeRole::HeadlineMedium,
                     ColorRole::ON_SURFACE,
-                    if query.is_empty() {
-                        format!("{total} 个活动连接")
-                    } else {
+                    if filtering {
                         format!("{matched} / {total} 个活动连接")
+                    } else {
+                        format!("{total} 个活动连接")
                     },
                 )
                 .into_any_element(),
@@ -481,16 +663,11 @@ impl Myhomo {
             return els;
         }
         if total == 0 {
-            let detail = if self.settings.conns_refresh_ms == 0 {
-                "点击刷新按钮查看新连接。"
-            } else {
-                "新连接会在下次刷新时出现。"
-            };
             els.push(
                 empty(
                     "swap_vert",
                     "当前没有活动连接",
-                    detail,
+                    "新连接会在下次刷新时出现。",
                 )
                 .into_any_element(),
             );
@@ -502,7 +679,7 @@ impl Myhomo {
                 empty(
                     "search_off",
                     "没有匹配的连接",
-                    "尝试其他关键词，或用 -词 排除。",
+                    "调整搜索条件或排除规则。",
                 )
                 .into_any_element(),
             );
@@ -632,5 +809,29 @@ mod tests {
         assert_eq!(ids("host", true), ["c", "b", "a"]);
         assert_eq!(ids("speed", true), ["b", "c", "a"]);
         assert_eq!(ids("total", true), ["c", "b", "a"]);
+    }
+
+    #[test]
+    fn excludes_connections_by_regex() {
+        let mut direct = conn("d", "alpha.example.com", "2026-01-01T00:00:00Z", 0, 0);
+        direct.rule = "DIRECT".into();
+        let mut proxied = conn("p", "proxy.example.com", "2026-01-01T00:00:01Z", 0, 0);
+        proxied.rule = "Proxy".into();
+
+        let direct_rule = connections_exclude_matcher(true, "DIRECT").expect("DIRECT rule");
+        assert!(connection_excluded(&direct, &direct_rule));
+        assert!(!connection_excluded(&proxied, &direct_rule));
+
+        let lower = connections_exclude_matcher(true, "direct").expect("case-insensitive");
+        assert!(connection_excluded(&direct, &lower));
+
+        let combined =
+            connections_exclude_matcher(true, "DIRECT alpha").expect("all terms must hit");
+        assert!(connection_excluded(&direct, &combined));
+        assert!(!connection_excluded(&proxied, &combined));
+
+        assert!(connections_exclude_matcher(false, "DIRECT").is_none());
+        assert!(connections_exclude_matcher(true, "[").is_none());
+        assert!(connections_exclude_matcher(true, "   ").is_none());
     }
 }

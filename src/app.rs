@@ -109,14 +109,12 @@ pub(crate) const MODES: [(&str, &str, &str); 3] = [
     ("direct", "直连", "bolt"),
 ];
 
-/// 连接页自动刷新间隔选项（毫秒；0 表示手动刷新）。
-pub(crate) const CONN_REFRESH_OPTIONS: [(u64, &str); 6] = [
+/// 连接页自动刷新间隔选项（毫秒）。
+pub(crate) const CONN_REFRESH_OPTIONS: [(u64, &str); 4] = [
     (1000, "1 秒"),
     (1500, "1.5 秒"),
     (2000, "2 秒"),
     (5000, "5 秒"),
-    (10000, "10 秒"),
-    (0, "手动"),
 ];
 pub(crate) const DEFAULT_CONN_REFRESH_MS: u64 = 1500;
 
@@ -372,8 +370,12 @@ pub struct Myhomo {
     pub(crate) logs_limit_input: Entity<InputState>,
     /// 连接页搜索框。
     pub(crate) conns_query: Entity<InputState>,
+    /// 连接页“排除连接”规则输入框。
+    pub(crate) conns_hide_query: Entity<InputState>,
     /// 连接页刷新频率 Select 是否展开。
     pub(crate) conns_refresh_open: bool,
+    /// 连接页设置 Side sheet 是否展开。
+    pub(crate) conns_settings_open: bool,
     /// 连接页排序菜单是否展开。
     pub(crate) conns_sort_open: bool,
     /// Whether the proxy-group options menu is open.
@@ -417,6 +419,8 @@ pub struct Myhomo {
     auto_update_attempts: HashMap<String, u64>,
     /// 清空 DNS 缓存请求进行中。
     pub(crate) dns_cache_busy: bool,
+    /// 清空 Fake-IP 缓存请求进行中。
+    pub(crate) fakeip_cache_busy: bool,
     /// 备份导出进行中。
     pub(crate) backup_export_busy: bool,
     /// 备份导入进行中。
@@ -631,6 +635,11 @@ impl Myhomo {
         let conns_query = cx.new(|cx| {
             InputState::new(window, cx).placeholder("搜索目标、进程、规则或节点")
         });
+        let conns_hide_query = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("排除规则（正则）")
+                .default_value(settings.conns_hide_regex.clone())
+        });
         let bypass_input = cx.new(|cx| {
             InputState::new(window, cx).default_value(settings.system_proxy_bypass.clone())
         });
@@ -728,6 +737,14 @@ impl Myhomo {
                 },
             ),
             cx.observe(&conns_query, |_, _, cx| cx.notify()),
+            cx.observe(&conns_hide_query, |this, _, cx| {
+                let value = this.conns_hide_query.read(cx).value().to_string();
+                if this.settings.conns_hide_regex != value {
+                    this.settings.conns_hide_regex = value;
+                    this.persist_settings();
+                }
+                cx.notify();
+            }),
             cx.observe_window_appearance(window, |this, window, cx| {
                 // The system's dark or light matters only while followed.
                 if this.settings.follow_system {
@@ -768,7 +785,9 @@ impl Myhomo {
             logs_hide_query,
             logs_limit_input,
             conns_query,
+            conns_hide_query,
             conns_refresh_open: false,
+            conns_settings_open: false,
             conns_sort_open: false,
             group_options_open: false,
             mixed_port_input,
@@ -800,6 +819,7 @@ impl Myhomo {
             auto_update_error: None,
             auto_update_attempts: HashMap::new(),
             dns_cache_busy: false,
+            fakeip_cache_busy: false,
             backup_export_busy: false,
             backup_import_busy: false,
             confirm_restore: None,
@@ -1232,6 +1252,7 @@ impl Myhomo {
         }
         if page != "connections" {
             self.conns_refresh_open = false;
+            self.conns_settings_open = false;
             self.conns_sort_open = false;
         }
         if page == "profiles" {
@@ -1488,16 +1509,6 @@ impl Myhomo {
         });
         cx.notify();
         true
-    }
-
-    pub(crate) fn refresh_connections(&self) {
-        if let Some(api) = self.core.api() {
-            let tx = self.core.events.clone();
-            std::thread::spawn(move || match api.connections() {
-                Ok(conns) => send_event(&tx, CoreEvent::Connections(conns)),
-                Err(e) => send_event(&tx, CoreEvent::Error(format!("获取连接失败：{e}"))),
-            });
-        }
     }
 
     fn refresh_all(&mut self) {
@@ -2638,6 +2649,10 @@ impl Myhomo {
                 self.settings.log_hide_regex.clone(),
             ),
             (
+                &self.conns_hide_query,
+                self.settings.conns_hide_regex.clone(),
+            ),
+            (
                 &self.logs_limit_input,
                 self.settings.log_limit.to_string(),
             ),
@@ -2761,12 +2776,33 @@ impl Myhomo {
         self.dns_cache_busy = true;
         let tx = self.core.events.clone();
         std::thread::spawn(move || {
-            let result = api
-                .flush_fakeip_cache()
-                .and_then(|_| api.flush_dns_cache());
+            let result = api.flush_dns_cache();
             send_event(
                 &tx,
                 CoreEvent::DnsCacheCleared {
+                    message: result.err(),
+                },
+            );
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn clear_fakeip_cache(&mut self, cx: &mut Context<Self>) {
+        if self.fakeip_cache_busy {
+            return;
+        }
+        let Some(api) = self.core.api() else {
+            self.show_snackbar("内核未运行，无法清空 Fake-IP 缓存");
+            cx.notify();
+            return;
+        };
+        self.fakeip_cache_busy = true;
+        let tx = self.core.events.clone();
+        std::thread::spawn(move || {
+            let result = api.flush_fakeip_cache();
+            send_event(
+                &tx,
+                CoreEvent::FakeIpCacheCleared {
                     message: result.err(),
                 },
             );
@@ -3623,6 +3659,16 @@ impl Myhomo {
                         truncate(&error, 120)
                     )),
                     None => self.show_snackbar("DNS 缓存已清空"),
+                }
+            }
+            CoreEvent::FakeIpCacheCleared { message } => {
+                self.fakeip_cache_busy = false;
+                match message {
+                    Some(error) => self.show_snackbar(format!(
+                        "清空 Fake-IP 缓存失败：{}",
+                        truncate(&error, 120)
+                    )),
+                    None => self.show_snackbar("Fake-IP 缓存已清空"),
                 }
             }
             CoreEvent::BackupExported { ok, message } => {
@@ -4725,10 +4771,12 @@ impl Render for Myhomo {
         let floating_rail = self.render_floating_rail(viewport, content_height, radii, cx);
         let snackbar = self.render_snackbar(cx);
         let dialog = self.render_dialogs(cx);
-        let sheet = self.render_log_sheet(cx);
+        let sheet = self
+            .render_log_sheet(cx)
+            .or_else(|| self.render_conns_sheet(cx));
         let sheet_open = sheet.is_some();
         let over_dialog = dialog.is_some();
-        // The modal log sheet covers the whole window, including the caption
+        // The modal sheet covers the whole window, including the caption
         // buttons, so the title bar draws no caption controls while it is up.
         let close_view = cx.weak_entity();
         let titlebar = if sheet_open {

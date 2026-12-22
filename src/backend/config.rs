@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use yaml_serde::{Mapping, Value};
 
 pub use super::build_info::{
-    EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION, bundled_kernel_size, config_dir,
-    data_dir, kernel_platform_label, kernel_sidecar_filename,
+    EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION, bundled_kernel_size, data_dir,
+    kernel_platform_label, kernel_sidecar_filename,
 };
 
 /// 系统代理默认排除的地址（Windows ProxyOverride 格式）。
@@ -128,7 +128,11 @@ pub struct Settings {
     pub log_hide_enabled: bool,
     /// 日志页保留的日志条数上限，超出后丢弃最早的日志。
     pub log_limit: usize,
-    /// 连接页自动刷新间隔（毫秒）；0 表示手动刷新。
+    /// 连接页“排除连接”规则（空格分隔的正则词，全部命中时隐藏）。
+    pub conns_hide_regex: String,
+    /// 连接页是否启用排除连接规则。
+    pub conns_hide_enabled: bool,
+    /// 连接页自动刷新间隔（毫秒）。
     pub conns_refresh_ms: u64,
     /// 连接页排序字段：`start`、`host`、`process`、`rule`、`chains`、
     /// `network`、`source`、`speed` 或 `total`。
@@ -197,6 +201,8 @@ impl Default for Settings {
             log_hide_regex: String::new(),
             log_hide_enabled: false,
             log_limit: 600,
+            conns_hide_regex: String::new(),
+            conns_hide_enabled: false,
             conns_refresh_ms: 1500,
             conns_sort: "start".into(),
             conns_sort_desc: true,

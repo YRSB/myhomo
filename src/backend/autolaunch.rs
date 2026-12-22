@@ -54,7 +54,7 @@ pub fn apply(enabled: bool, silent: bool) -> Result<(), String> {
 pub fn apply(enabled: bool, silent: bool) -> Result<(), String> {
     use std::fs;
 
-    let dir = super::config::config_dir().join("autostart");
+    let dir = super::build_info::config_dir().join("autostart");
     let file = dir.join("myhomo.desktop");
     if !enabled {
         return match fs::remove_file(&file) {

@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -29,6 +30,7 @@ use crate::backend::hotkeys;
 use crate::backend::kernel::{Core, CoreEvent, send_event, validate_config_text};
 use crate::backend::system_proxy;
 use crate::backend::update::{self, UpdateInfo};
+use crate::pages::logs::{LogFilter, LogFilterSpec};
 use crate::ui::*;
 
 /// Keeps the component code editor's ground and gutter colours in step with
@@ -289,8 +291,6 @@ pub(crate) struct Scrolls {    pub home: ScrollHandle,
     pub runtime_config: ScrollHandle,
     pub rules: ScrollHandle,
     pub connections: ScrollHandle,
-    /// The log console, inside the logs page.
-    pub logs: ScrollHandle,
     /// The settings index, and the pane shown beside it.
     pub settings: ScrollHandle,
     pub pane: ScrollHandle,
@@ -499,7 +499,17 @@ pub struct Myhomo {
     pub(crate) rate_down: f64,
     pub(crate) rate_up: f64,
     traffic_mark: Option<(Instant, u64, u64)>,
-    pub(crate) logs: VecDeque<LogLine>,
+    pub(crate) logs: VecDeque<Rc<LogLine>>,
+    /// 当前筛选条件对应的可见日志视图（新的在前）；日志到达或筛选变化时更新。
+    pub(crate) logs_view: Rc<VecDeque<Rc<LogLine>>>,
+    /// 构建 `logs_view` 所用的筛选条件与已编译匹配器。
+    pub(crate) logs_filter: Option<LogFilter>,
+    /// 保留日志中各来源类型的条数，供来源筛选下拉使用。
+    pub(crate) log_source_counts: HashMap<String, usize>,
+    /// 日志控制台的虚拟滚动列表状态。
+    pub(crate) logs_list: ListState,
+    /// 离开日志页期间可见视图有变化，列表需在下次进入时重建。
+    pub(crate) logs_list_dirty: bool,
     pub(crate) log_filter: &'static str,
     /// 日志页设置 Side sheet 是否展开。
     pub(crate) log_settings_open: bool,
@@ -513,18 +523,8 @@ pub struct Myhomo {
     pub(crate) log_context_selection: String,
     /// Whether the log console follows its newest lines.
     pub(crate) log_follow: bool,
-    /// How many lines the console had drawn when it last read its scroll
-    /// position: a line arrived since when the counts differ.
-    pub(crate) logs_rendered: usize,
     /// 下一条日志的稳定编号，用于日志行的按键状态与文本选择。
     logs_next_id: u64,
-    /// The console's scroll offset at its last render: moved without new
-    /// lines, the user scrolled, which decides whether it follows.
-    pub(crate) logs_scroll_y: f32,
-    /// The console's maximum scroll offset at its last render, so layout
-    /// changes (a panel opening, a filter narrowing the list) are not taken
-    /// for the reader scrolling.
-    pub(crate) logs_max_scroll_y: f32,
     /// 不在内核代理列表里的节点最近一次测速的延迟（毫秒）；0 表示超时或失败。
     pub(crate) delays: HashMap<String, u32>,
     /// 正在测速的代理组；全部测速时排队逐组进行。
@@ -675,7 +675,7 @@ impl Myhomo {
             cx.observe(&proxies_query, |_, _, cx| cx.notify()),
             cx.observe(&logs_query, |this, _, cx| {
                 if this.log_follow {
-                    this.scrolls.logs.set_offset(Point::default());
+                    this.log_scroll_to_top();
                 }
                 cx.notify();
             }),
@@ -686,7 +686,7 @@ impl Myhomo {
                     this.persist_settings();
                 }
                 if this.log_follow {
-                    this.scrolls.logs.set_offset(Point::default());
+                    this.log_scroll_to_top();
                 }
                 cx.notify();
             }),
@@ -695,12 +695,10 @@ impl Myhomo {
                 if let Ok(limit) = parse_log_limit(&value) {
                     if this.settings.log_limit != limit {
                         this.settings.log_limit = limit;
-                        while this.logs.len() > limit {
-                            this.logs.pop_back();
-                        }
+                        this.trim_logs(limit);
                         this.persist_settings();
                         if this.log_follow && !this.log_paused {
-                            this.scrolls.logs.set_offset(Point::default());
+                            this.log_scroll_to_top();
                         }
                     }
                 }
@@ -741,6 +739,14 @@ impl Myhomo {
 
         let touch_hook = crate::backend::touch::attach(window, cx);
         let helper_probe = helper::probe();
+        let log_filter = LogFilter::new(LogFilterSpec {
+            query: String::new(),
+            hide_query: settings.log_hide_regex.clone(),
+            regex: settings.log_regex,
+            hide_enabled: settings.log_hide_enabled,
+            level: "all",
+            source: None,
+        });
         let mut this = Self {
             focus: cx.focus_handle(),
             page: "home",
@@ -848,6 +854,11 @@ impl Myhomo {
             rate_up: 0.,
             traffic_mark: None,
             logs: VecDeque::new(),
+            logs_view: Rc::new(VecDeque::new()),
+            logs_filter: Some(log_filter),
+            log_source_counts: HashMap::new(),
+            logs_list: ListState::new(0, ListAlignment::Top, px(480.)),
+            logs_list_dirty: false,
             log_filter: "all",
             log_settings_open: false,
             log_source_open: false,
@@ -855,10 +866,7 @@ impl Myhomo {
             log_paused: false,
             log_context_selection: String::new(),
             log_follow: true,
-            logs_rendered: 0,
             logs_next_id: 0,
-            logs_scroll_y: 0.,
-            logs_max_scroll_y: 0.,
             delays: HashMap::new(),
             testing: HashSet::new(),
             testing_nodes: HashSet::new(),
@@ -1233,7 +1241,11 @@ impl Myhomo {
         }
         if page == "logs" {
             // Newest lines sit at the top; that is what the page opens on.
-            self.scrolls.logs.set_offset(Point::default());
+            if self.logs_list_dirty || self.logs_list.item_count() != self.logs_view.len() {
+                self.reset_logs_list();
+                self.logs_list_dirty = false;
+            }
+            self.log_scroll_to_top();
         }
         cx.notify();
     }
@@ -2737,11 +2749,6 @@ impl Myhomo {
         }
     }
 
-    pub(crate) fn clear_logs(&mut self, cx: &mut Context<Self>) {
-        self.logs.clear();
-        cx.notify();
-    }
-
     pub(crate) fn clear_dns_cache(&mut self, cx: &mut Context<Self>) {
         if self.dns_cache_busy {
             return;
@@ -2937,7 +2944,7 @@ impl Myhomo {
             .logs
             .iter()
             .rev()
-            .map(crate::pages::logs::log_row_text)
+            .map(|line| crate::pages::logs::log_row_text(line))
             .collect::<Vec<_>>()
             .join("\r\n");
         text.push_str("\r\n");
@@ -3482,18 +3489,15 @@ impl Myhomo {
                 } else {
                     let id = self.logs_next_id;
                     self.logs_next_id = self.logs_next_id.wrapping_add(1);
-                    self.logs.push_front(LogLine {
+                    let line = Rc::new(LogLine {
                         id,
                         at: clock_text(),
                         entry,
                     });
-                    let limit = self.settings.log_limit.max(1);
-                    while self.logs.len() > limit {
-                        self.logs.pop_back();
-                    }
+                    let matched = self.push_log_line(line, self.settings.log_limit.max(1));
                     if self.page == "logs" {
-                        if self.log_follow {
-                            self.scrolls.logs.set_offset(Point::default());
+                        if self.log_follow && matched {
+                            self.log_scroll_to_top();
                         }
                         notify = true;
                     } else {
@@ -4040,7 +4044,7 @@ impl Myhomo {
                 this.settings.log_hide_enabled = *on;
                 this.persist_settings();
                 if this.log_follow {
-                    this.scrolls.logs.set_offset(Point::default());
+                    this.log_scroll_to_top();
                 }
                 cx.notify();
             }));

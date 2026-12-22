@@ -1,0 +1,88 @@
+# Rules
+
+The Rules page lists the active routing rules loaded by a running kernel.
+Users search the list, refresh it, and temporarily disable individual rules
+with the switch at the end of each row.
+
+## Sub-features
+
+- `rules-empty` shows `规则尚未加载` / `启动内核后可用。` when no kernel is
+  running.
+- `rules-list` renders `规则 · 共 N 条` with each rule's type/content, policy
+  and hit count.
+- `rules-search` filters by 域名、类型或策略 and shows `规则 · 匹配 N / M 条`
+  or `没有匹配的规则`.
+- `rules-clear-search` restores the full list with `清除搜索`.
+- `rules-refresh` reloads rules from the running kernel (`刷新规则`).
+- `rules-toggle` switches one rule between active and disabled; the disabled
+  row shows `已停用` and the page notes `开关停用仅在重载前有效。`.
+- `rules-limit` shows `仅显示前 200 条（共 N 条匹配）。` when filtered rows
+  exceed the visible cap.
+
+## How to get to it (user POV)
+
+- Choose `规则` in the main navigation rail.
+- Use the `搜索域名、类型或策略` field at the top right.
+- Use the `刷新规则` icon button next to the search field.
+- Use the switch at the right end of a rule row to disable or re-enable it.
+
+## Driving it with winapp ui
+
+Preconditions:
+
+- Baseline instance launched and doctor passed.
+- For a populated list, the app must have a running kernel with a selected
+  profile that contains rules. Complete the kernel-start preconditions in
+  `settings.md` first (no `MyHomoHelperService`, ports 38910/38911 free), import
+  a local profile via `subscriptions.md` (the fixture contains
+  `- "MATCH,VERIFY"`), start the kernel, and wait for `内核运行中`.
+- Without a running kernel only the empty and control states below are
+  meaningful; do not count the populated-list steps as verified then.
+
+- **Open Rules (empty state).** Run `winapp ui invoke "规则" -a $AppPid` and
+  `winapp ui wait-for "刷新规则" -a $AppPid --timeout 5000`; wait for the page to
+  switch with `winapp ui inspect -a $AppPid --interactive`. The search field
+  `搜索域名、类型或策略` and `刷新规则` (disabled without a kernel) appear.
+  The page body reads `规则尚未加载` / `启动内核后可用。`.
+- **Search loaded rules.** With a kernel running and at least one rule
+  loaded, run
+  `winapp ui set-value "搜索域名、类型或策略" "MATCH" -a $AppPid`; wait until the
+  list/count updates. Inspecting the tree or a screenshot shows
+  `规则 · 匹配 N / M 条` and the matching row (for the fixture, a row whose
+  text contains `MATCH,VERIFY`). A query with no match shows
+  `没有匹配的规则`.
+- **Clear search.** Click `winapp ui click "清除搜索" -a $AppPid`; the field
+  empties and the full list returns.
+- **Refresh.** Click `winapp ui click "刷新规则" -a $AppPid`; wait for the list
+  to reload (the count settles; any `已停用` marks return to active after the
+  reload). With no kernel the button is `[disabled]`.
+- **Disable one rule.** Inspect the row's trailing switch with
+  `winapp ui inspect -a $AppPid --interactive`; its accessible name is the rule
+  text (for the fixture `MATCH,VERIFY`). Toggle it with
+  `winapp ui invoke "<switch-slug-from-inspect>" -a $AppPid` (or click its
+  selector). The row gains `已停用` and the screenshot shows the disabled
+  state. Invoke the same switch again to re-enable it.
+- **Evidence.** Capture the UIA tree and a screenshot showing the rule row and
+  switch state; for search, include the `规则 · 匹配 ...` count or the
+  `没有匹配的规则` state. Record the kernel state (`内核运行中`) used as a
+  precondition.
+
+## Gotchas
+
+- Rules are loaded from the kernel, not parsed from YAML by the UI. Without a
+  running kernel the page stays in the empty state and `刷新规则` is disabled;
+  do not claim a populated rules proof from a stopped kernel.
+- The row body is text, not a button. Only the trailing switch acts; a click
+  on the row text does nothing. The switch's accessible name is the rule text,
+  so disambiguate with the fresh slug when two rules share text.
+- Rule switches are temporary: `开关停用仅在重载前有效。` A kernel reload or
+  restart re-enables rules; verify state before reload if that is the claim.
+- The list displays at most 200 matching rows and adds the footnote
+  `仅显示前 200 条（共 N 条匹配）。`; searching narrows it, scrolling does not
+  reveal more rows.
+- Search matching is over rule text/type/policy; confirm the count label
+  changes, not just the input value. GPUI updates asynchronously, so wait for
+  the count or row change before capturing.
+- Kernel logs and rules need the isolated kernel preconditions; never use a
+  Helper service or default ports while the user's real instance may be using
+  them.

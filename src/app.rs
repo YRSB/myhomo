@@ -20,10 +20,10 @@ use crate::backend::api::{
 use crate::backend::autolaunch;
 use crate::backend::config::{
     BackupFile, ConnsSort, DEFAULT_DELAY_TIMEOUT_MS, DEFAULT_TEST_URL, DnsCacheAlgorithm,
-    DnsEnhancedMode, DnsFakeIpFilterMode, EDITOR_FONT_SIZES, Profile, Settings, apply_backup,
-    backup_json, data_dir, download_profile, import_local_profile as import_local_file,
-    load_profiles, load_settings, parse_backup, parse_policy_entries, save_profile_text,
-    save_profiles, save_settings, split_list,
+    DnsEnhancedMode, DnsFakeIpFilterMode, EDITOR_FONT_SIZES, InterfaceNameMode, Profile, Settings,
+    TunCongestionController, apply_backup, backup_json, data_dir, download_profile,
+    import_local_profile as import_local_file, load_profiles, load_settings, parse_backup,
+    parse_policy_entries, save_profile_text, save_profiles, save_settings, split_list,
 };
 use crate::backend::file_dialog;
 use crate::backend::helper;
@@ -170,6 +170,18 @@ pub(crate) const DNS_FILTER_MODES: [(DnsFakeIpFilterMode, &str); 3] = [
 pub(crate) const DNS_CACHE_ALGORITHMS: [(DnsCacheAlgorithm, &str); 2] = [
     (DnsCacheAlgorithm::Lru, "LRU"),
     (DnsCacheAlgorithm::Arc, "ARC"),
+];
+
+pub(crate) const INTERFACE_NAME_MODES: [(InterfaceNameMode, &str); 3] = [
+    (InterfaceNameMode::Follow, "跟随配置"),
+    (InterfaceNameMode::Clear, "清空"),
+    (InterfaceNameMode::Custom, "自定义"),
+];
+
+pub(crate) const TUN_CONGESTION_CONTROLLERS: [(TunCongestionController, &str); 3] = [
+    (TunCongestionController::Cubic, "cubic"),
+    (TunCongestionController::Reno, "reno"),
+    (TunCongestionController::Bbr, "bbr"),
 ];
 
 /// 内核列出的代理组类型。
@@ -391,6 +403,10 @@ pub struct Myhomo {
     pub(crate) tun_udp_timeout_input: Entity<InputState>,
     pub(crate) tun_dns_hijack_input: Entity<InputState>,
     pub(crate) tun_exclude_input: Entity<InputState>,
+    pub(crate) tun_route_address_input: Entity<InputState>,
+    pub(crate) interface_name_input: Entity<InputState>,
+    pub(crate) interface_name_mode_open: bool,
+    pub(crate) tun_congestion_open: bool,
     pub(crate) tun_error: Option<String>,
     pub(crate) dns_mode_open: bool,
     pub(crate) dns_filter_mode_open: bool,
@@ -636,6 +652,12 @@ impl Myhomo {
             InputState::new(window, cx)
                 .default_value(settings.tun_route_exclude_address.clone())
         });
+        let tun_route_address_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.tun_route_address.clone())
+        });
+        let interface_name_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.interface_name.clone())
+        });
         let dns_nameserver_input = cx.new(|cx| {
             InputState::new(window, cx).default_value(settings.dns_nameserver.clone())
         });
@@ -813,6 +835,10 @@ impl Myhomo {
             tun_udp_timeout_input,
             tun_dns_hijack_input,
             tun_exclude_input,
+            tun_route_address_input,
+            interface_name_input,
+            interface_name_mode_open: false,
+            tun_congestion_open: false,
             tun_error: None,
             dns_mode_open: false,
             dns_filter_mode_open: false,
@@ -2581,11 +2607,53 @@ impl Myhomo {
         });
     }
 
+    pub(crate) fn set_interface_name_mode(&mut self, value: InterfaceNameMode) {
+        if self.settings.interface_name_mode == value {
+            return;
+        }
+        self.settings.interface_name_mode = value;
+        self.reload_tun_setting("出站接口模式已保存");
+    }
+
+    pub(crate) fn set_tun_congestion_controller(&mut self, value: TunCongestionController) {
+        if self.settings.tun_congestion_controller == value {
+            return;
+        }
+        self.settings.tun_congestion_controller = value;
+        self.reload_tun_setting("TUN 拥塞控制已保存");
+    }
+
+    pub(crate) fn set_tun_bypass_private_route(&mut self, on: bool) {
+        if self.settings.tun_bypass_private_route == on {
+            return;
+        }
+        self.settings.tun_bypass_private_route = on;
+        self.reload_tun_setting(if on {
+            "绕过私有路由已开启"
+        } else {
+            "绕过私有路由已关闭"
+        });
+    }
+
+    pub(crate) fn set_tun_disable_icmp_forwarding(&mut self, on: bool) {
+        if self.settings.tun_disable_icmp_forwarding == on {
+            return;
+        }
+        self.settings.tun_disable_icmp_forwarding = on;
+        self.reload_tun_setting(if on {
+            "禁用 ICMP 转发已开启"
+        } else {
+            "禁用 ICMP 转发已关闭"
+        });
+    }
+
     pub(crate) fn save_tun_advanced(&mut self, cx: &mut Context<Self>) {
         let mtu_raw = self.tun_mtu_input.read(cx).value().trim().to_string();
         let udp_raw = self.tun_udp_timeout_input.read(cx).value().trim().to_string();
         let hijack_raw = self.tun_dns_hijack_input.read(cx).value().trim().to_string();
         let exclude_raw = self.tun_exclude_input.read(cx).value().trim().to_string();
+        let route_raw = self.tun_route_address_input.read(cx).value().trim().to_string();
+        let interface_name = self.interface_name_input.read(cx).value().trim().to_string();
         let Some(mtu) = mtu_raw.parse::<u32>().ok().filter(|v| (1280..=65535).contains(v)) else {
             self.tun_error = Some("MTU 必须是 1280–65535 之间的整数".into());
             self.show_snackbar("MTU 必须是 1280–65535 之间的整数");
@@ -2612,10 +2680,25 @@ impl Myhomo {
             cx.notify();
             return;
         }
+        let route = split_list(&route_raw);
+        if let Some(bad) = route.iter().find(|item| !valid_cidr(item)) {
+            self.tun_error = Some(format!("路由地址不是有效的 CIDR：{bad}"));
+            self.show_snackbar(format!("路由地址不是有效的 CIDR：{bad}"));
+            cx.notify();
+            return;
+        }
+        if self.settings.interface_name_mode == InterfaceNameMode::Custom && interface_name.is_empty() {
+            self.tun_error = Some("自定义出站接口名不能为空".into());
+            self.show_snackbar("自定义出站接口名不能为空");
+            cx.notify();
+            return;
+        }
         self.settings.tun_mtu = mtu;
         self.settings.tun_udp_timeout = udp;
         self.settings.tun_dns_hijack = hijack.join(",");
         self.settings.tun_route_exclude_address = exclude.join(",");
+        self.settings.tun_route_address = route.join(",");
+        self.settings.interface_name = interface_name;
         self.tun_error = None;
         self.reload_tun_setting("高级 TUN 设置已保存");
         cx.notify();
@@ -2779,6 +2862,14 @@ impl Myhomo {
             (
                 &self.tun_exclude_input,
                 self.settings.tun_route_exclude_address.clone(),
+            ),
+            (
+                &self.tun_route_address_input,
+                self.settings.tun_route_address.clone(),
+            ),
+            (
+                &self.interface_name_input,
+                self.settings.interface_name.clone(),
             ),
             (
                 &self.dns_nameserver_input,

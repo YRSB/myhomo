@@ -72,6 +72,33 @@ string_enum!(DnsFakeIpFilterMode {
     Rule => "rule",
 } default Blacklist);
 
+string_enum!(InterfaceNameMode {
+    Clear => "clear",
+    Follow => "follow",
+    Custom => "custom",
+} default Follow);
+
+string_enum!(TunCongestionController {
+    Cubic => "cubic",
+    Reno => "reno",
+    Bbr => "bbr",
+} default Cubic);
+
+/// FlClash 在“绕过私有路由”时附加到 route-exclude-address 的私有网段。
+pub const PRIVATE_ROUTE_ADDRESSES: [&str; 11] = [
+    "0.0.0.0/8",
+    "10.0.0.0/8",
+    "127.0.0.0/8",
+    "169.254.0.0/16",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "224.0.0.0/4",
+    "255.255.255.255/32",
+    "fc00::/7",
+    "fe80::/10",
+    "ff00::/8",
+];
+
 string_enum!(GroupView {
     List => "list",
     Tab => "tab",
@@ -164,6 +191,12 @@ pub struct Settings {
     pub tun: bool,
     pub tun_mtu: u32,
     pub tun_strict_route: bool,
+    pub tun_route_address: String,
+    pub tun_bypass_private_route: bool,
+    pub tun_congestion_controller: TunCongestionController,
+    pub tun_disable_icmp_forwarding: bool,
+    pub interface_name_mode: InterfaceNameMode,
+    pub interface_name: String,
     /// TUN 排除路由地址，逗号/换行分隔的 CIDR。
     pub tun_route_exclude_address: String,
     /// TUN DNS 劫持规则，逗号/换行分隔，如 `any:53`。
@@ -261,6 +294,12 @@ impl Default for Settings {
             tun: false,
             tun_mtu: 9000,
             tun_strict_route: false,
+            tun_route_address: String::new(),
+            tun_bypass_private_route: false,
+            tun_congestion_controller: TunCongestionController::Cubic,
+            tun_disable_icmp_forwarding: false,
+            interface_name_mode: InterfaceNameMode::Follow,
+            interface_name: String::new(),
             tun_route_exclude_address: String::new(),
             tun_dns_hijack: "any:53".into(),
             tun_udp_timeout: 300,
@@ -851,6 +890,16 @@ pub fn write_runtime_config(
         Value::from(if settings.allow_lan { "*" } else { "127.0.0.1" }),
     );
     map.insert("mode".into(), Value::from(mode));
+    match settings.interface_name_mode {
+        InterfaceNameMode::Clear => {
+            map.insert("interface-name".into(), Value::from(""));
+        }
+        InterfaceNameMode::Follow => {}
+        InterfaceNameMode::Custom => {
+            let name = settings.interface_name.trim();
+            map.insert("interface-name".into(), Value::from(name));
+        }
+    }
     map.insert("log-level".into(), Value::from(settings.log_level.as_str()));
     map.insert("ipv6".into(), Value::from(settings.ipv6));
     map.insert(
@@ -1010,12 +1059,35 @@ pub fn write_runtime_config(
             "udp-timeout".into(),
             Value::from(settings.tun_udp_timeout.clamp(1, 86_400)),
         );
-        let exclude = split_list(&settings.tun_route_exclude_address);
+        let route = split_list(&settings.tun_route_address);
+        if !route.is_empty() {
+            tun_map.insert(
+                "route-address".into(),
+                Value::Sequence(route.into_iter().map(Value::from).collect()),
+            );
+        }
+        let mut exclude = split_list(&settings.tun_route_exclude_address);
+        if settings.tun_bypass_private_route {
+            for cidr in PRIVATE_ROUTE_ADDRESSES {
+                if !exclude.iter().any(|item| item == cidr) {
+                    exclude.push(cidr.to_string());
+                }
+            }
+        }
         if !exclude.is_empty() {
             tun_map.insert(
                 "route-exclude-address".into(),
                 Value::Sequence(exclude.into_iter().map(Value::from).collect()),
             );
+        }
+        if settings.tun_congestion_controller != TunCongestionController::Cubic {
+            tun_map.insert(
+                "congestion-controller".into(),
+                Value::from(settings.tun_congestion_controller.as_str()),
+            );
+        }
+        if settings.tun_disable_icmp_forwarding {
+            tun_map.insert("disable-icmp-forwarding".into(), Value::from(true));
         }
         // Concord 的 TUN 不提供 gvisor/mips 选择，固定使用 sing-tun；开启 TUN 时
         // 若订阅没有可用 DNS，则补一份 fake-ip 基线，避免系统 DNS 查询落到本地失败。

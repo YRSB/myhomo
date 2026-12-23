@@ -2,8 +2,8 @@ use gpui_kit::{prelude::*, *};
 use gpui_kit_material::prelude::*;
 
 use crate::app::{
-    APPEARANCES, DNS_CACHE_ALGORITHMS, DNS_FILTER_MODES, DNS_MODES, LOG_LEVELS, Myhomo,
-    SettingsPane, THEMES, UpdateState,
+    APPEARANCES, DNS_CACHE_ALGORITHMS, DNS_FILTER_MODES, DNS_MODES, INTERFACE_NAME_MODES,
+    LOG_LEVELS, Myhomo, SettingsPane, THEMES, TUN_CONGESTION_CONTROLLERS, UpdateState,
 };
 use crate::backend::config::{
     EDITOR_FONT_SIZES, EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION, kernel_platform_label,
@@ -981,6 +981,68 @@ impl Myhomo {
                 .supporting_text("逗号分隔的 CIDR，例如 10.0.0.0/8")
                 .w_full(),
         );
+        let tun_route_field = input_context_menu(
+            "input-menu-tun-route",
+            self.tun_route_address_input.clone(),
+            TextField::new("tun-route", &self.tun_route_address_input)
+                .variant(TextFieldVariant::Outlined)
+                .density(TextFieldDensity::Compact)
+                .label("路由地址（route-address）")
+                .supporting_text("逗号分隔的 CIDR，留空使用内核默认路由")
+                .w_full(),
+        );
+        let interface_name_field = input_context_menu(
+            "input-menu-interface-name",
+            self.interface_name_input.clone(),
+            TextField::new("interface-name", &self.interface_name_input)
+                .variant(TextFieldVariant::Outlined)
+                .density(TextFieldDensity::Compact)
+                .label("出站接口名")
+                .supporting_text("出站接口模式选择「自定义」时生效")
+                .w_full(),
+        );
+        let interface_mode_index = INTERFACE_NAME_MODES
+            .iter()
+            .position(|(id, _)| *id == self.settings.interface_name_mode)
+            .unwrap_or(0);
+        let interface_mode_select = ExposedDropdown::new("interface-mode-select", "出站接口模式")
+            .variant(TextFieldVariant::Outlined)
+            .density(TextFieldDensity::Compact)
+            .width(170.)
+            .options(INTERFACE_NAME_MODES.iter().map(|(_, label)| *label))
+            .selected(Some(interface_mode_index))
+            .open(self.interface_name_mode_open)
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.interface_name_mode_open = *open;
+                cx.notify();
+            }))
+            .on_select(cx.listener(|this, index: &usize, _, cx| {
+                if let Some((value, _)) = INTERFACE_NAME_MODES.get(*index) {
+                    this.set_interface_name_mode(*value);
+                }
+                cx.notify();
+            }));
+        let congestion_index = TUN_CONGESTION_CONTROLLERS
+            .iter()
+            .position(|(id, _)| *id == self.settings.tun_congestion_controller)
+            .unwrap_or(0);
+        let congestion_select = ExposedDropdown::new("tun-congestion-select", "拥塞控制")
+            .variant(TextFieldVariant::Outlined)
+            .density(TextFieldDensity::Compact)
+            .width(170.)
+            .options(TUN_CONGESTION_CONTROLLERS.iter().map(|(_, label)| *label))
+            .selected(Some(congestion_index))
+            .open(self.tun_congestion_open)
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.tun_congestion_open = *open;
+                cx.notify();
+            }))
+            .on_select(cx.listener(|this, index: &usize, _, cx| {
+                if let Some((value, _)) = TUN_CONGESTION_CONTROLLERS.get(*index) {
+                    this.set_tun_congestion_controller(*value);
+                }
+                cx.notify();
+            }));
         let mut tun_advanced_section = section("高级 TUN").child(group(vec![
             setting_row(
                 "route",
@@ -992,6 +1054,48 @@ impl Myhomo {
                         .checked(self.settings.tun_strict_route)
                         .on_change(cx.listener(|this, on: &bool, _, cx| {
                             this.set_tun_strict_route(*on);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
+            setting_row(
+                "lan",
+                "绕过私有路由",
+                Some("不将私有网段送入 TUN".into()),
+                Some(
+                    MaterialSwitch::new("sw-tun-private-route", "绕过私有路由")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.tun_bypass_private_route)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_tun_bypass_private_route(*on);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
+            setting_row(
+                "settings_ethernet",
+                "出站接口模式",
+                Some("interface-name：跟随配置、清空或自定义".into()),
+                Some(interface_mode_select.into_any_element()),
+            ),
+            setting_row(
+                "speed",
+                "拥塞控制",
+                Some("仅选择非默认值时写入 TUN".into()),
+                Some(congestion_select.into_any_element()),
+            ),
+            setting_row(
+                "block",
+                "禁用 ICMP 转发",
+                Some("disable-icmp-forwarding".into()),
+                Some(
+                    MaterialSwitch::new("sw-tun-disable-icmp", "禁用 ICMP 转发")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.tun_disable_icmp_forwarding)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_tun_disable_icmp_forwarding(*on);
                             cx.notify();
                         }))
                         .into_any_element(),
@@ -1009,7 +1113,9 @@ impl Myhomo {
                     .child(tun_mtu_field)
                     .child(tun_udp_field)
                     .child(tun_hijack_field)
+                    .child(tun_route_field)
                     .child(tun_exclude_field)
+                    .child(interface_name_field)
                     .child(
                         div().flex().justify_end().child(
                             material_button("save-tun-advanced", ButtonVariant::Filled)

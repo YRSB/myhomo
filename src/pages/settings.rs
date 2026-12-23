@@ -7,7 +7,8 @@ use crate::app::{
     UpdateState,
 };
 use crate::backend::config::{
-    EDITOR_FONT_SIZES, EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION, kernel_platform_label,
+    DnsOverrideKey, EDITOR_FONT_SIZES, EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION,
+    kernel_platform_label,
 };
 use crate::backend::helper;
 use crate::backend::hotkeys;
@@ -15,6 +16,30 @@ use crate::backend::update::RELEASES_URL;
 use crate::ui::*;
 
 const MAX_W: f32 = 860.;
+
+fn dns_override_add_button(id: &'static str, cx: &mut Context<Myhomo>) -> AnyElement {
+    material_button(id, ButtonVariant::Tonal)
+        .button_size(ButtonSize::Small)
+        .icon(icon("add", 18., ColorRole::PRIMARY))
+        .label("添加覆写项")
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.open_dns_override_add(cx);
+        }))
+        .into_any_element()
+}
+
+fn dns_override_remove_button(key: DnsOverrideKey, cx: &mut Context<Myhomo>) -> AnyElement {
+    IconButton::new(
+        format!("dns-override-remove-{}", key.as_str()),
+        symbol("close", false),
+        format!("移除{}", key.label()),
+    )
+    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+        this.remove_dns_override_key(key, window, cx);
+    }))
+    .into_any_element()
+}
+
 
 impl Myhomo {
     /// The settings index beside the chosen pane in a wide content area, or
@@ -804,6 +829,62 @@ impl Myhomo {
                 ),
             ),
         ]));
+        let hosts_field = input_context_menu(
+            "input-menu-dns-hosts",
+            self.hosts_input.clone(),
+            TextField::new("dns-hosts", &self.hosts_input)
+                .variant(TextFieldVariant::Outlined)
+                .density(TextFieldDensity::Compact)
+                .label("Hosts 覆写")
+                .supporting_text("域名=地址，分号分隔，例如 example.com=1.2.3.4")
+                .w_full(),
+        );
+        let mut hosts_section = section("Hosts 与系统 DNS").child(group(vec![
+            setting_row_stacked(
+                "dns",
+                "Hosts 覆写",
+                Some("合并到运行时 hosts，不改动订阅原文".into()),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(rem(12.))
+                    .w_full()
+                    .child(hosts_field)
+                    .child(
+                        div().flex().justify_end().child(
+                            material_button("save-hosts", ButtonVariant::Filled)
+                                .button_size(ButtonSize::Small)
+                                .icon(icon("save", 18., ColorRole::ON_PRIMARY))
+                                .label("保存 Hosts")
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.save_hosts(cx);
+                                })),
+                        ),
+                    ),
+            ),
+            setting_row(
+                "router",
+                "追加系统 DNS",
+                Some("DNS 启用时把 system:// 追加到 nameserver".into()),
+                Some(
+                    MaterialSwitch::new("sw-append-system-dns", "追加系统 DNS")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.append_system_dns)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_append_system_dns(*on);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
+        ]));
+        if let Some(error) = &self.hosts_error {
+            hosts_section = hosts_section.child(notice_banner(
+                "settings-hosts-error",
+                NoticeKind::Danger,
+                error.clone(),
+            ));
+        }
         vec![
             status_section.into_any_element(),
             ports_section.into_any_element(),
@@ -811,6 +892,7 @@ impl Myhomo {
             section("启动与访问").child(group(access_rows)).into_any_element(),
             section("内核选项").child(options).into_any_element(),
             request_section.into_any_element(),
+            hosts_section.into_any_element(),
         ]
     }
 
@@ -1334,433 +1416,374 @@ impl Myhomo {
         ]
     }
 
-    fn pane_dns(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mode_select = ConnectedButtonGroup::new("dns-mode-select", "DNS 模式")
-            .options(DNS_MODES.iter().map(|(id, label)| (id.as_str(), *label)))
-            .selected(self.settings.dns_enhanced_mode.as_str())
-            .on_change(cx.listener(|this, value: &SharedString, _, cx| {
-                if let Some((mode, _)) = DNS_MODES
-                    .iter()
-                    .find(|(id, _)| id.as_str() == value.as_ref())
-                {
-                    this.set_dns_enhanced_mode(*mode);
-                }
-                cx.notify();
-            }));
-        let filter_mode_select =
-            ConnectedButtonGroup::new("dns-filter-mode-select", "Fake-IP 过滤模式")
-                .options(
-                    DNS_FILTER_MODES
-                        .iter()
-                        .map(|(id, label)| (id.as_str(), *label)),
+    fn dns_override_item(&self, key: DnsOverrideKey, cx: &mut Context<Self>) -> AnyElement {
+        let control = self.dns_override_control(key, cx);
+        let row = match key {
+            DnsOverrideKey::EnhancedMode
+            | DnsOverrideKey::FakeIpFilterMode
+            | DnsOverrideKey::CacheAlgorithm
+            | DnsOverrideKey::UseHosts
+            | DnsOverrideKey::UseSystemHosts
+            | DnsOverrideKey::RespectRules
+            | DnsOverrideKey::PreferH3
+            | DnsOverrideKey::FallbackFilterGeoip => div()
+                .flex()
+                .items_center()
+                .gap(rem(16.))
+                .min_h(rem(72.))
+                .px(rem(20.))
+                .py(rem(12.))
+                .child(
+                    text(TypeRole::BodyLarge, ColorRole::ON_SURFACE, key.label())
+                        .flex_1()
+                        .min_w_0(),
                 )
-                .selected(self.settings.dns_fake_ip_filter_mode.as_str())
+                .child(control),
+            _ => div()
+                .flex()
+                .items_center()
+                .gap(rem(16.))
+                .min_h(rem(72.))
+                .px(rem(20.))
+                .py(rem(12.))
+                .child(div().flex_1().min_w_0().child(control)),
+        };
+        row.child(dns_override_remove_button(key, cx)).into_any_element()
+    }
+
+    fn dns_override_control(&self, key: DnsOverrideKey, cx: &mut Context<Self>) -> AnyElement {
+        match key {
+            DnsOverrideKey::EnhancedMode => ConnectedButtonGroup::new("dns-mode-select", "DNS 模式")
+                .options(DNS_MODES.iter().map(|(id, label)| (id.as_str(), *label)))
+                .selected(self.settings.dns_enhanced_mode.as_str())
                 .on_change(cx.listener(|this, value: &SharedString, _, cx| {
-                    if let Some((mode, _)) = DNS_FILTER_MODES
+                    if let Some((mode, _)) = DNS_MODES
                         .iter()
                         .find(|(id, _)| id.as_str() == value.as_ref())
-                        && this.settings.dns_fake_ip_filter_mode != *mode
                     {
-                        this.settings.dns_fake_ip_filter_mode = *mode;
-                        this.reload_kernel_setting();
-                        cx.notify();
+                        this.set_dns_enhanced_mode(*mode);
                     }
-                }));
-        let cache_select = ConnectedButtonGroup::new("dns-cache-algorithm-select", "DNS 缓存算法")
-            .options(
-                DNS_CACHE_ALGORITHMS
-                    .iter()
-                    .map(|(id, label)| (id.as_str(), *label)),
-            )
-            .selected(self.settings.dns_cache_algorithm.as_str())
-            .on_change(cx.listener(|this, value: &SharedString, _, cx| {
-                if let Some((algorithm, _)) = DNS_CACHE_ALGORITHMS
-                    .iter()
-                    .find(|(id, _)| id.as_str() == value.as_ref())
-                    && this.settings.dns_cache_algorithm != *algorithm
-                {
-                    this.settings.dns_cache_algorithm = *algorithm;
+                    cx.notify();
+                }))
+                .into_any_element(),
+            DnsOverrideKey::FakeIpFilterMode => {
+                ConnectedButtonGroup::new("dns-filter-mode-select", "Fake-IP 过滤模式")
+                    .options(
+                        DNS_FILTER_MODES
+                            .iter()
+                            .map(|(id, label)| (id.as_str(), *label)),
+                    )
+                    .selected(self.settings.dns_fake_ip_filter_mode.as_str())
+                    .on_change(cx.listener(|this, value: &SharedString, _, cx| {
+                        if let Some((mode, _)) = DNS_FILTER_MODES
+                            .iter()
+                            .find(|(id, _)| id.as_str() == value.as_ref())
+                            && this.settings.dns_fake_ip_filter_mode != *mode
+                        {
+                            this.settings.dns_fake_ip_filter_mode = *mode;
+                            this.reload_kernel_setting();
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element()
+            }
+            DnsOverrideKey::CacheAlgorithm => {
+                ConnectedButtonGroup::new("dns-cache-algorithm-select", "DNS 缓存算法")
+                    .options(
+                        DNS_CACHE_ALGORITHMS
+                            .iter()
+                            .map(|(id, label)| (id.as_str(), *label)),
+                    )
+                    .selected(self.settings.dns_cache_algorithm.as_str())
+                    .on_change(cx.listener(|this, value: &SharedString, _, cx| {
+                        if let Some((algorithm, _)) = DNS_CACHE_ALGORITHMS
+                            .iter()
+                            .find(|(id, _)| id.as_str() == value.as_ref())
+                            && this.settings.dns_cache_algorithm != *algorithm
+                        {
+                            this.settings.dns_cache_algorithm = *algorithm;
+                            this.reload_kernel_setting();
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element()
+            }
+            DnsOverrideKey::UseHosts => MaterialSwitch::new("sw-dns-use-hosts", "使用 Hosts")
+                .icons(SwitchIcons::Both)
+                .checked(self.settings.dns_use_hosts)
+                .on_change(cx.listener(|this, on: &bool, _, cx| {
+                    this.settings.dns_use_hosts = *on;
                     this.reload_kernel_setting();
                     cx.notify();
+                }))
+                .into_any_element(),
+            DnsOverrideKey::UseSystemHosts => {
+                MaterialSwitch::new("sw-dns-use-system-hosts", "使用系统 Hosts")
+                    .icons(SwitchIcons::Both)
+                    .checked(self.settings.dns_use_system_hosts)
+                    .on_change(cx.listener(|this, on: &bool, _, cx| {
+                        this.settings.dns_use_system_hosts = *on;
+                        this.reload_kernel_setting();
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            }
+            DnsOverrideKey::RespectRules => {
+                MaterialSwitch::new("sw-dns-respect-rules", "DNS 连接遵守路由规则")
+                    .icons(SwitchIcons::Both)
+                    .checked(self.settings.dns_respect_rules)
+                    .on_change(cx.listener(|this, on: &bool, _, cx| {
+                        this.settings.dns_respect_rules = *on;
+                        this.reload_kernel_setting();
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            }
+            DnsOverrideKey::PreferH3 => MaterialSwitch::new("sw-dns-prefer-h3", "优先 HTTP/3")
+                .icons(SwitchIcons::Both)
+                .checked(self.settings.dns_prefer_h3)
+                .on_change(cx.listener(|this, on: &bool, _, cx| {
+                    this.settings.dns_prefer_h3 = *on;
+                    this.reload_kernel_setting();
+                    cx.notify();
+                }))
+                .into_any_element(),
+            DnsOverrideKey::FallbackFilterGeoip => {
+                MaterialSwitch::new("sw-dns-fallback-geoip", "Fallback GeoIP 过滤")
+                    .icons(SwitchIcons::Both)
+                    .checked(self.settings.dns_fallback_filter_geoip)
+                    .on_change(cx.listener(|this, on: &bool, _, cx| {
+                        this.settings.dns_fallback_filter_geoip = *on;
+                        this.reload_kernel_setting();
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            }
+            DnsOverrideKey::Nameserver => input_context_menu(
+                "input-menu-dns-nameserver",
+                self.dns_nameserver_input.clone(),
+                TextField::new("dns-nameserver", &self.dns_nameserver_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("名称服务器（nameserver）")
+                    .supporting_text("逗号或换行分隔，例如 https://doh.pub/dns-query")
+                    .w_full(),
+            )
+            .into_any_element(),
+            DnsOverrideKey::Fallback => input_context_menu(
+                "input-menu-dns-fallback",
+                self.dns_fallback_input.clone(),
+                TextField::new("dns-fallback", &self.dns_fallback_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("回退 DNS（fallback）")
+                    .supporting_text("逗号或换行分隔")
+                    .w_full(),
+            )
+            .into_any_element(),
+            DnsOverrideKey::ProxyServerNameserver => input_context_menu(
+                "input-menu-dns-proxy-ns",
+                self.dns_proxy_ns_input.clone(),
+                TextField::new("dns-proxy-ns", &self.dns_proxy_ns_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("代理节点 DNS（proxy-server-nameserver）")
+                    .supporting_text("解析代理节点域名")
+                    .w_full(),
+            )
+            .into_any_element(),
+            DnsOverrideKey::FakeIpRange => input_context_menu(
+                "input-menu-dns-fake-range",
+                self.dns_fake_ip_range_input.clone(),
+                TextField::new("dns-fake-range", &self.dns_fake_ip_range_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("Fake-IP 范围")
+                    .supporting_text("例如 198.18.0.1/16")
+                    .w_full(),
+            )
+            .into_any_element(),
+            DnsOverrideKey::FakeIpRange6 => input_context_menu(
+                "input-menu-dns-fake-range6",
+                self.dns_fake_ip_range6_input.clone(),
+                TextField::new("dns-fake-range6", &self.dns_fake_ip_range6_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("Fake-IP IPv6 范围")
+                    .supporting_text("例如 fdfe:dcba:9876::1/64，留空沿用订阅")
+                    .w_full(),
+            )
+            .into_any_element(),
+            DnsOverrideKey::FakeIpFilter => input_context_menu(
+                "input-menu-dns-fake-filter",
+                self.dns_fake_ip_filter_input.clone(),
+                TextField::new("dns-fake-filter", &self.dns_fake_ip_filter_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("Fake-IP 过滤（fake-ip-filter）")
+                    .supporting_text("逗号或换行分隔，例如 *.local, localhost")
+                    .w_full(),
+            )
+            .into_any_element(),
+            DnsOverrideKey::DefaultNameserver => input_context_menu(
+                "input-menu-dns-default-nameserver",
+                self.dns_default_nameserver_input.clone(),
+                TextField::new("dns-default-nameserver", &self.dns_default_nameserver_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("引导 DNS（default-nameserver）")
+                    .supporting_text("用于解析 DNS 服务器域名，逗号或换行分隔")
+                    .w_full(),
+            )
+            .into_any_element(),
+            DnsOverrideKey::NameserverPolicy => input_context_menu(
+                "input-menu-dns-policy",
+                self.dns_nameserver_policy_input.clone(),
+                TextField::new("dns-nameserver-policy", &self.dns_nameserver_policy_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("域名 DNS 策略（nameserver-policy）")
+                    .supporting_text("域名=服务器，分号分隔，例如 example.com=1.1.1.1")
+                    .w_full(),
+            )
+            .into_any_element(),
+            DnsOverrideKey::FakeIpTtl => input_context_menu(
+                "input-menu-dns-fake-ttl",
+                self.dns_fake_ip_ttl_input.clone(),
+                TextField::new("dns-fake-ttl", &self.dns_fake_ip_ttl_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("Fake-IP TTL（fake-ip-ttl，秒）")
+                    .input_type(TextFieldInputType::Number)
+                    .supporting_text("0–86400，留空沿用默认值")
+                    .w_full(),
+            )
+            .into_any_element(),
+            DnsOverrideKey::CacheMaxSize => input_context_menu(
+                "input-menu-dns-cache-max",
+                self.dns_cache_max_size_input.clone(),
+                TextField::new("dns-cache-max", &self.dns_cache_max_size_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("DNS 缓存上限（cache-max-size）")
+                    .input_type(TextFieldInputType::Number)
+                    .supporting_text("1–1000000 条，留空沿用默认值")
+                    .w_full(),
+            )
+            .into_any_element(),
+            DnsOverrideKey::Ipv6Timeout => input_context_menu(
+                "input-menu-dns-ipv6-timeout",
+                self.dns_ipv6_timeout_input.clone(),
+                TextField::new("dns-ipv6-timeout", &self.dns_ipv6_timeout_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("IPv6 DNS 超时（ipv6-timeout）")
+                    .input_type(TextFieldInputType::Number)
+                    .supporting_text("毫秒，1–60000")
+                    .w_full(),
+            )
+            .into_any_element(),
+            DnsOverrideKey::FallbackFilterGeoipCode => input_context_menu(
+                "input-menu-dns-geoip-code",
+                self.dns_geoip_code_input.clone(),
+                TextField::new("dns-geoip-code", &self.dns_geoip_code_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("Fallback GeoIP 国家代码")
+                    .supporting_text("例如 CN，留空使用内核默认")
+                    .w_full(),
+            )
+            .into_any_element(),
+            DnsOverrideKey::FallbackFilterGeosite => input_context_menu(
+                "input-menu-dns-geosite",
+                self.dns_fallback_geosite_input.clone(),
+                TextField::new("dns-fallback-geosite", &self.dns_fallback_geosite_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("Fallback GeoSite")
+                    .supporting_text("逗号或换行分隔")
+                    .w_full(),
+            )
+            .into_any_element(),
+            DnsOverrideKey::FallbackFilterIpcidr => input_context_menu(
+                "input-menu-dns-ipcidr",
+                self.dns_fallback_ipcidr_input.clone(),
+                TextField::new("dns-fallback-ipcidr", &self.dns_fallback_ipcidr_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("Fallback IP-CIDR")
+                    .supporting_text("逗号或换行分隔，例如 203.0.113.0/24")
+                    .w_full(),
+            )
+            .into_any_element(),
+            DnsOverrideKey::FallbackFilterDomain => input_context_menu(
+                "input-menu-dns-domain",
+                self.dns_fallback_domain_input.clone(),
+                TextField::new("dns-fallback-domain", &self.dns_fallback_domain_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("Fallback 域名")
+                    .supporting_text("逗号或换行分隔，例如 +.google.com")
+                    .w_full(),
+            )
+            .into_any_element(),
+        }
+    }
+
+    fn pane_dns(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let keys = &self.settings.dns_override_keys;
+        let mut sections: Vec<AnyElement> = Vec::new();
+        if keys.is_empty() {
+            sections.push(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(empty(
+                        "dns",
+                        "暂无覆写项",
+                        "添加的项覆写订阅与文件配置的 DNS。",
+                    ))
+                    .child(dns_override_add_button("dns-override-add", cx))
+                    .into_any_element(),
+            );
+        } else {
+            for group_name in DnsOverrideKey::GROUPS {
+                let rows: Vec<AnyElement> = DnsOverrideKey::ALL
+                    .iter()
+                    .copied()
+                    .filter(|key| keys.contains(key) && key.group() == group_name)
+                    .map(|key| self.dns_override_item(key, cx))
+                    .collect();
+                if !rows.is_empty() {
+                    sections.push(section(group_name).child(group(rows)).into_any_element());
                 }
-            }));
-        let nameserver_field = input_context_menu(
-            "input-menu-dns-nameserver",
-            self.dns_nameserver_input.clone(),
-            TextField::new("dns-nameserver", &self.dns_nameserver_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("名称服务器（nameserver）")
-                .supporting_text("逗号或换行分隔，例如 https://doh.pub/dns-query")
-                .w_full(),
-        );
-        let fallback_field = input_context_menu(
-            "input-menu-dns-fallback",
-            self.dns_fallback_input.clone(),
-            TextField::new("dns-fallback", &self.dns_fallback_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("回退 DNS（fallback）")
-                .supporting_text("逗号或换行分隔")
-                .w_full(),
-        );
-        let proxy_ns_field = input_context_menu(
-            "input-menu-dns-proxy-ns",
-            self.dns_proxy_ns_input.clone(),
-            TextField::new("dns-proxy-ns", &self.dns_proxy_ns_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("代理节点 DNS（proxy-server-nameserver）")
-                .supporting_text("解析代理节点域名")
-                .w_full(),
-        );
-        let fake_range_field = input_context_menu(
-            "input-menu-dns-fake-range",
-            self.dns_fake_ip_range_input.clone(),
-            TextField::new("dns-fake-range", &self.dns_fake_ip_range_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("Fake-IP 范围")
-                .supporting_text("例如 198.18.0.1/16")
-                .w_full(),
-        );
-        let fake_range6_field = input_context_menu(
-            "input-menu-dns-fake-range6",
-            self.dns_fake_ip_range6_input.clone(),
-            TextField::new("dns-fake-range6", &self.dns_fake_ip_range6_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("Fake-IP IPv6 范围")
-                .supporting_text("例如 fdfe:dcba:9876::1/64，留空沿用订阅")
-                .w_full(),
-        );
-        let fake_filter_field = input_context_menu(
-            "input-menu-dns-fake-filter",
-            self.dns_fake_ip_filter_input.clone(),
-            TextField::new("dns-fake-filter", &self.dns_fake_ip_filter_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("Fake-IP 过滤（fake-ip-filter）")
-                .supporting_text("逗号或换行分隔，例如 *.local, localhost")
-                .w_full(),
-        );
-        let default_nameserver_field = input_context_menu(
-            "input-menu-dns-default-nameserver",
-            self.dns_default_nameserver_input.clone(),
-            TextField::new("dns-default-nameserver", &self.dns_default_nameserver_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("引导 DNS（default-nameserver）")
-                .supporting_text("用于解析 DNS 服务器域名，逗号或换行分隔")
-                .w_full(),
-        );
-        let policy_field = input_context_menu(
-            "input-menu-dns-policy",
-            self.dns_nameserver_policy_input.clone(),
-            TextField::new("dns-nameserver-policy", &self.dns_nameserver_policy_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("域名 DNS 策略（nameserver-policy）")
-                .supporting_text("域名=服务器，分号分隔，例如 example.com=1.1.1.1")
-                .w_full(),
-        );
-        let fake_ttl_field = input_context_menu(
-            "input-menu-dns-fake-ttl",
-            self.dns_fake_ip_ttl_input.clone(),
-            TextField::new("dns-fake-ttl", &self.dns_fake_ip_ttl_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("Fake-IP TTL（fake-ip-ttl，秒）")
-                .input_type(TextFieldInputType::Number)
-                .supporting_text("0–86400，留空沿用默认值")
-                .w_full(),
-        );
-        let cache_max_field = input_context_menu(
-            "input-menu-dns-cache-max",
-            self.dns_cache_max_size_input.clone(),
-            TextField::new("dns-cache-max", &self.dns_cache_max_size_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("DNS 缓存上限（cache-max-size）")
-                .input_type(TextFieldInputType::Number)
-                .supporting_text("1–1000000 条，留空沿用默认值")
-                .w_full(),
-        );
-        let ipv6_timeout_field = input_context_menu(
-            "input-menu-dns-ipv6-timeout",
-            self.dns_ipv6_timeout_input.clone(),
-            TextField::new("dns-ipv6-timeout", &self.dns_ipv6_timeout_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("IPv6 DNS 超时（ipv6-timeout）")
-                .input_type(TextFieldInputType::Number)
-                .supporting_text("毫秒，1–60000")
-                .w_full(),
-        );
-        let geoip_code_field = input_context_menu(
-            "input-menu-dns-geoip-code",
-            self.dns_geoip_code_input.clone(),
-            TextField::new("dns-geoip-code", &self.dns_geoip_code_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("Fallback GeoIP 国家代码")
-                .supporting_text("例如 CN，留空使用内核默认")
-                .w_full(),
-        );
-        let geosite_field = input_context_menu(
-            "input-menu-dns-geosite",
-            self.dns_fallback_geosite_input.clone(),
-            TextField::new("dns-fallback-geosite", &self.dns_fallback_geosite_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("Fallback GeoSite")
-                .supporting_text("逗号或换行分隔")
-                .w_full(),
-        );
-        let ipcidr_field = input_context_menu(
-            "input-menu-dns-ipcidr",
-            self.dns_fallback_ipcidr_input.clone(),
-            TextField::new("dns-fallback-ipcidr", &self.dns_fallback_ipcidr_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("Fallback IP-CIDR")
-                .supporting_text("逗号或换行分隔，例如 203.0.113.0/24")
-                .w_full(),
-        );
-        let domain_field = input_context_menu(
-            "input-menu-dns-domain",
-            self.dns_fallback_domain_input.clone(),
-            TextField::new("dns-fallback-domain", &self.dns_fallback_domain_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("Fallback 域名")
-                .supporting_text("逗号或换行分隔，例如 +.google.com")
-                .w_full(),
-        );
-        let hosts_field = input_context_menu(
-            "input-menu-dns-hosts",
-            self.hosts_input.clone(),
-            TextField::new("dns-hosts", &self.hosts_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("Hosts 覆写")
-                .supporting_text("域名=地址，分号分隔，例如 example.com=1.2.3.4")
-                .w_full(),
-        );
-        let save = material_button("save-dns-override", ButtonVariant::Filled)
-            .button_size(ButtonSize::Small)
-            .icon(icon("save", 18., ColorRole::ON_PRIMARY))
-            .label("保存 DNS 覆写")
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.save_dns_override(cx);
-            }));
-        let override_section = section("DNS 覆写")
-            .child(group(vec![
-                setting_row(
-                    "dns",
-                    "启用 DNS 覆写",
-                    None,
-                    Some(
-                        MaterialSwitch::new("sw-dns-override", "启用 DNS 覆写")
-                            .icons(SwitchIcons::Both)
-                            .checked(self.settings.dns_override)
-                            .on_change(cx.listener(|this, on: &bool, _, cx| {
-                                this.set_dns_override(*on);
-                                cx.notify();
-                            }))
-                            .into_any_element(),
-                    ),
-                ),
-                setting_row(
-                    "swap_horiz",
-                    "DNS 模式",
-                    None,
-                    Some(mode_select.into_any_element()),
-                ),
-                setting_row(
-                    "filter_alt",
-                    "Fake-IP 过滤模式",
-                    None,
-                    Some(filter_mode_select.into_any_element()),
-                ),
-                setting_row(
-                    "speed",
-                    "DNS 缓存算法",
-                    None,
-                    Some(cache_select.into_any_element()),
-                ),
-            ]))
-            .child(footnote("未启用时仅保存，启用后写入运行时配置，不改动订阅原文。"));
-        let options_section = section("DNS 选项").child(group(vec![
-            setting_row(
-                "dns",
-                "使用 Hosts",
-                None,
-                Some(
-                    MaterialSwitch::new("sw-dns-use-hosts", "使用 Hosts")
-                        .icons(SwitchIcons::Both)
-                        .checked(self.settings.dns_use_hosts)
-                        .on_change(cx.listener(|this, on: &bool, _, cx| {
-                            this.settings.dns_use_hosts = *on;
-                            this.reload_kernel_setting();
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                ),
-            ),
-            setting_row(
-                "dns",
-                "使用系统 Hosts",
-                None,
-                Some(
-                    MaterialSwitch::new("sw-dns-use-system-hosts", "使用系统 Hosts")
-                        .icons(SwitchIcons::Both)
-                        .checked(self.settings.dns_use_system_hosts)
-                        .on_change(cx.listener(|this, on: &bool, _, cx| {
-                            this.settings.dns_use_system_hosts = *on;
-                            this.reload_kernel_setting();
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                ),
-            ),
-            setting_row(
-                "rule",
-                "DNS 连接遵守路由规则",
-                None,
-                Some(
-                    MaterialSwitch::new("sw-dns-respect-rules", "DNS 连接遵守路由规则")
-                        .icons(SwitchIcons::Both)
-                        .checked(self.settings.dns_respect_rules)
-                        .on_change(cx.listener(|this, on: &bool, _, cx| {
-                            this.settings.dns_respect_rules = *on;
-                            this.reload_kernel_setting();
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                ),
-            ),
-            setting_row(
-                "http",
-                "优先 HTTP/3",
-                None,
-                Some(
-                    MaterialSwitch::new("sw-dns-prefer-h3", "优先 HTTP/3")
-                        .icons(SwitchIcons::Both)
-                        .checked(self.settings.dns_prefer_h3)
-                        .on_change(cx.listener(|this, on: &bool, _, cx| {
-                            this.settings.dns_prefer_h3 = *on;
-                            this.reload_kernel_setting();
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                ),
-            ),
-            setting_row(
-                "public",
-                "Fallback GeoIP 过滤",
-                None,
-                Some(
-                    MaterialSwitch::new("sw-dns-fallback-geoip", "Fallback GeoIP 过滤")
-                        .icons(SwitchIcons::Both)
-                        .checked(self.settings.dns_fallback_filter_geoip)
-                        .on_change(cx.listener(|this, on: &bool, _, cx| {
-                            this.settings.dns_fallback_filter_geoip = *on;
-                            this.reload_kernel_setting();
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                ),
-            ),
-        ]));
-        let servers_section = section("DNS 服务器与高级参数").child(group(vec![
-            setting_row_stacked(
-                "dns",
-                "DNS 服务器与 Fake-IP",
-                Some("留空的项沿用订阅".into()),
+            }
+            sections.push(
+                footnote("添加的项覆写订阅与文件配置的 DNS，不改动订阅原文；输入留空的项沿用订阅原值。")
+                    .into_any_element(),
+            );
+            sections.push(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap(rem(12.))
-                    .w_full()
-                    .child(nameserver_field)
-                    .child(fallback_field)
-                    .child(proxy_ns_field)
-                    .child(fake_range_field)
-                    .child(fake_range6_field)
-                    .child(fake_filter_field)
-                    .child(default_nameserver_field)
-                    .child(policy_field)
-                    .child(fake_ttl_field)
-                    .child(cache_max_field)
-                    .child(ipv6_timeout_field)
-                    .child(geoip_code_field)
-                    .child(geosite_field)
-                    .child(ipcidr_field)
-                    .child(domain_field)
-                    .child(div().flex().justify_end().child(save)),
-            ),
-        ]));
-        let mut servers_section = servers_section;
+                    .items_center()
+                    .px(rem(4.))
+                    .child(dns_override_add_button("dns-override-add", cx))
+                    .into_any_element(),
+            );
+        }
         if let Some(error) = &self.dns_error {
-            servers_section = servers_section.child(notice_banner(
-                "settings-dns-error",
-                NoticeKind::Danger,
-                error.clone(),
-            ));
+            sections.push(
+                notice_banner(
+                    "settings-dns-error",
+                    NoticeKind::Danger,
+                    error.clone(),
+                )
+                .into_any_element(),
+            );
         }
-        let mut hosts_section = section("Hosts 与系统 DNS").child(group(vec![
-            setting_row_stacked(
-                "dns",
-                "Hosts 覆写",
-                Some("合并到运行时 hosts，不改动订阅原文".into()),
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(rem(12.))
-                    .w_full()
-                    .child(hosts_field)
-                    .child(
-                        div().flex().justify_end().child(
-                            material_button("save-hosts", ButtonVariant::Filled)
-                                .button_size(ButtonSize::Small)
-                                .icon(icon("save", 18., ColorRole::ON_PRIMARY))
-                                .label("保存 Hosts")
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.save_hosts(cx);
-                                })),
-                        ),
-                    ),
-            ),
-            setting_row(
-                "router",
-                "追加系统 DNS",
-                Some("DNS 启用时把 system:// 追加到 nameserver".into()),
-                Some(
-                    MaterialSwitch::new("sw-append-system-dns", "追加系统 DNS")
-                        .icons(SwitchIcons::Both)
-                        .checked(self.settings.append_system_dns)
-                        .on_change(cx.listener(|this, on: &bool, _, cx| {
-                            this.set_append_system_dns(*on);
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                ),
-            ),
-        ]));
-        if let Some(error) = &self.hosts_error {
-            hosts_section = hosts_section.child(notice_banner(
-                "settings-hosts-error",
-                NoticeKind::Danger,
-                error.clone(),
-            ));
-        }
-        vec![
-            override_section.into_any_element(),
-            options_section.into_any_element(),
-            servers_section.into_any_element(),
-            hosts_section.into_any_element(),
-        ]
+        sections
     }
 
     fn pane_appearance(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {

@@ -20,12 +20,12 @@ use crate::backend::api::{
 use crate::backend::autolaunch;
 use crate::backend::config::{
     BackupFile, ConnsSort, DEFAULT_DELAY_TIMEOUT_MS, DEFAULT_TEST_URL, DnsCacheAlgorithm,
-    DnsEnhancedMode, DnsFakeIpFilterMode, EDITOR_FONT_SIZES, InterfaceNameMode, ProcessMatchMode,
-    Profile, Settings, TunCongestionController, apply_backup, backup_json, data_dir,
-    download_profile,
+    DnsEnhancedMode, DnsFakeIpFilterMode, DnsOverrideKey, EDITOR_FONT_SIZES, InterfaceNameMode,
+    ProcessMatchMode, Profile, Settings, TunCongestionController, apply_backup, backup_json,
+    data_dir, download_profile,
     import_local_profile as import_local_file, load_profiles, load_settings, parse_backup,
-    parse_hosts_entries, parse_policy_entries, save_profile_text, save_profiles, save_settings,
-    split_list,
+    parse_hosts_entries, parse_policy_entries, reset_dns_setting, save_profile_text,
+    save_profiles, save_settings, split_list,
 };
 use crate::backend::file_dialog;
 use crate::backend::helper;
@@ -436,6 +436,8 @@ pub struct Myhomo {
     pub(crate) hosts_error: Option<String>,
     pub(crate) user_agent_input: Entity<InputState>,
     pub(crate) dns_error: Option<String>,
+    /// 是否打开“添加覆写项”侧边选择面板。
+    pub(crate) dns_override_add_open: bool,
     /// 订阅自动更新设置对话框：正在编辑的订阅 id、草稿开关与间隔输入框。
     pub(crate) auto_update_dialog: Option<String>,
     pub(crate) auto_update_enabled: bool,
@@ -738,7 +740,7 @@ impl Myhomo {
         let (tx, rx) = async_channel::unbounded::<CoreEvent>();
         let core = Core::new(data_dir, tx);
         core.set_conns_interval_ms(settings.conns_refresh_ms);
-        let subs = vec![
+        let mut subs = vec![
             cx.observe(&rules_query, |_, _, cx| cx.notify()),
             cx.observe(&proxies_query, |_, _, cx| cx.notify()),
             cx.observe(&logs_query, |this, _, cx| {
@@ -808,6 +810,33 @@ impl Myhomo {
                 }
             }),
         ];
+        for input in [
+            &dns_nameserver_input,
+            &dns_fallback_input,
+            &dns_proxy_ns_input,
+            &dns_fake_ip_range_input,
+            &dns_fake_ip_range6_input,
+            &dns_fake_ip_filter_input,
+            &dns_default_nameserver_input,
+            &dns_nameserver_policy_input,
+            &dns_fake_ip_ttl_input,
+            &dns_cache_max_size_input,
+            &dns_ipv6_timeout_input,
+            &dns_geoip_code_input,
+            &dns_fallback_geosite_input,
+            &dns_fallback_ipcidr_input,
+            &dns_fallback_domain_input,
+        ] {
+            subs.push(cx.subscribe_in(
+                input,
+                window,
+                |this, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.apply_dns_override(cx);
+                    }
+                },
+            ));
+        }
 
         let touch_hook = crate::backend::touch::attach(window, cx);
         let helper_probe = helper::probe();
@@ -882,6 +911,7 @@ impl Myhomo {
             hosts_error: None,
             user_agent_input,
             dns_error: None,
+            dns_override_add_open: false,
             auto_update_dialog: None,
             auto_update_enabled: false,
             auto_update_hours_input,
@@ -2772,12 +2802,46 @@ impl Myhomo {
         cx.notify();
     }
 
-    pub(crate) fn set_dns_override(&mut self, on: bool) {
-        if self.settings.dns_override == on {
+    pub(crate) fn open_dns_override_add(&mut self, cx: &mut Context<Self>) {
+        if self.dns_override_add_open {
             return;
         }
-        self.settings.dns_override = on;
+        self.dns_override_add_open = true;
+        cx.notify();
+    }
+
+    /// 添加一项 DNS 覆写：重置该项为默认值，写入运行时配置并保持选择面板打开。
+    pub(crate) fn add_dns_override_key(
+        &mut self,
+        key: DnsOverrideKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.settings.dns_override_keys.insert(key) {
+            return;
+        }
+        reset_dns_setting(&mut self.settings, key);
+        self.sync_setting_inputs(window, cx);
+        self.dns_error = None;
         self.reload_kernel_setting();
+        cx.notify();
+    }
+
+    /// 移除一项 DNS 覆写：该项设置恢复默认值，不再写入运行时配置。
+    pub(crate) fn remove_dns_override_key(
+        &mut self,
+        key: DnsOverrideKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.settings.dns_override_keys.remove(&key) {
+            return;
+        }
+        reset_dns_setting(&mut self.settings, key);
+        self.sync_setting_inputs(window, cx);
+        self.dns_error = None;
+        self.reload_kernel_setting();
+        cx.notify();
     }
 
     pub(crate) fn set_dns_enhanced_mode(&mut self, value: DnsEnhancedMode) {
@@ -2946,7 +3010,7 @@ impl Myhomo {
         cx.notify();
     }
 
-    pub(crate) fn save_dns_override(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn apply_dns_override(&mut self, cx: &mut Context<Self>) {
         let nameserver = self.dns_nameserver_input.read(cx).value().trim().to_string();
         let fallback = self.dns_fallback_input.read(cx).value().trim().to_string();
         let proxy_ns = self.dns_proxy_ns_input.read(cx).value().trim().to_string();
@@ -3499,6 +3563,7 @@ impl Myhomo {
         }
         let previous_system_proxy = self.settings.system_proxy;
         self.settings = backup.settings.clone();
+        self.dns_error = None;
         self.profiles = backup.profiles.clone();
         if self
             .settings
@@ -4774,6 +4839,79 @@ impl Myhomo {
         )
     }
 
+    fn render_dns_override_sheet(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.dns_override_add_open {
+            return None;
+        }
+        let keys = &self.settings.dns_override_keys;
+        let dismiss = {
+            let view = cx.weak_entity();
+            move |_: &mut Window, cx: &mut App| {
+                let _ = view.update(cx, |this, cx| {
+                    this.dns_override_add_open = false;
+                    cx.notify();
+                });
+            }
+        };
+        let mut sections: Vec<AnyElement> = Vec::new();
+        for group_name in DnsOverrideKey::GROUPS {
+            let rows: Vec<ListItem> = DnsOverrideKey::ALL
+                .iter()
+                .copied()
+                .filter(|key| !keys.contains(key) && key.group() == group_name)
+                .map(|key| {
+                    ListItem::new(
+                        format!("dns-override-add-{}", key.as_str()),
+                        key.label(),
+                    )
+                    .container(ColorRole::SURFACE_CONTAINER_HIGH)
+                    .density(ListDensity::Compact)
+                    .expressive(true)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.add_dns_override_key(key, window, cx);
+                    }))
+                })
+                .collect();
+            if !rows.is_empty() {
+                sections.push(
+                    section(group_name).child(segmented_list(rows)).into_any_element(),
+                );
+            }
+        }
+        let body = if sections.is_empty() {
+            div().px(rem(24.)).py(rem(16.)).child(text(
+                TypeRole::BodyMedium,
+                ColorRole::ON_SURFACE_VARIANT,
+                "已添加全部 DNS 覆写项",
+            ))
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(rem(16.))
+                .px(rem(16.))
+                .py(rem(16.))
+                .children(sections)
+        };
+        let content = div()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .child(body);
+        Some(
+            MaterialSideSheet::new("dns-override-add-sheet")
+                .open(true)
+                .modal(true)
+                .contained(true)
+                .headline("添加覆写项")
+                .close_button("关闭")
+                .width(rem(380.))
+                .on_dismiss(dismiss)
+                .child(content)
+                .into_any_element(),
+        )
+    }
+
     fn render_dialogs(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let view = cx.weak_entity();
         let framed = |dialog: MaterialDialog| {
@@ -5327,7 +5465,8 @@ impl Render for Myhomo {
         let dialog = self.render_dialogs(cx);
         let sheet = self
             .render_log_sheet(cx)
-            .or_else(|| self.render_conns_sheet(cx));
+            .or_else(|| self.render_conns_sheet(cx))
+            .or_else(|| self.render_dns_override_sheet(cx));
         let sheet_open = sheet.is_some();
         let over_dialog = dialog.is_some();
         let close_view = cx.weak_entity();

@@ -251,7 +251,9 @@ pub fn empty(
         .py(rem(56.))
         .px(rem(24.))
         .child(icon(icon_name, 48., ColorRole::OUTLINE))
-        .child(text(TypeRole::TitleMedium, ColorRole::ON_SURFACE, title))
+        .child(
+            text(TypeRole::TitleMedium, ColorRole::ON_SURFACE, title).text_center(),
+        )
         .when(!detail.is_empty(), |d| {
             d.child(
                 text(TypeRole::BodyMedium, ColorRole::ON_SURFACE_VARIANT, detail)

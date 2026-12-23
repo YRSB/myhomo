@@ -19,8 +19,8 @@ use crate::backend::api::{
 };
 use crate::backend::autolaunch;
 use crate::backend::config::{
-    BackupFile, DEFAULT_DELAY_TIMEOUT_MS, DEFAULT_TEST_URL, EDITOR_FONT_SIZES, Profile, Settings,
-    apply_backup, backup_json, data_dir, download_profile,
+    BackupFile, ConnsSort, DEFAULT_DELAY_TIMEOUT_MS, DEFAULT_TEST_URL, DnsEnhancedMode,
+    EDITOR_FONT_SIZES, Profile, Settings, apply_backup, backup_json, data_dir, download_profile,
     import_local_profile as import_local_file, load_profiles, load_settings, parse_backup,
     save_profile_text, save_profiles, save_settings, split_list,
 };
@@ -95,21 +95,18 @@ pub(crate) const THEMES: [(ThemeId, &str); 20] = [
     (ThemeId::Tealcaramel, "Tealcaramel"),
 ];
 
-/// The theme of a window's pages: the system's, or one of the two.
 pub(crate) const APPEARANCES: [(&str, &str, &str); 3] = [
     ("system", "跟随系统", "brightness_auto"),
     ("light", "浅色", "light_mode"),
     ("dark", "深色", "dark_mode"),
 ];
 
-/// The outbound modes the kernel takes, with their names and symbols.
 pub(crate) const MODES: [(&str, &str, &str); 3] = [
     ("rule", "规则", "call_split"),
     ("global", "全局", "public"),
     ("direct", "直连", "bolt"),
 ];
 
-/// 连接页自动刷新间隔选项（毫秒）。
 pub(crate) const CONN_REFRESH_OPTIONS: [(u64, &str); 4] = [
     (1000, "1 秒"),
     (1500, "1.5 秒"),
@@ -118,17 +115,16 @@ pub(crate) const CONN_REFRESH_OPTIONS: [(u64, &str); 4] = [
 ];
 pub(crate) const DEFAULT_CONN_REFRESH_MS: u64 = 1500;
 
-/// 连接页排序字段：值与中文标签。
-pub(crate) const CONN_SORTS: [(&str, &str); 9] = [
-    ("start", "开始时间"),
-    ("host", "目标"),
-    ("process", "进程"),
-    ("rule", "规则"),
-    ("chains", "代理链"),
-    ("network", "网络类型"),
-    ("source", "源地址"),
-    ("speed", "速度"),
-    ("total", "总流量"),
+pub(crate) const CONN_SORTS: [(ConnsSort, &str); 9] = [
+    (ConnsSort::Start, "开始时间"),
+    (ConnsSort::Host, "目标"),
+    (ConnsSort::Process, "进程"),
+    (ConnsSort::Rule, "规则"),
+    (ConnsSort::Chains, "代理链"),
+    (ConnsSort::Network, "网络类型"),
+    (ConnsSort::Source, "源地址"),
+    (ConnsSort::Speed, "速度"),
+    (ConnsSort::Total, "总流量"),
 ];
 
 pub(crate) fn mode_label(mode: &str) -> &'static str {
@@ -139,11 +135,18 @@ pub(crate) fn mode_label(mode: &str) -> &'static str {
         .unwrap_or("规则")
 }
 
-/// 延迟测试默认值由设置提供，见 `Settings.test_url` 与 `delay_timeout_ms`。
-/// 一组同时测速的节点数。
-const GROUP_TEST_WORKERS: usize = 8;
+const GROUP_TEST_CONCURRENCY: usize = 8;
 
-/// 日志等级选项：值、中文标签。
+const RAIL_TOP_INSET: f32 = 44.;
+const RAIL_MENU_SIZE: f32 = 40.;
+const RAIL_MENU_GAP: f32 = 4.;
+const RAIL_FAB_SIZE: f32 = 56.;
+const RAIL_HEADER_GAP: f32 = 40.;
+const RAIL_DESTINATION_GAP: f32 = 4.;
+const RAIL_BOTTOM_INSET: f32 = 20.;
+const RAIL_OVERFLOW_LIFT: f32 = 28.;
+const RAIL_OVERFLOW_DROP: f32 = 16.;
+
 pub(crate) const LOG_LEVELS: [(&str, &str); 5] = [
     ("silent", "静默"),
     ("error", "错误"),
@@ -152,10 +155,9 @@ pub(crate) const LOG_LEVELS: [(&str, &str); 5] = [
     ("debug", "调试"),
 ];
 
-/// DNS 增强模式选项：值、中文标签。
-pub(crate) const DNS_MODES: [(&str, &str); 2] = [
-    ("fake-ip", "Fake-IP"),
-    ("redir-host", "Redir-Host"),
+pub(crate) const DNS_MODES: [(DnsEnhancedMode, &str); 2] = [
+    (DnsEnhancedMode::FakeIp, "Fake-IP"),
+    (DnsEnhancedMode::RedirHost, "Redir-Host"),
 ];
 
 /// 内核列出的代理组类型。
@@ -174,7 +176,6 @@ pub(crate) fn unprobeable_kind(kind: &str) -> bool {
     )
 }
 
-/// A category of the settings page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsPane {
     Kernel,
@@ -216,7 +217,6 @@ impl SettingsPane {
     }
 }
 
-/// 订阅页的子视图：列表、配置文件查看/编辑、配置提供者、运行时配置。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ProfilesView {
     List,
@@ -225,7 +225,6 @@ pub(crate) enum ProfilesView {
     Runtime,
 }
 
-/// 应用内检查更新的界面状态。
 #[derive(Clone, Debug)]
 pub(crate) enum UpdateState {
     Idle,
@@ -264,7 +263,6 @@ impl ConnSpeed {
     }
 }
 
-/// The range the log retention setting accepts.
 pub(crate) const LOG_LIMIT_MIN: usize = 10;
 pub(crate) const LOG_LIMIT_MAX: usize = 100_000;
 
@@ -276,20 +274,16 @@ pub(crate) fn parse_log_limit(text: &str) -> Result<usize, &'static str> {
     }
 }
 
-/// The scroll position of what each page scrolls, kept between renders.
 #[derive(Default)]
 pub(crate) struct Scrolls {    pub home: ScrollHandle,
     pub groups: ScrollHandle,
-    /// The horizontal strip of group tabs on the paged proxy groups page.
     pub groups_tabs: ScrollHandle,
     pub profiles: ScrollHandle,
-    /// 订阅页内：配置文件查看/编辑、配置提供者、运行时配置。
     pub profile_config: ScrollHandle,
     pub providers: ScrollHandle,
     pub runtime_config: ScrollHandle,
     pub rules: ScrollHandle,
     pub connections: ScrollHandle,
-    /// The settings index, and the pane shown beside it.
     pub settings: ScrollHandle,
     pub pane: ScrollHandle,
 }
@@ -303,7 +297,6 @@ fn caption_labels() -> CaptionLabels {
     }
 }
 
-/// The local time of day, as HH:MM:SS.
 fn clock_text() -> String {
     #[cfg(windows)]
     let (hour, minute, second) = {
@@ -349,13 +342,11 @@ pub struct Myhomo {
     /// Whether the expanded rail floats over the content: what its menu
     /// button opens in a window too narrow to keep it beside the content.
     rail_modal: bool,
-    /// Whether the accent menu is open.
     pub(crate) theme_menu_open: bool,
 
     pub(crate) core: Arc<Core>,
     pub(crate) settings: Settings,
     pub(crate) profiles: Vec<Profile>,
-    /// 订阅页当前显示的子视图。
     pub(crate) profiles_view: ProfilesView,
 
     pub(crate) sub_url: Entity<InputState>,
@@ -364,45 +355,31 @@ pub struct Myhomo {
     pub(crate) rules_query: Entity<InputState>,
     pub(crate) proxies_query: Entity<InputState>,
     pub(crate) logs_query: Entity<InputState>,
-    /// 日志页“排除匹配”规则输入框。
     pub(crate) logs_hide_query: Entity<InputState>,
-    /// 日志页保留条数输入框。
     pub(crate) logs_limit_input: Entity<InputState>,
-    /// 连接页搜索框。
     pub(crate) conns_query: Entity<InputState>,
-    /// 连接页“排除连接”规则输入框。
     pub(crate) conns_hide_query: Entity<InputState>,
-    /// 连接页刷新频率 Select 是否展开。
     pub(crate) conns_refresh_open: bool,
-    /// 连接页设置 Side sheet 是否展开。
     pub(crate) conns_settings_open: bool,
-    /// 连接页排序菜单是否展开。
     pub(crate) conns_sort_open: bool,
-    /// Whether the proxy-group options menu is open.
     pub(crate) group_options_open: bool,
     pub(crate) mixed_port_input: Entity<InputState>,
     pub(crate) controller_port_input: Entity<InputState>,
     /// 控制接口密钥输入框（与端口一起编辑）。
     pub(crate) secret_input: Entity<InputState>,
-    /// 测速链接与延迟超时输入框。
     pub(crate) test_url_input: Entity<InputState>,
     pub(crate) test_timeout_input: Entity<InputState>,
-    /// 测速设置是否处于编辑模式。
     pub(crate) test_editing: bool,
     test_focus: bool,
     pub(crate) test_error: Option<String>,
-    /// 日志等级下拉菜单是否展开。
     pub(crate) log_level_open: bool,
-    /// 系统代理排除域名输入框。
     pub(crate) bypass_input: Entity<InputState>,
     pub(crate) bypass_error: Option<String>,
-    /// TUN 高级设置输入框。
     pub(crate) tun_mtu_input: Entity<InputState>,
     pub(crate) tun_udp_timeout_input: Entity<InputState>,
     pub(crate) tun_dns_hijack_input: Entity<InputState>,
     pub(crate) tun_exclude_input: Entity<InputState>,
     pub(crate) tun_error: Option<String>,
-    /// DNS 覆盖设置输入框与展开状态。
     pub(crate) dns_mode_open: bool,
     pub(crate) dns_nameserver_input: Entity<InputState>,
     pub(crate) dns_fallback_input: Entity<InputState>,
@@ -417,19 +394,12 @@ pub struct Myhomo {
     pub(crate) auto_update_error: Option<String>,
     /// 自动更新尝试时间，失败后避免每次检查都立刻重试。
     auto_update_attempts: HashMap<String, u64>,
-    /// 清空 DNS 缓存请求进行中。
     pub(crate) dns_cache_busy: bool,
-    /// 清空 Fake-IP 缓存请求进行中。
     pub(crate) fakeip_cache_busy: bool,
-    /// 备份导出进行中。
     pub(crate) backup_export_busy: bool,
-    /// 备份导入进行中。
     pub(crate) backup_import_busy: bool,
-    /// 等待确认覆盖的备份。
     pub(crate) confirm_restore: Option<BackupFile>,
-    /// 日志导出进行中。
     pub(crate) log_export_busy: bool,
-    /// 端口是否处于编辑模式（常态显示当前值，编辑时显示输入框与保存行）。
     pub(crate) ports_editing: bool,
     port_focus: bool,
     pub(crate) port_error: Option<String>,
@@ -437,7 +407,6 @@ pub struct Myhomo {
     /// needs the focus once the dialog is in the tree.
     pub(crate) import_open: bool,
     import_focus: bool,
-    /// 本地配置文件导入对话框。
     pub(crate) local_open: bool,
     local_focus: bool,
     pub(crate) local_importing: bool,
@@ -447,15 +416,12 @@ pub struct Myhomo {
     pending_local_path: Option<String>,
     pub(crate) local_error: Option<String>,
 
-    /// 配置文件查看与编辑。
     pub(crate) config_text: String,
-    /// 配置文件文本的 YAML 高亮结果，随文本一起更新。
     pub(crate) config_yaml: crate::yaml::Document,
     pub(crate) config_editing: bool,
     config_focus: bool,
     pub(crate) config_saving: bool,
     pub(crate) config_error: Option<String>,
-    /// 运行时配置（runtime.yaml）只读文本、高亮结果与读取错误。
     pub(crate) runtime_text: String,
     pub(crate) runtime_yaml: crate::yaml::Document,
     pub(crate) runtime_error: Option<String>,
@@ -483,7 +449,6 @@ pub struct Myhomo {
     /// Groups the user has unfolded on the proxy groups page. They start
     /// collapsed.
     pub(crate) expanded_groups: HashSet<String>,
-    /// The group selected on the paged (tab) view of the proxy groups page.
     pub(crate) groups_tab: String,
     pub(crate) rules: Vec<RuleItem>,
     pub(crate) rules_loaded: bool,
@@ -494,7 +459,6 @@ pub struct Myhomo {
     pub(crate) proxy_providers: Vec<ProxyProvider>,
     pub(crate) proxy_providers_loaded: bool,
     pub(crate) proxy_provider_updating: Option<String>,
-    /// The rule provider being fetched again.
     pub(crate) rule_set_updating: Option<String>,
     pub(crate) conns: Connections,
     /// Per-connection throughput in bytes per second, keyed by connection id.
@@ -508,24 +472,18 @@ pub struct Myhomo {
     pub(crate) logs_view: Rc<VecDeque<Rc<LogLine>>>,
     /// 构建 `logs_view` 所用的筛选条件与已编译匹配器。
     pub(crate) logs_filter: Option<LogFilter>,
-    /// 保留日志中各来源类型的条数，供来源筛选下拉使用。
     pub(crate) log_source_counts: HashMap<String, usize>,
-    /// 日志控制台的虚拟滚动列表状态。
     pub(crate) logs_list: ListState,
     /// 离开日志页期间可见视图有变化，列表需在下次进入时重建。
     pub(crate) logs_list_dirty: bool,
     pub(crate) log_filter: &'static str,
-    /// 日志页设置 Side sheet 是否展开。
     pub(crate) log_settings_open: bool,
-    /// 日志页来源 Select 是否展开。
     pub(crate) log_source_open: bool,
     /// 日志页来源类型筛选；`None` 为全部来源。
     pub(crate) log_source: Option<String>,
-    /// 日志页是否暂停接收/显示新日志。
     pub(crate) log_paused: bool,
     /// 最近一次在日志区右键时选中的文本，供右键菜单复制。
     pub(crate) log_context_selection: String,
-    /// Whether the log console follows its newest lines.
     pub(crate) log_follow: bool,
     /// 下一条日志的稳定编号，用于日志行的按键状态与文本选择。
     logs_next_id: u64,
@@ -533,9 +491,7 @@ pub struct Myhomo {
     pub(crate) delays: HashMap<String, u32>,
     /// 正在测速的代理组；全部测速时排队逐组进行。
     pub(crate) testing: HashSet<String>,
-    /// 正在测速的叶子节点名。
     pub(crate) testing_nodes: HashSet<String>,
-    /// 等待轮到测速的代理组。
     group_test_queue: Vec<String>,
     /// 本轮“全部测速”已经测过的叶子节点，避免同一节点被多个组重复测速。
     all_tested: HashSet<String>,
@@ -545,7 +501,6 @@ pub struct Myhomo {
     pub(crate) profile_error: Option<String>,
 
     pub(crate) confirm_delete: Option<Profile>,
-    /// Whether the removal of the Helper service is being confirmed.
     pub(crate) confirm_uninstall_helper: bool,
     pub(crate) snackbar: Option<(String, u64)>,
     pub(crate) snackbar_seq: u64,
@@ -579,9 +534,6 @@ impl Myhomo {
             .any(|(ms, _)| *ms == settings.conns_refresh_ms)
         {
             settings.conns_refresh_ms = DEFAULT_CONN_REFRESH_MS;
-        }
-        if !CONN_SORTS.iter().any(|(id, _)| *id == settings.conns_sort) {
-            settings.conns_sort = "start".into();
         }
         let profiles = load_profiles(&data_dir);
 
@@ -718,9 +670,6 @@ impl Myhomo {
                 window,
                 |this, _, event: &InputEvent, _, cx| match event {
                     InputEvent::PressEnter { .. } if this.import_open => this.import_profile(cx),
-                    // An edit answers the error under the field. The input also
-                    // reports focus and its own redraws; those must not clear
-                    // an error just shown.
                     InputEvent::Change if this.profile_error.take().is_some() => cx.notify(),
                     _ => {}
                 },
@@ -746,7 +695,6 @@ impl Myhomo {
                 cx.notify();
             }),
             cx.observe_window_appearance(window, |this, window, cx| {
-                // The system's dark or light matters only while followed.
                 if this.settings.follow_system {
                     this.prepare_theme(window, cx);
                     cx.notify();
@@ -953,8 +901,6 @@ impl Myhomo {
         })
         .detach();
 
-        // 开机自启动项记录当前可执行文件路径；升级或移动程序目录后启动时刷新
-        // 一次，静默启动标志也一并同步。
         if this.settings.auto_launch {
             let _ = autolaunch::apply(true, this.settings.silent_launch);
         }
@@ -1017,7 +963,6 @@ impl Myhomo {
         })
         .detach();
 
-        // 订阅自动更新：启动后稍等片刻检查一次，之后每分钟检查到期订阅。
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_secs(5))
@@ -1036,7 +981,6 @@ impl Myhomo {
         })
         .detach();
 
-        // 启动后稍等再检查应用更新；是否真正请求由设置与上次检查时间决定。
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_secs(4))
@@ -1162,7 +1106,6 @@ impl Myhomo {
         cx: &mut Context<Self>,
         save_now: bool,
     ) {
-        // 最小化时窗口放置会报告普通位置，不应覆盖此前保存的最大化状态。
         if !window.is_visible() || window_is_minimized(window) {
             return;
         }
@@ -1227,13 +1170,11 @@ impl Myhomo {
         self.profiles.iter().find(|p| p.id == id).cloned()
     }
 
-    /// The name of the subscription in use.
     pub(crate) fn active_profile_name(&self) -> Option<String> {
         let id = self.settings.selected_profile.as_deref()?;
         self.profiles.iter().find(|p| p.id == id).map(|p| p.name.clone())
     }
 
-    /// Whether the content area is at least this wide.
     pub(crate) fn wide(&self, width: f32) -> bool {
         self.width >= width
     }
@@ -1261,7 +1202,6 @@ impl Myhomo {
             self.config_error = None;
         }
         if page == "logs" {
-            // Newest lines sit at the top; that is what the page opens on.
             if self.logs_list_dirty || self.logs_list.item_count() != self.logs_view.len() {
                 self.reset_logs_list();
                 self.logs_list_dirty = false;
@@ -1452,7 +1392,6 @@ impl Myhomo {
             if let Err(e) = api.set_rules_disabled(&[(index, disabled)]) {
                 send_event(&tx, CoreEvent::Error(format!("切换规则失败：{e}")));
             }
-            // Either way, the list takes the kernel's own state.
             if let Ok(rules) = api.rules() {
                 send_event(&tx, CoreEvent::Rules(rules));
             }
@@ -1474,7 +1413,6 @@ impl Myhomo {
         std::thread::spawn(move || {
             let message = api.update_rule_provider(&name).err();
             send_event(&tx, CoreEvent::RuleSetUpdated { name, message });
-            // A set that changed takes its rules with it.
             if let Ok(providers) = api.rule_providers() {
                 send_event(&tx, CoreEvent::RuleProviders(providers));
             }
@@ -1608,7 +1546,6 @@ impl Myhomo {
         }
     }
 
-    /// 是否有代理组正在测速，或排队等待测速。
     pub(crate) fn group_test_busy(&self) -> bool {
         !self.testing.is_empty() || !self.group_test_queue.is_empty()
     }
@@ -1720,7 +1657,7 @@ impl Myhomo {
     }
 
     /// 测试一个代理组里所有可测的节点：逐个节点调用内核的延迟测试
-    /// 接口，最多同时测 `GROUP_TEST_WORKERS` 个，全部结束后一次回报。
+    /// 接口，最多同时测 `GROUP_TEST_CONCURRENCY` 个，全部结束后一次回报。
     /// 不用 `/group/{name}/delay`：后者会把自动测速组的首选节点清掉，
     /// 也不会报告超时的节点。
     pub(crate) fn test_group_delay(&mut self, group: String) {
@@ -1753,7 +1690,6 @@ impl Myhomo {
                 .proxies
                 .get(&leaf)
                 .is_some_and(|info| is_group(info) || !unprobeable_kind(&info.kind));
-            // 全部测速时不同代理组常共享同一节点，每个叶子节点只测一次。
             if probeable
                 && !targets.contains(&leaf)
                 && !(batch
@@ -1771,7 +1707,7 @@ impl Myhomo {
         }
         let url = self.group_test_url(&group);
         let timeout = self.delay_timeout_ms();
-        let workers = targets.len().min(GROUP_TEST_WORKERS);
+        let workers = targets.len().min(GROUP_TEST_CONCURRENCY);
         for leaf in &targets {
             self.testing_nodes.insert(leaf.clone());
         }
@@ -1900,7 +1836,6 @@ impl Myhomo {
         }
         self.local_error = None;
         self.local_importing = true;
-        // 路径留在输入框里，失败时对话框带回来修改。
         self.local_open = false;
         let tx = self.core.events.clone();
         let dir = self.core.data_dir.clone();
@@ -2069,8 +2004,6 @@ impl Myhomo {
         }
         self.profile_error = None;
         self.importing = true;
-        // The link stays in the field: a failed import brings the dialog
-        // back with it, to be corrected.
         self.import_open = false;
         let tx = self.core.events.clone();
         let dir = self.core.data_dir.clone();
@@ -2551,16 +2484,11 @@ impl Myhomo {
         });
     }
 
-    pub(crate) fn set_dns_enhanced_mode(&mut self, value: &str) {
-        let value = if value == "redir-host" {
-            "redir-host"
-        } else {
-            "fake-ip"
-        };
+    pub(crate) fn set_dns_enhanced_mode(&mut self, value: DnsEnhancedMode) {
         if self.settings.dns_enhanced_mode == value {
             return;
         }
-        self.settings.dns_enhanced_mode = value.to_string();
+        self.settings.dns_enhanced_mode = value;
         self.after_kernel_setting_change("DNS 模式已保存");
     }
 
@@ -3181,10 +3109,6 @@ impl Myhomo {
             .spawn();
     }
 
-    /// The throughput since the last poll, smoothed, from the totals of
-    /// consecutive polls of the kernel's connections.
-    /// Each connection's throughput from its cumulative counters at consecutive
-    /// polls, smoothed so a burst does not flicker a row's figure.
     fn measure_conn_speeds(&mut self, conns: &Connections) {
         let now = Instant::now();
         let mut speeds = HashMap::with_capacity(conns.connections.len());
@@ -3230,7 +3154,6 @@ impl Myhomo {
             if seconds > 0.2 {
                 let down = conns.download_total.saturating_sub(down) as f64 / seconds;
                 let up = conns.upload_total.saturating_sub(up) as f64 / seconds;
-                // Two polls, so a burst does not flicker the figures.
                 self.rate_down = if self.rate_down > 0. {
                     self.rate_down * 0.35 + down * 0.65
                 } else {
@@ -3246,8 +3169,6 @@ impl Myhomo {
         self.traffic_mark = Some((now, conns.download_total, conns.upload_total));
     }
 
-    /// 记下一次测速结果：节点在内核代理列表里时写入它的延迟历史，与内核
-    /// 随后返回的 `/proxies` 保持一致；不在列表里的叶子退回本地记录。
     fn record_node_delay(&mut self, name: &str, delay: u32) {
         if let Some(info) = self.proxies.get_mut(name) {
             info.history.push(DelayHistory { delay });
@@ -3392,7 +3313,6 @@ impl Myhomo {
             }
             CoreEvent::Proxies(proxies) => {
                 let changed = !self.proxies_loaded || self.proxies != proxies;
-                // 内核已经列出该节点，延迟以它的历史为准。
                 self.delays.retain(|name, _| !proxies.contains_key(name));
                 self.proxies = proxies;
                 self.proxies_loaded = true;
@@ -3404,8 +3324,6 @@ impl Myhomo {
                 notify = matches!(self.page, "rules" | "home");
             }
             CoreEvent::RuleProviders(providers) => {
-                // In the order the rules first use them; the kernel's map
-                // has none of its own.
                 let first_use = |name: &str| {
                     self.rules
                         .iter()
@@ -3498,7 +3416,6 @@ impl Myhomo {
             CoreEvent::Connections(mut conns) => {
                 self.measure_traffic(&conns);
                 self.measure_conn_speeds(&conns);
-                // Newest first, so the rows keep their places between polls.
                 conns.connections.sort_by(|a, b| b.start.cmp(&a.start));
                 self.conns = conns;
                 notify = matches!(self.page, "home" | "connections");
@@ -3560,12 +3477,10 @@ impl Myhomo {
                 let import_failed = self.importing;
                 let local_failed = self.local_importing;
                 if local_failed {
-                    // The dialog comes back on the path, to be corrected.
                     self.local_error = Some(message);
                     self.local_open = true;
                     self.local_focus = true;
                 } else if import_failed {
-                    // The dialog comes back on the link, to be corrected.
                     self.profile_error = Some(message);
                     self.import_open = true;
                     self.import_focus = true;
@@ -3709,14 +3624,10 @@ impl Myhomo {
         }
     }
 
-    /// Whether the expanded rail sits beside the content of a window this
-    /// wide.
     fn rail_docked(&self, window: f32) -> bool {
         window >= RAIL_DOCKS_AT && self.settings.rail_expanded
     }
 
-    /// What the rail takes beyond its collapsed width, which the pages'
-    /// breakpoints leave out.
     fn rail_extra(&self, window: f32) -> f32 {
         if self.rail_docked(window) {
             RAIL_EXPANDED_WIDTH - RAIL_WIDTH
@@ -3725,7 +3636,6 @@ impl Myhomo {
         }
     }
 
-    /// The rail beside the content.
     fn render_rail(
         &mut self,
         viewport: Size<Pixels>,
@@ -3733,7 +3643,6 @@ impl Myhomo {
         radii: Corners<Pixels>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // A window widened past the breakpoint docks the rail instead.
         if f32::from(viewport.width) >= RAIL_DOCKS_AT && self.rail_modal {
             self.rail_modal = false;
         }
@@ -3741,8 +3650,6 @@ impl Myhomo {
             .into_any_element()
     }
 
-    /// The expanded rail floating over the content of a window too narrow
-    /// to keep it beside the content, on a scrim.
     fn render_floating_rail(
         &self,
         viewport: Size<Pixels>,
@@ -3765,8 +3672,6 @@ impl Myhomo {
                 .id("nav-overlay")
                 .absolute()
                 .inset_0()
-                // The page under it takes neither the pointer nor the
-                // wheel; a press on the scrim only closes the rail.
                 .occlude()
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .child(navigation_scrim("nav-scrim", move |window, cx| {
@@ -3826,20 +3731,21 @@ impl Myhomo {
         // client frame after the title bar, so exclude the frame padding/border
         // rather than using the raw window viewport height.
         let item_height = if expanded { 56. } else { 64. };
-        let item_gaps = items.len().saturating_sub(1) as f32 * 4.;
-        let need = 44.
-            + 40.
-            + 4.
-            + 56.
-            + 40.
+        let item_gaps = items.len().saturating_sub(1) as f32 * RAIL_DESTINATION_GAP;
+        let need = RAIL_TOP_INSET
+            + RAIL_MENU_SIZE
+            + RAIL_MENU_GAP
+            + RAIL_FAB_SIZE
+            + RAIL_HEADER_GAP
             + items.len() as f32 * item_height
             + item_gaps
-            + 20.;
+            + RAIL_BOTTOM_INSET;
         let room = content_height - TITLE_BAR_HEIGHT;
-        // A short window takes back most of the kit's top inset, made for a
-        // window without a title bar, and the bottom one under the last
-        // label; what still does not fit scrolls.
-        let (lift, drop) = if need > room { (28., 16.) } else { (0., 0.) };
+        let (lift, drop) = if need > room {
+            (RAIL_OVERFLOW_LIFT, RAIL_OVERFLOW_DROP)
+        } else {
+            (0., 0.)
+        };
         let rail = NavigationRail::new(
             if floating { "modal-rail" } else { "myhomo-rail" },
             "主导航",
@@ -3859,7 +3765,6 @@ impl Myhomo {
         ))
         .fab(self.power_fab(expanded, floating, cx))
         .on_change(cx.listener(|this, value: &SharedString, window, cx| {
-            // Choosing a place closes the floating rail.
             if this.rail_modal {
                 this.rail_modal = false;
                 window.focus(&this.focus, cx);
@@ -3894,8 +3799,6 @@ impl Myhomo {
             )
     }
 
-    /// The menu button: it collapses or expands a docked rail, and opens or
-    /// closes the floating one.
     fn rail_menu(
         &self,
         expanded: bool,
@@ -3927,9 +3830,6 @@ impl Myhomo {
         ))
     }
 
-    /// The kernel's button: a play that starts it, a stop that ends it.
-    /// Starting is what a stopped app waits for, in the primary tonal
-    /// colour; stopping is to be thought about, in the warmer tertiary one.
     fn power_fab(&self, expanded: bool, floating: bool, cx: &mut Context<Self>) -> AnyElement {
         let id = |name: &'static str| -> ElementId {
             if floating {
@@ -3976,13 +3876,9 @@ impl Myhomo {
         let (message, seq) = self.snackbar.as_ref()?;
         let view = cx.weak_entity();
         Some(
-            // Messages name subscriptions and errors: set in user content's
-            // face, Latin first.
             latin(div().absolute().inset_0())
                 .child(
                     Snackbar::new(("myhomo-snackbar", *seq), message.clone())
-                        // A line to glance at leaves in four seconds, an
-                        // error to read in ten.
                         .duration(if message.chars().count() > 24 {
                             SnackbarDuration::Long
                         } else {
@@ -4012,7 +3908,6 @@ impl Myhomo {
         )
     }
 
-    /// The logs settings side sheet, over the whole window like the dialogs.
     fn render_log_sheet(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.log_settings_open {
             return None;
@@ -4208,10 +4103,7 @@ impl Myhomo {
         )
     }
 
-    /// The dialogs, over the whole window including the title bar. Mounted
-    /// only while open, so they never animate in from stale content.
     fn render_dialogs(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        // Over the whole window, dismissed by its scrim and by Escape alike.
         let view = cx.weak_entity();
         let framed = |dialog: MaterialDialog| {
             let view = view.clone();
@@ -4590,7 +4482,6 @@ fn parse_delay_timeout(value: &str) -> Option<u32> {
         .filter(|ms| (500..=60_000).contains(ms))
 }
 
-/// 校验一个 IPv4/IPv6 CIDR，如 `192.168.0.0/16` 或 `fc00::/7`。
 fn valid_cidr(value: &str) -> bool {
     let Some((address, prefix)) = value.trim().split_once('/') else {
         return false;
@@ -4636,7 +4527,6 @@ fn window_hwnd(_window: &Window) -> isize {
     0
 }
 
-/// 窗口最小化时 `window_bounds()` 报的是恢复后的普通位置，不应当作当前几何保存。
 #[cfg(windows)]
 fn window_is_minimized(window: &Window) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::IsIconic;
@@ -4760,8 +4650,6 @@ impl Render for Myhomo {
             .or_else(|| self.render_conns_sheet(cx));
         let sheet_open = sheet.is_some();
         let over_dialog = dialog.is_some();
-        // The modal sheet covers the whole window, including the caption
-        // buttons, so the title bar draws no caption controls while it is up.
         let close_view = cx.weak_entity();
         let titlebar = if sheet_open {
             div()
@@ -4805,8 +4693,6 @@ impl Render for Myhomo {
             .text_color(color(ColorRole::ON_SURFACE))
             .child(
                 div()
-                    // Moving the window leaves the focus in an open dialog,
-                    // where the page's own focus would take it.
                     .when(over_dialog, |d| {
                         d.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     })

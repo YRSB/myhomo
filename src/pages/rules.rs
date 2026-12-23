@@ -5,8 +5,7 @@ use crate::app::Myhomo;
 use crate::backend::api::RuleItem;
 use crate::ui::*;
 
-/// The most rules the list draws; the rest are found by searching.
-const SHOWN: usize = 200;
+const MAX_SHOWN_RULES: usize = 200;
 
 /// A rule's type as configurations write it: `DomainSuffix` is
 /// `DOMAIN-SUFFIX`, `IPCIDR6` is `IP-CIDR6`. The kernel's names are camel
@@ -47,8 +46,6 @@ pub fn rule_kind(kind: &str) -> String {
             .filter_map(|word| rest.strip_prefix(word).map(|tail| (*word, tail)))
             .max_by_key(|(word, _)| word.len())
             .map(|(word, tail)| {
-                // A word of the list keeps its own lower-case tail: Rule
-                // leaves none of Rules.
                 let tail_len = tail
                     .bytes()
                     .take_while(|b| b.is_ascii_lowercase())
@@ -57,9 +54,6 @@ pub fn rule_kind(kind: &str) -> String {
                 rest.split_at(end)
             })
             .unwrap_or_else(|| {
-                // What is left of a name the list lacks: a capital with the
-                // lower-case tail of its word, or a run of letters or digits
-                // of one kind, or one other character.
                 let chars: Vec<(usize, char)> = rest.char_indices().collect();
                 let first = chars[0].1;
                 let run = if first.is_ascii_uppercase() {
@@ -92,7 +86,6 @@ pub fn rule_kind(kind: &str) -> String {
     }
     let mut out = String::new();
     for (at, word) in words.iter().enumerate() {
-        // A version digit stays with its word.
         if at > 0 && !word.starts_with(|c: char| c.is_ascii_digit()) {
             out.push('-');
         }
@@ -101,7 +94,6 @@ pub fn rule_kind(kind: &str) -> String {
     out
 }
 
-/// A rule as configurations write it: its type, and what it matches.
 fn rule_text(rule: &RuleItem) -> String {
     let kind = rule_kind(&rule.kind);
     if rule.payload.is_empty() {
@@ -113,7 +105,6 @@ fn rule_text(rule: &RuleItem) -> String {
     }
 }
 
-/// Where a rule sends traffic, and how it has fared.
 fn rule_line(rule: &RuleItem) -> String {
     let mut parts = Vec::new();
     if rule.extra.disabled {
@@ -217,10 +208,10 @@ impl Myhomo {
         // so a click that merely lands on it or selects it changes nothing.
         // The rows are the kit's two-line segmented rows drawn here so the
         // trailing slot can hold a switch of its own.
-        let shown = filtered.len().min(SHOWN);
+        let shown = filtered.len().min(MAX_SHOWN_RULES);
         let rows = filtered
             .iter()
-            .take(SHOWN)
+            .take(MAX_SHOWN_RULES)
             .enumerate()
             .map(|(at, rule)| {
                 let index = rule.index;
@@ -243,10 +234,10 @@ impl Myhomo {
             })
             .collect();
         els.push(segment_rows(rows).into_any_element());
-        if filtered.len() > SHOWN {
+        if filtered.len() > MAX_SHOWN_RULES {
             els.push(
                 footnote(format!(
-                    "仅显示前 {SHOWN} 条（共 {} 条匹配）。",
+                    "仅显示前 {MAX_SHOWN_RULES} 条（共 {} 条匹配）。",
                     filtered.len()
                 ))
                 .into_any_element(),

@@ -1,19 +1,127 @@
-//! Windows 系统托盘：关闭主窗口时隐藏到托盘，最小化保持普通最小化。
-//!
-//! 这里在独立线程上创建隐藏的消息窗口与通知区图标，右键菜单提供“显示主窗口”
-//! 与“退出”，左键点击恢复主窗口。关闭时隐藏而非销毁由主窗口的关闭回调处理。
-//! 托盘线程只负责系统窗口与菜单，通过通道把操作送回 GPUI。
 
 #[cfg(not(any(windows, target_os = "linux")))]
 use gpui_kit::Window;
 
-/// 托盘向应用主线程发送的操作。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayEvent {
-    /// 显示并激活主窗口。
     Show,
-    /// 正常退出应用。
     Quit,
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+mod icon {
+    pub(super) const SIZE: usize = 32;
+
+    pub(super) struct Pixel {
+        pub red: f32,
+        pub green: f32,
+        pub blue: f32,
+        pub alpha: f32,
+    }
+
+    pub(super) fn rasterize() -> Vec<Pixel> {
+        const TOP: (f32, f32, f32) = (0x67 as f32, 0x50 as f32, 0xA4 as f32);
+        const BOTTOM: (f32, f32, f32) = (0x4F as f32, 0x37 as f32, 0x8B as f32);
+        const BOUNDS_LEFT: f32 = 2.0;
+        const BOUNDS_TOP: f32 = 2.0;
+        const BOUNDS_RIGHT: f32 = 30.0;
+        const BOUNDS_BOTTOM: f32 = 30.0;
+        const CORNER_RADIUS: f32 = 7.0;
+        const STROKE_RADIUS: f32 = 1.65;
+        const STROKES: [(f32, f32, f32, f32); 7] = [
+            (8.5, 13.0, 8.5, 21.0),
+            (8.5, 13.0, 12.0, 10.8),
+            (12.0, 10.8, 15.5, 13.0),
+            (15.5, 13.0, 15.5, 21.0),
+            (15.5, 13.0, 19.5, 10.8),
+            (19.5, 10.8, 23.5, 13.0),
+            (23.5, 13.0, 23.5, 21.0),
+        ];
+        const SAMPLES: i32 = 4;
+
+        let mut pixels = Vec::with_capacity(SIZE * SIZE);
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                let mut inside = 0;
+                let mut glyph = 0;
+                for sy in 0..SAMPLES {
+                    for sx in 0..SAMPLES {
+                        let sample_x = x as f32 + (sx as f32 + 0.5) / SAMPLES as f32;
+                        let sample_y = y as f32 + (sy as f32 + 0.5) / SAMPLES as f32;
+                        if !inside_rounded_rect(
+                            sample_x,
+                            sample_y,
+                            BOUNDS_LEFT,
+                            BOUNDS_TOP,
+                            BOUNDS_RIGHT,
+                            BOUNDS_BOTTOM,
+                            CORNER_RADIUS,
+                        ) {
+                            continue;
+                        }
+                        inside += 1;
+                        if STROKES.iter().any(|&(ax, ay, bx, by)| {
+                            segment_distance(sample_x, sample_y, ax, ay, bx, by) <= STROKE_RADIUS
+                        }) {
+                            glyph += 1;
+                        }
+                    }
+                }
+                let total = (SAMPLES * SAMPLES) as f32;
+                let alpha = inside as f32 / total;
+                let glyph_alpha = glyph as f32 / total;
+                let t = (y as f32 / (SIZE - 1) as f32).clamp(0.0, 1.0);
+                let mut red = TOP.0 + (BOTTOM.0 - TOP.0) * t;
+                let mut green = TOP.1 + (BOTTOM.1 - TOP.1) * t;
+                let mut blue = TOP.2 + (BOTTOM.2 - TOP.2) * t;
+                if glyph_alpha > 0.0 {
+                    red += (255.0 - red) * glyph_alpha;
+                    green += (255.0 - green) * glyph_alpha;
+                    blue += (255.0 - blue) * glyph_alpha;
+                }
+                pixels.push(Pixel {
+                    red,
+                    green,
+                    blue,
+                    alpha,
+                });
+            }
+        }
+        pixels
+    }
+
+    fn inside_rounded_rect(
+        x: f32,
+        y: f32,
+        left: f32,
+        top: f32,
+        right: f32,
+        bottom: f32,
+        radius: f32,
+    ) -> bool {
+        let half_width = (right - left) / 2.0;
+        let half_height = (bottom - top) / 2.0;
+        let center_x = (left + right) / 2.0;
+        let center_y = (top + bottom) / 2.0;
+        let qx = (x - center_x).abs() - (half_width - radius);
+        let qy = (y - center_y).abs() - (half_height - radius);
+        let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+        outside + qx.max(qy).min(0.0) <= radius
+    }
+
+    fn segment_distance(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+        let dx = bx - ax;
+        let dy = by - ay;
+        let length_squared = dx * dx + dy * dy;
+        let t = if length_squared <= f32::EPSILON {
+            0.0
+        } else {
+            (((px - ax) * dx + (py - ay) * dy) / length_squared).clamp(0.0, 1.0)
+        };
+        let closest_x = ax + dx * t;
+        let closest_y = ay + dy * t;
+        ((px - closest_x).powi(2) + (py - closest_y).powi(2)).sqrt()
+    }
 }
 
 #[cfg(windows)]
@@ -155,7 +263,6 @@ mod imp {
                     }
                 }
                 _ => {
-                    // 创建失败时线程已自行结束；超时则让 JoinHandle 分离，不影响主程序启动。
                 }
             }
         }
@@ -404,7 +511,7 @@ mod imp {
     }
 
     fn brand_icon() -> Option<HICON> {
-        const SIZE: i32 = 32;
+        const SIZE: i32 = super::icon::SIZE as i32;
         let mut bmi = BITMAPINFO::default();
         bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
         bmi.bmiHeader.biWidth = SIZE;
@@ -443,107 +550,14 @@ mod imp {
     }
 
     fn paint_icon(pixels: &mut [u8]) {
-        // Material 3 主色圆角方块，中间是圆头笔画的小写 m。
-        const TOP: (f32, f32, f32) = (0x67 as f32, 0x50 as f32, 0xA4 as f32);
-        const BOTTOM: (f32, f32, f32) = (0x4F as f32, 0x37 as f32, 0x8B as f32);
-        const BOUNDS_LEFT: f32 = 2.0;
-        const BOUNDS_TOP: f32 = 2.0;
-        const BOUNDS_RIGHT: f32 = 30.0;
-        const BOUNDS_BOTTOM: f32 = 30.0;
-        const CORNER_RADIUS: f32 = 7.0;
-        const STROKE_RADIUS: f32 = 1.65;
-        const STROKES: [(f32, f32, f32, f32); 7] = [
-            (8.5, 13.0, 8.5, 21.0),
-            (8.5, 13.0, 12.0, 10.8),
-            (12.0, 10.8, 15.5, 13.0),
-            (15.5, 13.0, 15.5, 21.0),
-            (15.5, 13.0, 19.5, 10.8),
-            (19.5, 10.8, 23.5, 13.0),
-            (23.5, 13.0, 23.5, 21.0),
-        ];
-        const SAMPLES: i32 = 4;
-
-        for y in 0..32 {
-            for x in 0..32 {
-                let mut inside = 0;
-                let mut glyph = 0;
-                for sy in 0..SAMPLES {
-                    for sx in 0..SAMPLES {
-                        let sample_x = x as f32 + (sx as f32 + 0.5) / SAMPLES as f32;
-                        let sample_y = y as f32 + (sy as f32 + 0.5) / SAMPLES as f32;
-                        if !inside_rounded_rect(
-                            sample_x,
-                            sample_y,
-                            BOUNDS_LEFT,
-                            BOUNDS_TOP,
-                            BOUNDS_RIGHT,
-                            BOUNDS_BOTTOM,
-                            CORNER_RADIUS,
-                        ) {
-                            continue;
-                        }
-                        inside += 1;
-                        if STROKES.iter().any(|&(ax, ay, bx, by)| {
-                            segment_distance(sample_x, sample_y, ax, ay, bx, by) <= STROKE_RADIUS
-                        }) {
-                            glyph += 1;
-                        }
-                    }
-                }
-                let total = (SAMPLES * SAMPLES) as f32;
-                let alpha = inside as f32 / total;
-                let glyph_alpha = glyph as f32 / total;
-                let t = (y as f32 / 31.0).clamp(0.0, 1.0);
-                let mut red = TOP.0 + (BOTTOM.0 - TOP.0) * t;
-                let mut green = TOP.1 + (BOTTOM.1 - TOP.1) * t;
-                let mut blue = TOP.2 + (BOTTOM.2 - TOP.2) * t;
-                if glyph_alpha > 0.0 {
-                    red += (255.0 - red) * glyph_alpha;
-                    green += (255.0 - green) * glyph_alpha;
-                    blue += (255.0 - blue) * glyph_alpha;
-                }
-                let index = ((y * 32 + x) * 4) as usize;
-                // 32 位 DIB 为预乘 alpha 的 BGRA。
-                pixels[index] = (blue * alpha).round() as u8;
-                pixels[index + 1] = (green * alpha).round() as u8;
-                pixels[index + 2] = (red * alpha).round() as u8;
-                pixels[index + 3] = (alpha * 255.0).round() as u8;
-            }
+        for (pixel, icon) in pixels.chunks_exact_mut(4).zip(super::icon::rasterize()) {
+            pixel[0] = (icon.blue * icon.alpha).round() as u8;
+            pixel[1] = (icon.green * icon.alpha).round() as u8;
+            pixel[2] = (icon.red * icon.alpha).round() as u8;
+            pixel[3] = (icon.alpha * 255.0).round() as u8;
         }
     }
 
-    fn inside_rounded_rect(
-        x: f32,
-        y: f32,
-        left: f32,
-        top: f32,
-        right: f32,
-        bottom: f32,
-        radius: f32,
-    ) -> bool {
-        let half_width = (right - left) / 2.0;
-        let half_height = (bottom - top) / 2.0;
-        let center_x = (left + right) / 2.0;
-        let center_y = (top + bottom) / 2.0;
-        let qx = (x - center_x).abs() - (half_width - radius);
-        let qy = (y - center_y).abs() - (half_height - radius);
-        let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
-        outside + qx.max(qy).min(0.0) <= radius
-    }
-
-    fn segment_distance(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
-        let dx = bx - ax;
-        let dy = by - ay;
-        let length_squared = dx * dx + dy * dy;
-        let t = if length_squared <= f32::EPSILON {
-            0.0
-        } else {
-            (((px - ax) * dx + (py - ay) * dy) / length_squared).clamp(0.0, 1.0)
-        };
-        let closest_x = ax + dx * t;
-        let closest_y = ay + dy * t;
-        ((px - closest_x).powi(2) + (py - closest_y).powi(2)).sqrt()
-    }
 }
 
 #[cfg(windows)]
@@ -682,114 +696,20 @@ mod linux_imp {
         }
     }
 
-    /// 生成 32×32 的 ARGB 品牌托盘图标（与 Windows 托盘图标同一造型）。
     fn brand_icon() -> ksni::Icon {
-        const SIZE: i32 = 32;
-        const TOP: (f32, f32, f32) = (0x67 as f32, 0x50 as f32, 0xA4 as f32);
-        const BOTTOM: (f32, f32, f32) = (0x4F as f32, 0x37 as f32, 0x8B as f32);
-        const BOUNDS_LEFT: f32 = 2.0;
-        const BOUNDS_TOP: f32 = 2.0;
-        const BOUNDS_RIGHT: f32 = 30.0;
-        const BOUNDS_BOTTOM: f32 = 30.0;
-        const CORNER_RADIUS: f32 = 7.0;
-        const STROKE_RADIUS: f32 = 1.65;
-        const STROKES: [(f32, f32, f32, f32); 7] = [
-            (8.5, 13.0, 8.5, 21.0),
-            (8.5, 13.0, 12.0, 10.8),
-            (12.0, 10.8, 15.5, 13.0),
-            (15.5, 13.0, 15.5, 21.0),
-            (15.5, 13.0, 19.5, 10.8),
-            (19.5, 10.8, 23.5, 13.0),
-            (23.5, 13.0, 23.5, 21.0),
-        ];
-        const SAMPLES: i32 = 4;
-
+        const SIZE: i32 = super::icon::SIZE as i32;
         let mut data = vec![0u8; (SIZE * SIZE * 4) as usize];
-        for y in 0..SIZE {
-            for x in 0..SIZE {
-                let mut inside = 0;
-                let mut glyph = 0;
-                for sy in 0..SAMPLES {
-                    for sx in 0..SAMPLES {
-                        let sample_x = x as f32 + (sx as f32 + 0.5) / SAMPLES as f32;
-                        let sample_y = y as f32 + (sy as f32 + 0.5) / SAMPLES as f32;
-                        if !inside_rounded_rect(
-                            sample_x,
-                            sample_y,
-                            BOUNDS_LEFT,
-                            BOUNDS_TOP,
-                            BOUNDS_RIGHT,
-                            BOUNDS_BOTTOM,
-                            CORNER_RADIUS,
-                        ) {
-                            continue;
-                        }
-                        inside += 1;
-                        if STROKES.iter().any(|&(ax, ay, bx, by)| {
-                            segment_distance(sample_x, sample_y, ax, ay, bx, by) <= STROKE_RADIUS
-                        }) {
-                            glyph += 1;
-                        }
-                    }
-                }
-                let total = (SAMPLES * SAMPLES) as f32;
-                let alpha = inside as f32 / total;
-                let glyph_alpha = glyph as f32 / total;
-                let t = (y as f32 / (SIZE - 1) as f32).clamp(0.0, 1.0);
-                let mut red = TOP.0 + (BOTTOM.0 - TOP.0) * t;
-                let mut green = TOP.1 + (BOTTOM.1 - TOP.1) * t;
-                let mut blue = TOP.2 + (BOTTOM.2 - TOP.2) * t;
-                if glyph_alpha > 0.0 {
-                    red += (255.0 - red) * glyph_alpha;
-                    green += (255.0 - green) * glyph_alpha;
-                    blue += (255.0 - blue) * glyph_alpha;
-                }
-                let index = ((y * SIZE + x) * 4) as usize;
-                // StatusNotifierItem 的 ARGB32 为网络字节序。
-                data[index] = (alpha * 255.0).round() as u8;
-                data[index + 1] = red.round() as u8;
-                data[index + 2] = green.round() as u8;
-                data[index + 3] = blue.round() as u8;
-            }
+        for (pixel, icon) in data.chunks_exact_mut(4).zip(super::icon::rasterize()) {
+            pixel[0] = (icon.alpha * 255.0).round() as u8;
+            pixel[1] = icon.red.round() as u8;
+            pixel[2] = icon.green.round() as u8;
+            pixel[3] = icon.blue.round() as u8;
         }
         ksni::Icon {
             width: SIZE,
             height: SIZE,
             data,
         }
-    }
-
-    fn inside_rounded_rect(
-        x: f32,
-        y: f32,
-        left: f32,
-        top: f32,
-        right: f32,
-        bottom: f32,
-        radius: f32,
-    ) -> bool {
-        let half_width = (right - left) / 2.0;
-        let half_height = (bottom - top) / 2.0;
-        let center_x = (left + right) / 2.0;
-        let center_y = (top + bottom) / 2.0;
-        let qx = (x - center_x).abs() - (half_width - radius);
-        let qy = (y - center_y).abs() - (half_height - radius);
-        let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
-        outside + qx.max(qy).min(0.0) <= radius
-    }
-
-    fn segment_distance(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
-        let dx = bx - ax;
-        let dy = by - ay;
-        let length_squared = dx * dx + dy * dy;
-        let t = if length_squared <= f32::EPSILON {
-            0.0
-        } else {
-            (((px - ax) * dx + (py - ay) * dy) / length_squared).clamp(0.0, 1.0)
-        };
-        let closest_x = ax + dx * t;
-        let closest_y = ay + dy * t;
-        ((px - closest_x).powi(2) + (py - closest_y).powi(2)).sqrt()
     }
 }
 

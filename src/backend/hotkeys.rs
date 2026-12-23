@@ -5,7 +5,6 @@
 //! `Ctrl+Alt+Shift+H` 显示/隐藏主窗口、`P` 启动/停止内核、`M` 切换出站模式、
 //! `D` 全部测速。事件由独立线程接收后通过通道发回 GPUI 主线程。
 
-/// 全局快捷键触发的动作。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HotkeyAction {
     ToggleWindow,
@@ -14,12 +13,10 @@ pub enum HotkeyAction {
     TestAll,
 }
 
-/// 设置页展示的快捷键说明。
 #[cfg(target_os = "linux")]
 pub const HOTKEY_HELP: &str =
     "Ctrl+Alt+Shift+H 显示/隐藏窗口 · P 启动/停止内核 · M 切换出站模式 · D 全部测速（仅 X11/XWayland）";
 
-/// 设置页展示的快捷键说明。
 #[cfg(not(target_os = "linux"))]
 pub const HOTKEY_HELP: &str =
     "Ctrl+Alt+Shift+H 显示/隐藏窗口 · P 启动/停止内核 · M 切换出站模式 · D 全部测速";

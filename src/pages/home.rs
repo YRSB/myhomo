@@ -5,7 +5,6 @@ use crate::app::{MODES, Myhomo, is_group, mode_label, unprobeable_kind};
 use crate::backend::config::format_speed;
 use crate::ui::*;
 
-/// A throughput with its arrow: the hero's live figures.
 fn throughput(icon_name: &'static str, bytes_per_sec: f64, ink: ColorRole) -> Div {
     div()
         .flex()
@@ -71,7 +70,6 @@ impl Myhomo {
         els
     }
 
-    /// The kernel's state and the outbound mode: the page's headline card.
     fn home_hero(&self, cx: &mut Context<Self>) -> Div {
         let running = self.kernel_running;
         let groups = self.visible_groups();
@@ -178,7 +176,6 @@ impl Myhomo {
         hero(HeroTone::Primary, main, vec![group.into_any_element()])
     }
 
-    /// The groups the kernel lists, without hidden or built-in ones.
     fn visible_groups(&self) -> usize {
         self.proxies
             .values()
@@ -186,7 +183,6 @@ impl Myhomo {
             .count()
     }
 
-    /// The subscription's nodes: not groups, not built-ins.
     fn visible_nodes(&self) -> usize {
         self.proxies
             .values()
@@ -199,7 +195,6 @@ impl Myhomo {
             .count()
     }
 
-    /// What the app knows at a glance, each row a way into its page.
     fn home_overview(&self, cx: &mut Context<Self>) -> Div {
         let groups = self.visible_groups();
         let nodes = self.visible_nodes();

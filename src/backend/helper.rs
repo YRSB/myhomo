@@ -1093,8 +1093,6 @@ mod imp {
             name: OsString::from(SERVICE_NAME),
             display_name: OsString::from(DISPLAY_NAME),
             service_type: ServiceType::OWN_PROCESS,
-            // 仅按需运行：由应用在启动 Helper 托管的内核前拉起，停止内核或
-            // 应用退出后随之停止，不再是开机常驻的 SYSTEM 服务。
             start_type: ServiceStartType::OnDemand,
             error_control: ServiceErrorControl::Normal,
             executable_path: helper_exe.to_path_buf(),
@@ -1113,15 +1111,19 @@ mod imp {
             )
             .map_err(|e| format!("注册 Helper 服务失败：{e}"))?;
         set_service_dacl(&service, owner_sid)?;
-        // Start once to verify the service runtime finds the sidecar kernel
-        // and binds its pipe, then return to the stopped on-demand state.
         service
             .start::<&OsStr>(&[])
             .map_err(|e| format!("启动 Helper 服务失败：{e}"))?;
+        verify_service_startup(&service)?;
+        stop_service_handle(&service);
+        Ok(())
+    }
+
+    fn verify_service_startup(service: &Service) -> Result<(), String> {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             match service.query_status() {
-                Ok(status) if status.current_state == ServiceState::Running => break,
+                Ok(status) if status.current_state == ServiceState::Running => return Ok(()),
                 Ok(status) if status.current_state == ServiceState::Stopped => {
                     return Err(format!(
                         "Helper 服务启动后立即停止：{}",
@@ -1135,8 +1137,6 @@ mod imp {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        stop_service_handle(&service);
-        Ok(())
     }
 
     fn install_helper(owner_pid: u32, data_dir: &Path) -> Result<(), String> {
@@ -1315,7 +1315,6 @@ mod imp {
     }
 
     pub fn uninstall() -> Result<(), String> {
-        // 服务会连带结束它托管的内核；先正常停止，让界面与内核状态一致。
         let _ = stop_kernel();
         run_elevated_uninstaller()?;
         if probe().ready {

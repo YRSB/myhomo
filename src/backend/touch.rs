@@ -33,7 +33,7 @@ mod imp {
         },
     };
 
-    const SUBCLASS_ID: usize = 0x6D79_686F; // "myho"
+    const SUBCLASS_ID: usize = u32::from_be_bytes(*b"myho") as usize;
 
     const PHASE_STARTED: u8 = 0;
     const PHASE_MOVED: u8 = 1;
@@ -195,7 +195,6 @@ mod imp {
         let state = unsafe { &mut *state };
         let tracked = state.active.contains_key(&pointer_id);
         if !tracked {
-            // 已经结束或不是触摸/手写笔（例如鼠标或触控板）的指针交给 GPUI。
             if !matches!(pointer_kind(pointer_id), Some(PT_TOUCH | PT_PEN)) {
                 return None;
             }

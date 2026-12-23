@@ -10,14 +10,12 @@ use crate::app::{
     CONN_REFRESH_OPTIONS, CONN_SORTS, ConnSpeed, DEFAULT_CONN_REFRESH_MS, Myhomo,
 };
 use crate::backend::api::{ConnMetadata, Connection};
-use crate::backend::config::{split_bytes, split_speed};
+use crate::backend::config::{ConnsSort, split_bytes, split_speed};
 use crate::pages::logs::{QueryMatcher, combined_highlights, hide_rule_error};
 use crate::ui::*;
 
-/// The most connections the list draws.
-const SHOWN: usize = 300;
+const MAX_SHOWN_CONNECTIONS: usize = 300;
 
-/// A figure with its unit, under a label with an icon: the totals of the page.
 fn traffic_stat(
     icon_name: &'static str,
     label: &'static str,
@@ -55,12 +53,10 @@ fn traffic_stat(
         )
 }
 
-/// The file name of a process path, or the path itself when it has none.
 fn process_name(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
 
-/// Where the connection went: its host and port, or else its address.
 fn target(meta: &ConnMetadata) -> String {
     let host = if !meta.host.is_empty() {
         &meta.host
@@ -76,7 +72,6 @@ fn target(meta: &ConnMetadata) -> String {
     }
 }
 
-/// The rule that took the connection, with its payload and a fallback.
 fn rule_text(conn: &Connection) -> String {
     let mut rule = conn.rule.clone();
     if !conn.rule_payload.is_empty() {
@@ -88,7 +83,6 @@ fn rule_text(conn: &Connection) -> String {
     rule
 }
 
-/// The chain of groups and nodes down to the node that carried it.
 fn chain_text(conn: &Connection) -> String {
     conn.chains
         .iter()
@@ -98,8 +92,6 @@ fn chain_text(conn: &Connection) -> String {
         .join(" → ")
 }
 
-/// How the connection was routed: who made it, the rule that took it, and
-/// the chain of groups and nodes down to the node that carried it.
 fn path_line(conn: &Connection, meta: &ConnMetadata) -> String {
     let mut parts = Vec::new();
     if !meta.process.is_empty() {
@@ -130,22 +122,22 @@ fn connection_order(
     a: &Connection,
     b: &Connection,
     speeds: &HashMap<String, ConnSpeed>,
-    field: &str,
+    field: ConnsSort,
 ) -> Ordering {
     match field {
-        "host" => text_order(&target(&a.metadata), &target(&b.metadata)),
-        "process" => text_order(
+        ConnsSort::Host => text_order(&target(&a.metadata), &target(&b.metadata)),
+        ConnsSort::Process => text_order(
             process_name(&a.metadata.process),
             process_name(&b.metadata.process),
         ),
-        "rule" => text_order(&rule_text(a), &rule_text(b)),
-        "chains" => text_order(&chain_text(a), &chain_text(b)),
-        "network" => text_order(&a.metadata.network, &b.metadata.network),
-        "source" => text_order(
+        ConnsSort::Rule => text_order(&rule_text(a), &rule_text(b)),
+        ConnsSort::Chains => text_order(&chain_text(a), &chain_text(b)),
+        ConnsSort::Network => text_order(&a.metadata.network, &b.metadata.network),
+        ConnsSort::Source => text_order(
             &format!("{}:{}", a.metadata.source_ip, a.metadata.source_port),
             &format!("{}:{}", b.metadata.source_ip, b.metadata.source_port),
         ),
-        "speed" => {
+        ConnsSort::Speed => {
             let total = |conn: &Connection| {
                 speeds
                     .get(&conn.id)
@@ -154,20 +146,18 @@ fn connection_order(
             };
             total(a).total_cmp(&total(b))
         }
-        "total" => a
+        ConnsSort::Total => a
             .download
             .saturating_add(a.upload)
             .cmp(&b.download.saturating_add(b.upload)),
-        _ => a.start.cmp(&b.start),
+        ConnsSort::Start => a.start.cmp(&b.start),
     }
 }
 
-/// Sort the connections by the chosen field; ties keep newest first and
-/// then by id, so rows stay put between polls.
 fn sort_connections(
     conns: &mut [&Connection],
     speeds: &HashMap<String, ConnSpeed>,
-    field: &str,
+    field: ConnsSort,
     desc: bool,
 ) {
     conns.sort_by(|a, b| {
@@ -179,8 +169,6 @@ fn sort_connections(
     });
 }
 
-/// Whether every term of `matcher` hits one of the connection's searchable
-/// fields: its target, process, rule, chains or addresses.
 fn connection_matches(conn: &Connection, matcher: &QueryMatcher) -> bool {
     let meta = &conn.metadata;
     let target_text = target(meta);
@@ -202,8 +190,6 @@ fn connection_matches(conn: &Connection, matcher: &QueryMatcher) -> bool {
     ])
 }
 
-/// Search highlights for one displayed connection field, matching the shared
-/// search matcher and highlight style the log page uses.
 fn match_highlights(
     text: &str,
     matcher: &QueryMatcher,
@@ -217,8 +203,6 @@ fn match_highlights(
     combined_highlights(text.len(), &[], &matches, match_style)
 }
 
-/// The exclusion matcher when the rule is enabled and its regex is valid;
-/// blank rules and invalid regexes do not filter.
 fn connections_exclude_matcher(enabled: bool, query: &str) -> Option<QueryMatcher> {
     if !enabled {
         return None;
@@ -227,12 +211,10 @@ fn connections_exclude_matcher(enabled: bool, query: &str) -> Option<QueryMatche
     matcher.active().then_some(matcher)
 }
 
-/// Whether the exclude rule hides this connection.
 fn excluded_by(exclude: Option<&QueryMatcher>, conn: &Connection) -> bool {
     exclude.is_some_and(|matcher| connection_matches(conn, matcher))
 }
 
-/// Active connections the exclude rule leaves visible.
 fn count_visible(conns: &[Connection], exclude: Option<&QueryMatcher>) -> usize {
     conns
         .iter()
@@ -241,7 +223,6 @@ fn count_visible(conns: &[Connection], exclude: Option<&QueryMatcher>) -> usize 
 }
 
 impl Myhomo {
-    /// The exclusion matcher for the connection settings, when it filters.
     fn connections_exclude(&self) -> Option<QueryMatcher> {
         connections_exclude_matcher(
             self.settings.conns_hide_enabled,
@@ -364,7 +345,6 @@ impl Myhomo {
             .into_any_element()
     }
 
-    /// 连接设置的 Side sheet，盖在整个窗口上，与日志设置一致。
     pub(crate) fn render_conns_sheet(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.conns_settings_open {
             return None;
@@ -520,7 +500,7 @@ impl Myhomo {
             .unwrap_or("开始时间");
         let field_items = CONN_SORTS
             .iter()
-            .map(|(id, name)| self.connections_sort_item(name, id, cx))
+            .map(|(id, name)| self.connections_sort_item(name, *id, cx))
             .collect::<Vec<_>>();
         let menu = MaterialMenu::new("conns-sort-menu")
             .density(MenuDensity::Dense)
@@ -550,7 +530,7 @@ impl Myhomo {
     fn connections_sort_item(
         &self,
         label: &'static str,
-        value: &'static str,
+        value: ConnsSort,
         cx: &mut Context<Self>,
     ) -> MaterialMenuItem {
         let selected = self.settings.conns_sort == value;
@@ -563,7 +543,7 @@ impl Myhomo {
             let _ = view.update(cx, |this, cx| {
                 this.conns_sort_open = false;
                 if this.settings.conns_sort != value {
-                    this.settings.conns_sort = value.to_string();
+                    this.settings.conns_sort = value;
                     this.persist_settings();
                 }
                 cx.notify();
@@ -618,7 +598,7 @@ impl Myhomo {
         sort_connections(
             &mut matching,
             &self.conn_speeds,
-            &self.settings.conns_sort,
+            self.settings.conns_sort,
             self.settings.conns_sort_desc,
         );
         let matched = matching.len();
@@ -687,9 +667,7 @@ impl Myhomo {
             return els;
         }
 
-        // One row per connection: where it went over how it was routed, its
-        // traffic at the trailing edge, and a way to close it.
-        let count = matched.min(SHOWN);
+        let count = matched.min(MAX_SHOWN_CONNECTIONS);
         let muted = ColorRole::ON_SURFACE_VARIANT;
         let match_style = HighlightStyle {
             background_color: Some(color(ColorRole::TERTIARY_CONTAINER).into()),
@@ -697,7 +675,7 @@ impl Myhomo {
         };
         let rows = matching
             .iter()
-            .take(SHOWN)
+            .take(MAX_SHOWN_CONNECTIONS)
             .enumerate()
             .map(|(i, conn)| {
                 let meta = &conn.metadata;
@@ -783,9 +761,9 @@ impl Myhomo {
             })
             .collect();
         els.push(segment_rows(rows).into_any_element());
-        if matched > SHOWN {
+        if matched > MAX_SHOWN_CONNECTIONS {
             els.push(
-                footnote(format!("仅显示前 {SHOWN} 条活动连接（匹配共 {matched} 条）。"))
+                footnote(format!("仅显示前 {MAX_SHOWN_CONNECTIONS} 条活动连接（匹配共 {matched} 条）。"))
                     .into_any_element(),
             );
         }
@@ -823,17 +801,17 @@ mod tests {
             ("b".to_string(), ConnSpeed::rates(1., 30.)),
             ("c".to_string(), ConnSpeed::rates(2., 20.)),
         ]);
-        let ids = |field: &str, desc: bool| {
+        let ids = |field: ConnsSort, desc: bool| {
             let mut list = vec![&a, &b, &c];
             sort_connections(&mut list, &speeds, field, desc);
             list.iter().map(|conn| conn.id.as_str()).collect::<Vec<_>>()
         };
-        assert_eq!(ids("start", true), ["b", "c", "a"]);
-        assert_eq!(ids("start", false), ["a", "c", "b"]);
-        assert_eq!(ids("host", false), ["a", "b", "c"]);
-        assert_eq!(ids("host", true), ["c", "b", "a"]);
-        assert_eq!(ids("speed", true), ["b", "c", "a"]);
-        assert_eq!(ids("total", true), ["c", "b", "a"]);
+        assert_eq!(ids(ConnsSort::Start, true), ["b", "c", "a"]);
+        assert_eq!(ids(ConnsSort::Start, false), ["a", "c", "b"]);
+        assert_eq!(ids(ConnsSort::Host, false), ["a", "b", "c"]);
+        assert_eq!(ids(ConnsSort::Host, true), ["c", "b", "a"]);
+        assert_eq!(ids(ConnsSort::Speed, true), ["b", "c", "a"]);
+        assert_eq!(ids(ConnsSort::Total, true), ["c", "b", "a"]);
     }
 
     #[test]

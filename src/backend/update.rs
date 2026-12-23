@@ -56,9 +56,6 @@ pub struct UpdateInfo {
     pub tag: String,
     pub is_newer: bool,
     pub release_url: String,
-    /// 预留给后续应用内下载：安装包文件名与 SHA-256。
-    #[allow(dead_code)]
-    pub installer: Option<ReleaseAsset>,
 }
 
 impl UpdateInfo {
@@ -128,7 +125,6 @@ fn fetch_json<T: DeserializeOwned>(
     serde_json::from_str(&text).map_err(|error| format!("解析{what}失败：{error}"))
 }
 
-/// 面向界面的简短网络错误，避免把 reqwest 的完整 URL 与错误链直接铺在设置页里。
 fn request_error(what: &str, error: reqwest::Error) -> String {
     if error.is_timeout() {
         format!("{what}请求超时")
@@ -175,7 +171,6 @@ fn info_from_manifest(manifest: UpdateManifest, current: &str) -> Result<UpdateI
         },
         is_newer,
         release_url,
-        installer,
     })
 }
 
@@ -197,7 +192,6 @@ fn info_from_api(release: ApiRelease, current: &str) -> Result<UpdateInfo, Strin
         tag: release.tag_name.trim().to_string(),
         is_newer,
         release_url,
-        installer: None,
     })
 }
 
@@ -348,7 +342,6 @@ mod tests {
         let info = info_from_manifest(manifest, "0.1.3").unwrap();
         assert!(info.is_newer);
         assert_eq!(info.label(), "v0.2.0");
-        assert_eq!(info.installer.unwrap().name, "myhomo-setup-0.2.0-windows-x64.exe");
 
         let same = UpdateManifest {
             version: "0.1.3".into(),
@@ -468,7 +461,6 @@ mod tests {
         .unwrap();
         assert!(info.is_newer);
         assert_eq!(info.label(), "v0.2.0");
-        assert!(info.installer.is_none());
         handle.join().unwrap();
     }
 }

@@ -1252,8 +1252,9 @@ impl Myhomo {
                 self.settings.tun = true;
                 self.persist_settings();
                 if self.kernel_running {
-                    self.start_kernel();
-                    self.show_snackbar(format!("{label}已就绪，TUN 模式已开启，正在重启内核…"));
+                    self.show_snackbar(format!(
+                        "{label}已就绪，TUN 模式已开启，重启内核后生效"
+                    ));
                 } else {
                     self.show_snackbar(format!("{label}已就绪，TUN 模式已开启"));
                 }
@@ -1491,18 +1492,8 @@ impl Myhomo {
         self.settings.mode = mode.to_string();
         self.persist_settings();
         if self.kernel_running {
-            if let Some(api) = self.core.api() {
-                let tx = self.core.events.clone();
-                let mode = mode.to_string();
-                std::thread::spawn(
-                    move || match api.patch_configs(serde_json::json!({ "mode": mode })) {
-                        Ok(()) => {}
-                        Err(e) => {
-                            send_event(&tx, CoreEvent::Error(format!("切换模式失败：{e}")))
-                        }
-                    },
-                );
-            }
+            self.core
+                .patch_config(serde_json::json!({ "mode": mode }), "切换模式失败");
         }
     }
 
@@ -2148,24 +2139,49 @@ impl Myhomo {
                 self.show_snackbar("混合端口与控制端口不能相同");
             }
             (Some(m), Some(c)) => {
+                let mixed_changed = self.settings.mixed_port != m;
+                let control_changed =
+                    self.settings.controller_port != c || self.settings.secret != secret;
                 self.settings.mixed_port = m;
                 self.settings.controller_port = c;
                 self.settings.secret = secret;
                 self.ports_editing = false;
                 self.port_error = None;
                 self.persist_settings();
-                if self.settings.system_proxy {
-                    if let Err(e) = system_proxy::apply(
-                        true,
-                        m,
-                        &self.settings.system_proxy_bypass,
-                    ) {
-                        self.show_snackbar(format!("更新系统代理端口失败：{e}"));
-                    }
-                }
                 if self.kernel_running {
-                    self.start_kernel();
-                    self.show_snackbar("端口与密钥已保存，正在重启内核…");
+                    if mixed_changed {
+                        self.core.patch_config(
+                            serde_json::json!({ "mixed-port": m }),
+                            "更新混合端口失败",
+                        );
+                    }
+                    let mut proxy_error = None;
+                    if self.settings.system_proxy && mixed_changed {
+                        if let Err(e) = system_proxy::apply(
+                            true,
+                            m,
+                            &self.settings.system_proxy_bypass,
+                        ) {
+                            proxy_error = Some(e);
+                        }
+                    }
+                    let message = if control_changed {
+                        if mixed_changed {
+                            "混合端口已生效，控制端口/密钥重启内核后生效"
+                        } else {
+                            "控制端口/密钥已保存，重启内核后生效"
+                        }
+                    } else if mixed_changed {
+                        "混合端口已生效"
+                    } else {
+                        "端口与密钥已保存"
+                    };
+                    match proxy_error {
+                        Some(e) => self.show_snackbar(format!(
+                            "{message}，但更新系统代理端口失败：{e}"
+                        )),
+                        None => self.show_snackbar(message),
+                    }
                 } else {
                     self.show_snackbar("端口与密钥已保存，启动内核后生效");
                 }
@@ -2232,11 +2248,53 @@ impl Myhomo {
         self.show_snackbar("测速设置已保存");
     }
 
-    fn after_kernel_setting_change(&mut self, message: &str) {
+    /// 保存并在线 patch 运行中的内核；未运行时下次启动生效。
+    fn patch_kernel_setting(
+        &mut self,
+        patch: serde_json::Value,
+        message: &str,
+        failure: &'static str,
+    ) {
         self.persist_settings();
         if self.kernel_running {
-            self.start_kernel();
-            self.show_snackbar(format!("{message}，正在重启内核…"));
+            self.core.patch_config(patch, failure);
+            self.show_snackbar(message);
+        } else {
+            self.show_snackbar(format!("{message}，启动内核后生效"));
+        }
+    }
+
+    /// 保存并让运行中的内核重载完整配置；未运行时下次启动生效。
+    fn reload_kernel_setting(&mut self, message: &str) {
+        self.persist_settings();
+        if self.kernel_running {
+            self.core
+                .reload_config(self.settings.clone(), self.selected_profile());
+            self.show_snackbar(format!("{message}，正在重新加载配置…"));
+        } else {
+            self.show_snackbar(format!("{message}，启动内核后生效"));
+        }
+    }
+
+    /// TUN 参数只能在 TUN 运行时通过重载应用。
+    fn reload_tun_setting(&mut self, message: &str) {
+        self.persist_settings();
+        if self.kernel_running && self.settings.tun {
+            self.core
+                .reload_config(self.settings.clone(), self.selected_profile());
+            self.show_snackbar(format!("{message}，正在重新加载配置…"));
+        } else if self.kernel_running {
+            self.show_snackbar(format!("{message}，开启 TUN 并重启内核后生效"));
+        } else {
+            self.show_snackbar(format!("{message}，启动内核后生效"));
+        }
+    }
+
+    /// TUN 开关需要重建内核会话，只能手动重启后生效。
+    fn restart_required_setting(&mut self, message: &str) {
+        self.persist_settings();
+        if self.kernel_running {
+            self.show_snackbar(format!("{message}，重启内核后生效"));
         } else {
             self.show_snackbar(format!("{message}，启动内核后生效"));
         }
@@ -2252,7 +2310,11 @@ impl Myhomo {
             return;
         }
         self.settings.log_level = value.to_string();
-        self.after_kernel_setting_change("日志等级已保存");
+        self.patch_kernel_setting(
+            serde_json::json!({ "log-level": value }),
+            "日志等级已更新",
+            "更新日志等级失败",
+        );
     }
 
     pub(crate) fn set_ipv6(&mut self, on: bool) {
@@ -2260,7 +2322,11 @@ impl Myhomo {
             return;
         }
         self.settings.ipv6 = on;
-        self.after_kernel_setting_change(if on { "IPv6 已开启" } else { "IPv6 已关闭" });
+        self.patch_kernel_setting(
+            serde_json::json!({ "ipv6": on }),
+            if on { "IPv6 已开启" } else { "IPv6 已关闭" },
+            "更新 IPv6 设置失败",
+        );
     }
 
     pub(crate) fn set_unified_delay(&mut self, on: bool) {
@@ -2268,7 +2334,7 @@ impl Myhomo {
             return;
         }
         self.settings.unified_delay = on;
-        self.after_kernel_setting_change(if on { "统一延迟已开启" } else { "统一延迟已关闭" });
+        self.reload_kernel_setting(if on { "统一延迟已开启" } else { "统一延迟已关闭" });
     }
 
     pub(crate) fn set_tcp_concurrent(&mut self, on: bool) {
@@ -2276,7 +2342,11 @@ impl Myhomo {
             return;
         }
         self.settings.tcp_concurrent = on;
-        self.after_kernel_setting_change(if on { "TCP 并发已开启" } else { "TCP 并发已关闭" });
+        self.patch_kernel_setting(
+            serde_json::json!({ "tcp-concurrent": on }),
+            if on { "TCP 并发已开启" } else { "TCP 并发已关闭" },
+            "更新 TCP 并发设置失败",
+        );
     }
 
     pub(crate) fn set_find_process_always(&mut self, on: bool) {
@@ -2284,11 +2354,16 @@ impl Myhomo {
             return;
         }
         self.settings.find_process_mode_always = on;
-        self.after_kernel_setting_change(if on {
-            "始终查找进程已开启"
-        } else {
-            "始终查找进程已关闭"
-        });
+        let mode = if on { "always" } else { "strict" };
+        self.patch_kernel_setting(
+            serde_json::json!({ "find-process-mode": mode }),
+            if on {
+                "始终查找进程已开启"
+            } else {
+                "始终查找进程已关闭"
+            },
+            "更新进程查找设置失败",
+        );
     }
 
     pub(crate) fn set_auto_launch(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -2431,7 +2506,7 @@ impl Myhomo {
             return;
         }
         self.settings.tun_strict_route = on;
-        self.after_kernel_setting_change(if on {
+        self.reload_tun_setting(if on {
             "严格路由已开启"
         } else {
             "严格路由已关闭"
@@ -2474,7 +2549,7 @@ impl Myhomo {
         self.settings.tun_dns_hijack = hijack.join(",");
         self.settings.tun_route_exclude_address = exclude.join(",");
         self.tun_error = None;
-        self.after_kernel_setting_change("高级 TUN 设置已保存");
+        self.reload_tun_setting("高级 TUN 设置已保存");
         cx.notify();
     }
 
@@ -2483,7 +2558,7 @@ impl Myhomo {
             return;
         }
         self.settings.dns_override = on;
-        self.after_kernel_setting_change(if on {
+        self.reload_kernel_setting(if on {
             "DNS 覆盖已开启"
         } else {
             "DNS 覆盖已关闭"
@@ -2495,7 +2570,7 @@ impl Myhomo {
             return;
         }
         self.settings.dns_enhanced_mode = value;
-        self.after_kernel_setting_change("DNS 模式已保存");
+        self.reload_kernel_setting("DNS 模式已保存");
     }
 
     pub(crate) fn save_dns_override(&mut self, cx: &mut Context<Self>) {
@@ -2526,7 +2601,7 @@ impl Myhomo {
         self.settings.dns_fake_ip_range = fake_range;
         self.settings.dns_fake_ip_filter = fake_filter;
         self.dns_error = None;
-        self.after_kernel_setting_change("DNS 覆盖设置已保存");
+        self.reload_kernel_setting("DNS 覆盖设置已保存");
         cx.notify();
     }
 
@@ -2611,11 +2686,19 @@ impl Myhomo {
             return;
         }
         self.settings.allow_lan = on;
-        self.persist_settings();
-        if self.kernel_running {
-            self.start_kernel();
-            self.show_snackbar("已保存，正在重启内核…");
-        }
+        let bind_address = if on { "*" } else { "127.0.0.1" };
+        self.patch_kernel_setting(
+            serde_json::json!({
+                "allow-lan": on,
+                "bind-address": bind_address,
+            }),
+            if on {
+                "允许局域网连接已开启"
+            } else {
+                "允许局域网连接已关闭"
+            },
+            "更新局域网访问设置失败",
+        );
     }
 
     pub(crate) fn set_tun(&mut self, on: bool, cx: &mut Context<Self>, _window: &mut Window) {
@@ -2646,15 +2729,7 @@ impl Myhomo {
             }
         }
         self.settings.tun = on;
-        self.persist_settings();
-        if self.kernel_running {
-            self.start_kernel();
-            self.show_snackbar(if on {
-                "TUN 已开启，正在重启内核…"
-            } else {
-                "TUN 已关闭，正在重启内核…"
-            });
-        }
+        self.restart_required_setting(if on { "TUN 已开启" } else { "TUN 已关闭" });
     }
 
     pub(crate) fn set_system_proxy(&mut self, on: bool) {
@@ -3281,17 +3356,15 @@ impl Myhomo {
                     if enable_tun {
                         self.settings.tun = true;
                         self.persist_settings();
-                        if self.kernel_running {
-                            self.start_kernel();
-                            self.show_snackbar(format!(
-                                "{label}已就绪，TUN 模式已开启，正在重启内核…"
-                            ));
+                        let message = if updated {
+                            format!("{label}已更新，TUN 模式已开启")
                         } else {
-                            self.show_snackbar(if updated {
-                                format!("{label}已更新，TUN 模式已开启")
-                            } else {
-                                format!("{label}已就绪，TUN 模式已开启")
-                            });
+                            format!("{label}已就绪，TUN 模式已开启")
+                        };
+                        if self.kernel_running {
+                            self.show_snackbar(format!("{message}，重启内核后生效"));
+                        } else {
+                            self.show_snackbar(message);
                         }
                     } else {
                         self.show_snackbar(if updated {

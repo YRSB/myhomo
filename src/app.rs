@@ -23,7 +23,8 @@ use crate::backend::config::{
     DnsEnhancedMode, DnsFakeIpFilterMode, EDITOR_FONT_SIZES, InterfaceNameMode, Profile, Settings,
     TunCongestionController, apply_backup, backup_json, data_dir, download_profile,
     import_local_profile as import_local_file, load_profiles, load_settings, parse_backup,
-    parse_policy_entries, save_profile_text, save_profiles, save_settings, split_list,
+    parse_hosts_entries, parse_policy_entries, save_profile_text, save_profiles, save_settings,
+    split_list,
 };
 use crate::backend::file_dialog;
 use crate::backend::helper;
@@ -426,6 +427,9 @@ pub struct Myhomo {
     pub(crate) dns_fallback_geosite_input: Entity<InputState>,
     pub(crate) dns_fallback_ipcidr_input: Entity<InputState>,
     pub(crate) dns_fallback_domain_input: Entity<InputState>,
+    pub(crate) hosts_input: Entity<InputState>,
+    pub(crate) hosts_error: Option<String>,
+    pub(crate) user_agent_input: Entity<InputState>,
     pub(crate) dns_error: Option<String>,
     /// 订阅自动更新设置对话框：正在编辑的订阅 id、草稿开关与间隔输入框。
     pub(crate) auto_update_dialog: Option<String>,
@@ -706,6 +710,12 @@ impl Myhomo {
         let dns_fallback_domain_input = cx.new(|cx| {
             InputState::new(window, cx).default_value(settings.dns_fallback_filter_domain.clone())
         });
+        let hosts_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.hosts.clone())
+        });
+        let user_agent_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.user_agent.clone())
+        });
         let auto_update_hours_input = cx.new(|cx| {
             InputState::new(window, cx).default_value("24")
         });
@@ -858,6 +868,9 @@ impl Myhomo {
             dns_fallback_geosite_input,
             dns_fallback_ipcidr_input,
             dns_fallback_domain_input,
+            hosts_input,
+            hosts_error: None,
+            user_agent_input,
             dns_error: None,
             auto_update_dialog: None,
             auto_update_enabled: false,
@@ -2098,7 +2111,8 @@ impl Myhomo {
         self.import_open = false;
         let tx = self.core.events.clone();
         let dir = self.core.data_dir.clone();
-        std::thread::spawn(move || match download_profile(&dir, &url, None) {
+        let settings = self.settings.clone();
+        std::thread::spawn(move || match download_profile(&dir, &url, None, &settings) {
             Ok(profile) => send_event(
                 &tx,
                 CoreEvent::Imported {
@@ -2141,8 +2155,9 @@ impl Myhomo {
         self.updating_profile = Some(profile.id.clone());
         let tx = self.core.events.clone();
         let dir = self.core.data_dir.clone();
+        let settings = self.settings.clone();
         std::thread::spawn(
-            move || match download_profile(&dir, &profile.url, Some(&profile)) {
+            move || match download_profile(&dir, &profile.url, Some(&profile), &settings) {
                 Ok(updated) => send_event(&tx, CoreEvent::Updated { profile: updated }),
                 Err(e) => send_event(&tx, CoreEvent::Error(format!("更新订阅失败：{e}"))),
             },
@@ -2724,6 +2739,56 @@ impl Myhomo {
         self.reload_kernel_setting("DNS 模式已保存");
     }
 
+    pub(crate) fn save_hosts(&mut self, cx: &mut Context<Self>) {
+        let hosts = self.hosts_input.read(cx).value().trim().to_string();
+        if let Err(error) = parse_hosts_entries(&hosts) {
+            self.hosts_error = Some(error.clone());
+            self.show_snackbar(error);
+            cx.notify();
+            return;
+        }
+        self.settings.hosts = hosts;
+        self.hosts_error = None;
+        self.reload_kernel_setting("Hosts 已保存");
+        cx.notify();
+    }
+
+    pub(crate) fn set_append_system_dns(&mut self, on: bool) {
+        if self.settings.append_system_dns == on {
+            return;
+        }
+        self.settings.append_system_dns = on;
+        self.reload_kernel_setting(if on {
+            "追加系统 DNS 已开启"
+        } else {
+            "追加系统 DNS 已关闭"
+        });
+    }
+
+    pub(crate) fn save_user_agent(&mut self, cx: &mut Context<Self>) {
+        let user_agent = self.user_agent_input.read(cx).value().trim().to_string();
+        if self.settings.user_agent == user_agent {
+            return;
+        }
+        self.settings.user_agent = user_agent;
+        self.reload_kernel_setting("User-Agent 已保存");
+        cx.notify();
+    }
+
+    pub(crate) fn set_check_certificate(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.settings.check_certificate == on {
+            return;
+        }
+        self.settings.check_certificate = on;
+        self.persist_settings();
+        self.show_snackbar(if on {
+            "订阅下载将校验 TLS 证书"
+        } else {
+            "订阅下载已关闭 TLS 证书校验"
+        });
+        cx.notify();
+    }
+
     pub(crate) fn save_dns_override(&mut self, cx: &mut Context<Self>) {
         let nameserver = self.dns_nameserver_input.read(cx).value().trim().to_string();
         let fallback = self.dns_fallback_input.read(cx).value().trim().to_string();
@@ -2928,6 +2993,8 @@ impl Myhomo {
                 &self.dns_fallback_domain_input,
                 self.settings.dns_fallback_filter_domain.clone(),
             ),
+            (&self.hosts_input, self.settings.hosts.clone()),
+            (&self.user_agent_input, self.settings.user_agent.clone()),
             (
                 &self.logs_hide_query,
                 self.settings.log_hide_regex.clone(),

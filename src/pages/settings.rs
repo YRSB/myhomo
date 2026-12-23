@@ -741,12 +741,62 @@ impl Myhomo {
                 ),
             ),
         ]);
+        let user_agent_field = input_context_menu(
+            "input-menu-user-agent",
+            self.user_agent_input.clone(),
+            TextField::new("user-agent", &self.user_agent_input)
+                .variant(TextFieldVariant::Outlined)
+                .density(TextFieldDensity::Compact)
+                .label("User-Agent")
+                .supporting_text("留空使用 clash.meta；同时写入内核 global-ua")
+                .w_full(),
+        );
+        let request_section = section("网络请求").child(group(vec![
+            setting_row_stacked(
+                "http",
+                "User-Agent",
+                Some("用于订阅下载与内核发起的请求".into()),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(rem(12.))
+                    .w_full()
+                    .child(user_agent_field)
+                    .child(
+                        div().flex().justify_end().child(
+                            material_button("save-user-agent", ButtonVariant::Filled)
+                                .button_size(ButtonSize::Small)
+                                .icon(icon("save", 18., ColorRole::ON_PRIMARY))
+                                .label("保存")
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.save_user_agent(cx);
+                                })),
+                        ),
+                    ),
+            ),
+            setting_row(
+                "lock",
+                "校验 TLS 证书",
+                Some("仅影响应用发起的订阅下载；关闭后可能遭中间人攻击".into()),
+                Some(
+                    MaterialSwitch::new("sw-check-certificate", "校验 TLS 证书")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.check_certificate)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_check_certificate(*on, cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
+        ]));
         vec![
             status_section.into_any_element(),
             ports_section.into_any_element(),
             test_section.into_any_element(),
             section("启动与访问").child(group(access_rows)).into_any_element(),
             section("内核选项").child(options).into_any_element(),
+            request_section.into_any_element(),
         ]
     }
 
@@ -1387,6 +1437,16 @@ impl Myhomo {
                 .supporting_text("逗号或换行分隔，例如 +.google.com")
                 .w_full(),
         );
+        let hosts_field = input_context_menu(
+            "input-menu-dns-hosts",
+            self.hosts_input.clone(),
+            TextField::new("dns-hosts", &self.hosts_input)
+                .variant(TextFieldVariant::Outlined)
+                .density(TextFieldDensity::Compact)
+                .label("Hosts 覆盖")
+                .supporting_text("域名=地址，分号分隔，例如 example.com=1.2.3.4")
+                .w_full(),
+        );
         let save = material_button("save-dns-override", ButtonVariant::Filled)
             .button_size(ButtonSize::Small)
             .icon(icon("save", 18., ColorRole::ON_PRIMARY))
@@ -1549,10 +1609,57 @@ impl Myhomo {
                 error.clone(),
             ));
         }
+        let mut hosts_section = section("Hosts 与系统 DNS").child(group(vec![
+            setting_row_stacked(
+                "dns",
+                "Hosts 覆盖",
+                Some("合并到运行时 hosts，不改动订阅原文".into()),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(rem(12.))
+                    .w_full()
+                    .child(hosts_field)
+                    .child(
+                        div().flex().justify_end().child(
+                            material_button("save-hosts", ButtonVariant::Filled)
+                                .button_size(ButtonSize::Small)
+                                .icon(icon("save", 18., ColorRole::ON_PRIMARY))
+                                .label("保存 Hosts")
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.save_hosts(cx);
+                                })),
+                        ),
+                    ),
+            ),
+            setting_row(
+                "router",
+                "追加系统 DNS",
+                Some("DNS 启用时把 system:// 追加到 nameserver".into()),
+                Some(
+                    MaterialSwitch::new("sw-append-system-dns", "追加系统 DNS")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.append_system_dns)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_append_system_dns(*on);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
+        ]));
+        if let Some(error) = &self.hosts_error {
+            hosts_section = hosts_section.child(notice_banner(
+                "settings-hosts-error",
+                NoticeKind::Danger,
+                error.clone(),
+            ));
+        }
         vec![
             override_section.into_any_element(),
             options_section.into_any_element(),
             servers_section.into_any_element(),
+            hosts_section.into_any_element(),
         ]
     }
 

@@ -173,6 +173,27 @@ pub fn parse_policy_entries(text: &str) -> Result<Vec<(String, String)>, String>
     Ok(entries)
 }
 
+/// 拆分 `域名=地址` 形式的 Hosts 覆盖，逐项校验格式。
+pub fn parse_hosts_entries(text: &str) -> Result<Vec<(String, String)>, String> {
+    let mut entries = Vec::new();
+    for (index, raw) in text
+        .split(|c: char| c == '\n' || c == '\r' || c == ';' || c == ',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .enumerate()
+    {
+        let Some((domain, address)) = raw.split_once('=') else {
+            return Err(format!("第 {} 项应为 域名=地址：{raw}", index + 1));
+        };
+        let (domain, address) = (domain.trim(), address.trim());
+        if domain.is_empty() || address.is_empty() {
+            return Err(format!("第 {} 项应为 域名=地址：{raw}", index + 1));
+        }
+        entries.push((domain.to_string(), address.to_string()));
+    }
+    Ok(entries)
+}
+
 /// 持久化的应用设置。所有字段都有默认值，旧版本设置文件缺字段时按默认补齐。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -229,6 +250,14 @@ pub struct Settings {
     pub dns_fallback_filter_geosite: String,
     pub dns_fallback_filter_ipcidr: String,
     pub dns_fallback_filter_domain: String,
+    /// 追加系统 DNS（system://）到启用了 DNS 的 nameserver。
+    pub append_system_dns: bool,
+    /// `域名=地址` 形式的 Hosts 覆盖，分号或换行分隔。
+    pub hosts: String,
+    /// 全局 User-Agent；留空使用默认值。
+    pub user_agent: String,
+    /// 应用发起订阅下载时校验 TLS 证书。
+    pub check_certificate: bool,
     pub system_proxy: bool,
     /// 系统代理排除的地址，分号/换行分隔。
     pub system_proxy_bypass: String,
@@ -327,6 +356,10 @@ impl Default for Settings {
             dns_fallback_filter_geosite: String::new(),
             dns_fallback_filter_ipcidr: String::new(),
             dns_fallback_filter_domain: String::new(),
+            append_system_dns: false,
+            hosts: String::new(),
+            user_agent: String::new(),
+            check_certificate: true,
             system_proxy: false,
             system_proxy_bypass: DEFAULT_PROXY_BYPASS.into(),
             test_url: DEFAULT_TEST_URL.into(),
@@ -715,6 +748,7 @@ pub fn download_profile(
     data_dir: &Path,
     url: &str,
     existing: Option<&Profile>,
+    settings: &Settings,
 ) -> Result<Profile, String> {
     let url = url.trim();
     if url.is_empty() {
@@ -724,15 +758,21 @@ pub fn download_profile(
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err("订阅链接必须使用 http 或 https".into());
     }
+    let user_agent = settings.user_agent.trim();
+    let user_agent = if user_agent.is_empty() {
+        "clash.meta"
+    } else {
+        user_agent
+    };
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(30))
         .connect_timeout(Duration::from_secs(10))
-        .user_agent("clash.meta (Concord; myhomo)")
+        .user_agent(user_agent)
+        .danger_accept_invalid_certs(!settings.check_certificate)
         .build()
         .map_err(|e| format!("创建下载客户端失败：{e}"))?;
     let resp = client
         .get(url)
-        .header("User-Agent", "clash.meta")
         .send()
         .map_err(|e| format!("下载订阅失败：{e}"))?;
     if !resp.status().is_success() {
@@ -890,6 +930,10 @@ pub fn write_runtime_config(
         Value::from(if settings.allow_lan { "*" } else { "127.0.0.1" }),
     );
     map.insert("mode".into(), Value::from(mode));
+    let user_agent = settings.user_agent.trim();
+    if !user_agent.is_empty() {
+        map.insert("global-ua".into(), Value::from(user_agent));
+    }
     match settings.interface_name_mode {
         InterfaceNameMode::Clear => {
             map.insert("interface-name".into(), Value::from(""));
@@ -1037,6 +1081,28 @@ pub fn write_runtime_config(
         }
         map.insert("dns".into(), Value::Mapping(dns_map));
     }
+    if settings.append_system_dns {
+        let mut dns_map = map
+            .get("dns")
+            .and_then(Value::as_mapping)
+            .cloned()
+            .unwrap_or_default();
+        if dns_map.get("enable").and_then(Value::as_bool) == Some(true) {
+            let mut nameservers = dns_map
+                .get("nameserver")
+                .and_then(Value::as_sequence)
+                .cloned()
+                .unwrap_or_default();
+            if !nameservers
+                .iter()
+                .any(|item| item.as_str() == Some("system://"))
+            {
+                nameservers.push(Value::from("system://"));
+            }
+            dns_map.insert("nameserver".into(), Value::Sequence(nameservers));
+            map.insert("dns".into(), Value::Mapping(dns_map));
+        }
+    }
 
     let mut tun_map = Mapping::new();
     tun_map.insert("enable".into(), Value::from(settings.tun));
@@ -1115,6 +1181,20 @@ pub fn write_runtime_config(
         map.insert("dns".into(), Value::Mapping(dns_map));
     }
     map.insert("tun".into(), Value::Mapping(tun_map));
+
+    let hosts = parse_hosts_entries(&settings.hosts)
+        .map_err(|e| format!("Hosts 格式错误：{e}"))?;
+    if !hosts.is_empty() {
+        let mut hosts_map = map
+            .get("hosts")
+            .and_then(Value::as_mapping)
+            .cloned()
+            .unwrap_or_default();
+        for (domain, address) in hosts {
+            hosts_map.insert(domain.into(), Value::from(address));
+        }
+        map.insert("hosts".into(), Value::Mapping(hosts_map));
+    }
 
     let has_rules = map
         .get("rules")

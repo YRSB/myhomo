@@ -7,7 +7,7 @@
 #
 # 用法：
 #   ./scripts/package-arch.sh
-#   MYHOMO_VERSION=0.1.6 ./scripts/package-arch.sh
+#   MYHOMO_VERSION=0.1.7 ./scripts/package-arch.sh
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

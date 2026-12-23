@@ -175,7 +175,7 @@ pub fn parse_policy_entries(text: &str) -> Result<Vec<(String, String)>, String>
     Ok(entries)
 }
 
-/// 拆分 `域名=地址` 形式的 Hosts 覆盖，逐项校验格式。
+/// 拆分 `域名=地址` 形式的 Hosts 覆写，逐项校验格式。
 pub fn parse_hosts_entries(text: &str) -> Result<Vec<(String, String)>, String> {
     let mut entries = Vec::new();
     for (index, raw) in text
@@ -226,7 +226,7 @@ pub struct Settings {
     pub tun_dns_hijack: String,
     /// TUN UDP 超时（秒）。
     pub tun_udp_timeout: u32,
-    /// 覆盖订阅中的 DNS 设置。
+    /// 覆写订阅中的 DNS 设置。
     pub dns_override: bool,
     pub dns_enhanced_mode: DnsEnhancedMode,
     pub dns_nameserver: String,
@@ -254,7 +254,7 @@ pub struct Settings {
     pub dns_fallback_filter_domain: String,
     /// 追加系统 DNS（system://）到启用了 DNS 的 nameserver。
     pub append_system_dns: bool,
-    /// `域名=地址` 形式的 Hosts 覆盖，分号或换行分隔。
+    /// `域名=地址` 形式的 Hosts 覆写，分号或换行分隔。
     pub hosts: String,
     /// 全局 User-Agent；留空使用默认值。
     pub user_agent: String,

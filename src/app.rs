@@ -2823,9 +2823,9 @@ impl Myhomo {
         }
         self.settings.dns_override = on;
         self.reload_kernel_setting(if on {
-            "DNS 覆盖已开启"
+            "DNS 覆写已开启"
         } else {
-            "DNS 覆盖已关闭"
+            "DNS 覆写已关闭"
         });
     }
 
@@ -3103,7 +3103,7 @@ impl Myhomo {
         self.settings.dns_fallback_filter_ipcidr = ipcidr;
         self.settings.dns_fallback_filter_domain = domain;
         self.dns_error = None;
-        self.reload_kernel_setting("DNS 覆盖设置已保存");
+        self.reload_kernel_setting("DNS 覆写设置已保存");
         cx.notify();
     }
 

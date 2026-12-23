@@ -64,7 +64,7 @@ impl Myhomo {
             match pane {
                 SettingsPane::Kernel => "内核启停、端口与启动项",
                 SettingsPane::System => "系统代理与 TUN 模式",
-                SettingsPane::Dns => "DNS 与 Fake-IP 覆盖",
+                SettingsPane::Dns => "DNS 与 Fake-IP 覆写",
                 SettingsPane::Appearance => "主题、配色与编辑器",
                 SettingsPane::About => "版本、更新与备份",
             }
@@ -1357,7 +1357,6 @@ impl Myhomo {
             .options(DNS_MODES.iter().map(|(_, label)| *label))
             .selected(Some(mode_index))
             .open(self.dns_mode_open)
-            .disabled(!self.settings.dns_override)
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
                 this.dns_mode_open = *open;
                 cx.notify();
@@ -1380,7 +1379,6 @@ impl Myhomo {
                 .options(DNS_FILTER_MODES.iter().map(|(_, label)| *label))
                 .selected(Some(filter_mode_index))
                 .open(self.dns_filter_mode_open)
-                .disabled(!self.settings.dns_override)
                 .on_open_change(cx.listener(|this, open: &bool, _, cx| {
                     this.dns_filter_mode_open = *open;
                     cx.notify();
@@ -1405,7 +1403,6 @@ impl Myhomo {
             .options(DNS_CACHE_ALGORITHMS.iter().map(|(_, label)| *label))
             .selected(Some(cache_index))
             .open(self.dns_cache_algorithm_open)
-            .disabled(!self.settings.dns_override)
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
                 this.dns_cache_algorithm_open = *open;
                 cx.notify();
@@ -1578,25 +1575,25 @@ impl Myhomo {
             TextField::new("dns-hosts", &self.hosts_input)
                 .variant(TextFieldVariant::Outlined)
                 .density(TextFieldDensity::Compact)
-                .label("Hosts 覆盖")
+                .label("Hosts 覆写")
                 .supporting_text("域名=地址，分号分隔，例如 example.com=1.2.3.4")
                 .w_full(),
         );
         let save = material_button("save-dns-override", ButtonVariant::Filled)
             .button_size(ButtonSize::Small)
             .icon(icon("save", 18., ColorRole::ON_PRIMARY))
-            .label("保存 DNS 覆盖")
+            .label("保存 DNS 覆写")
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.save_dns_override(cx);
             }));
-        let override_section = section("DNS 覆盖")
+        let override_section = section("DNS 覆写")
             .child(group(vec![
                 setting_row(
                     "dns",
-                    "启用 DNS 覆盖",
+                    "启用 DNS 覆写",
                     None,
                     Some(
-                        MaterialSwitch::new("sw-dns-override", "启用 DNS 覆盖")
+                        MaterialSwitch::new("sw-dns-override", "启用 DNS 覆写")
                             .icons(SwitchIcons::Both)
                             .checked(self.settings.dns_override)
                             .on_change(cx.listener(|this, on: &bool, _, cx| {
@@ -1625,7 +1622,7 @@ impl Myhomo {
                     Some(cache_select.into_any_element()),
                 ),
             ]))
-            .child(footnote("只写入运行时配置，不改动订阅原文。"));
+            .child(footnote("未启用时仅保存，启用后写入运行时配置，不改动订阅原文。"));
         let options_section = section("DNS 选项").child(group(vec![
             setting_row(
                 "dns",
@@ -1747,7 +1744,7 @@ impl Myhomo {
         let mut hosts_section = section("Hosts 与系统 DNS").child(group(vec![
             setting_row_stacked(
                 "dns",
-                "Hosts 覆盖",
+                "Hosts 覆写",
                 Some("合并到运行时 hosts，不改动订阅原文".into()),
                 div()
                     .flex()

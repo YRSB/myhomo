@@ -6,6 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use yaml_serde::{Mapping, Value};
 
+use super::hotkeys::HotkeyBinding;
+
 pub use super::build_info::{
     EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION, bundled_kernel_size, data_dir,
     kernel_platform_label, kernel_sidecar_filename,
@@ -277,6 +279,8 @@ pub struct Settings {
     /// 点击关闭按钮与 Alt+F4 时隐藏到托盘；关闭后从托盘菜单退出。
     pub close_to_tray: bool,
     pub hotkeys_enabled: bool,
+    #[serde(default = "default_hotkey_bindings")]
+    pub hotkey_bindings: Vec<HotkeyBinding>,
     pub check_updates_on_startup: bool,
     /// 上次检查应用更新的时间（Unix 秒）；自动检查按此限制为每天最多一次。
     pub last_update_check: u64,
@@ -374,6 +378,7 @@ impl Default for Settings {
             silent_launch: false,
             close_to_tray: true,
             hotkeys_enabled: false,
+            hotkey_bindings: default_hotkey_bindings(),
             check_updates_on_startup: true,
             last_update_check: 0,
             editor_line_wrap: true,
@@ -423,6 +428,10 @@ pub struct Profile {
 
 fn default_auto_update_hours() -> u32 {
     24
+}
+
+fn default_hotkey_bindings() -> Vec<HotkeyBinding> {
+    super::hotkeys::default_bindings()
 }
 
 impl Profile {
@@ -526,10 +535,12 @@ fn now_millis() -> u128 {
 }
 
 pub fn load_settings(data_dir: &Path) -> Settings {
-    fs::read_to_string(data_dir.join("settings.json"))
+    let mut settings: Settings = fs::read_to_string(data_dir.join("settings.json"))
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    settings.hotkey_bindings = super::hotkeys::normalize_bindings(&settings.hotkey_bindings);
+    settings
 }
 
 pub fn save_settings(data_dir: &Path, settings: &Settings) -> Result<(), String> {

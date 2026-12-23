@@ -559,6 +559,10 @@ pub struct Myhomo {
     pub(crate) settings_pane_open: bool,
     /// The pane, if any, whose scroll position the page last showed.
     pub(crate) pane_shown: Option<SettingsPane>,
+    pub(crate) hotkey_capture: Option<hotkeys::HotkeyAction>,
+    pub(crate) hotkey_error: Option<String>,
+    pub(crate) hotkey_focus: FocusHandle,
+    hotkey_focus_pending: bool,
     pub(crate) scrolls: Scrolls,
     /// The floating rail, which holds the focus while it is open.
     rail_focus: FocusHandle,
@@ -963,6 +967,10 @@ impl Myhomo {
             settings_pane: SettingsPane::Kernel,
             settings_pane_open: false,
             pane_shown: None,
+            hotkey_capture: None,
+            hotkey_error: None,
+            hotkey_focus: cx.focus_handle(),
+            hotkey_focus_pending: false,
             scrolls: Scrolls::default(),
             rail_focus: cx.focus_handle(),
             window_geom_dirty: false,
@@ -1023,7 +1031,10 @@ impl Myhomo {
             crate::backend::tray::hide_window(window);
         }
 
-        let hotkey_events = hotkeys::start(this.settings.hotkeys_enabled);
+        let hotkey_events = hotkeys::start(
+            this.settings.hotkeys_enabled,
+            &this.settings.hotkey_bindings,
+        );
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(action) = hotkey_events.recv().await {
                 match action {
@@ -1063,6 +1074,36 @@ impl Myhomo {
                             break;
                         }
                     }
+                    hotkeys::HotkeyAction::RuleMode
+                    | hotkeys::HotkeyAction::GlobalMode
+                    | hotkeys::HotkeyAction::DirectMode => {
+                        if this
+                            .update(cx, |this, cx| {
+                                let mode = match action {
+                                    hotkeys::HotkeyAction::RuleMode => "rule",
+                                    hotkeys::HotkeyAction::GlobalMode => "global",
+                                    _ => "direct",
+                                };
+                                this.set_mode(mode);
+                                this.show_snackbar(format!("已切换到{}模式", mode_label(mode)));
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    hotkeys::HotkeyAction::ToggleTun => {
+                        if this
+                            .update(cx, |this, cx| {
+                                this.set_tun(!this.settings.tun, cx);
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
                     hotkeys::HotkeyAction::TestAll => {
                         if this
                             .update(cx, |this, cx| this.test_all_groups(cx))
@@ -1070,6 +1111,45 @@ impl Myhomo {
                         {
                             break;
                         }
+                    }
+                    hotkeys::HotkeyAction::UpdateProfiles => {
+                        if this
+                            .update(cx, |this, cx| {
+                                let index = this
+                                    .settings
+                                    .selected_profile
+                                    .as_deref()
+                                    .and_then(|id| {
+                                        this.profiles.iter().position(|profile| profile.id == id)
+                                    });
+                                let Some(index) = index else {
+                                    this.show_snackbar("未选择订阅");
+                                    cx.notify();
+                                    return;
+                                };
+                                if this.profiles[index].is_local() {
+                                    this.show_snackbar("当前选择的是本地配置，无法更新订阅");
+                                    cx.notify();
+                                    return;
+                                }
+                                this.update_profile(index);
+                                this.show_snackbar("正在更新订阅…");
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    hotkeys::HotkeyAction::Exit => {
+                        let _ = cx.update(|window, app| {
+                            let _ = this.update(app, |this, cx| {
+                                this.remember_window_bounds(window, cx, true);
+                                this.persist_settings();
+                            });
+                            app.quit();
+                        });
+                        break;
                     }
                 }
             }
@@ -1295,6 +1375,9 @@ impl Myhomo {
     pub(crate) fn go(&mut self, page: &'static str, cx: &mut Context<Self>) {
         if !PAGES.iter().any(|p| p.id == page) {
             return;
+        }
+        if self.hotkey_capture.is_some() {
+            self.cancel_hotkey_capture(cx);
         }
         self.page = page;
         if page != "groups" {
@@ -2533,7 +2616,7 @@ impl Myhomo {
         if self.settings.hotkeys_enabled == on {
             return;
         }
-        match hotkeys::set_enabled(on) {
+        match hotkeys::apply(on, &self.settings.hotkey_bindings) {
             Ok(()) => {
                 self.settings.hotkeys_enabled = on;
                 self.persist_settings();
@@ -2772,6 +2855,118 @@ impl Myhomo {
         }
         self.settings.user_agent = user_agent;
         self.reload_kernel_setting("User-Agent 已保存");
+        cx.notify();
+    }
+
+    pub(crate) fn begin_hotkey_capture(
+        &mut self,
+        action: hotkeys::HotkeyAction,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.hotkeys_enabled {
+            let _ = hotkeys::apply(false, &self.settings.hotkey_bindings);
+        }
+        self.hotkey_capture = Some(action);
+        self.hotkey_error = None;
+        self.hotkey_focus_pending = true;
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_hotkey_capture(&mut self, cx: &mut Context<Self>) {
+        if self.hotkey_capture.is_some()
+            && self.settings.hotkeys_enabled
+        {
+            let _ = hotkeys::apply(true, &self.settings.hotkey_bindings);
+        }
+        self.hotkey_capture = None;
+        self.hotkey_error = None;
+        cx.notify();
+    }
+
+    pub(crate) fn clear_hotkey(
+        &mut self,
+        action: hotkeys::HotkeyAction,
+        cx: &mut Context<Self>,
+    ) {
+        let mut bindings = hotkeys::normalize_bindings(&self.settings.hotkey_bindings);
+        for binding in &mut bindings {
+            if binding.action == action {
+                *binding = hotkeys::HotkeyBinding::unbound(action);
+            }
+        }
+        self.apply_hotkey_bindings(
+            bindings,
+            Some(format!("已清除「{}」的快捷键", action.label())),
+            cx,
+        );
+    }
+
+    pub(crate) fn capture_hotkey(
+        &mut self,
+        action: hotkeys::HotkeyAction,
+        control: bool,
+        alt: bool,
+        shift: bool,
+        platform: bool,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = hotkeys::normalize_key(key) else {
+            self.hotkey_error = Some("不支持的按键；支持 A–Z、0–9、F1–F12".into());
+            cx.notify();
+            return;
+        };
+        let binding = hotkeys::HotkeyBinding {
+            action,
+            control,
+            alt,
+            shift,
+            platform,
+            key,
+        };
+        let mut bindings = hotkeys::normalize_bindings(&self.settings.hotkey_bindings);
+        if let Err(error) = hotkeys::validate_new_binding(&bindings, &binding) {
+            self.hotkey_error = Some(error);
+            cx.notify();
+            return;
+        }
+        for item in &mut bindings {
+            if item.action == action {
+                *item = binding.clone();
+            }
+        }
+        self.apply_hotkey_bindings(
+            bindings,
+            Some(format!("{} 已设置为 {}", action.label(), binding.label())),
+            cx,
+        );
+    }
+
+    pub(crate) fn reset_hotkeys(&mut self, cx: &mut Context<Self>) {
+        self.apply_hotkey_bindings(
+            hotkeys::default_bindings(),
+            Some("快捷键已恢复默认".into()),
+            cx,
+        );
+    }
+
+    fn apply_hotkey_bindings(
+        &mut self,
+        bindings: Vec<hotkeys::HotkeyBinding>,
+        message: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings.hotkey_bindings = hotkeys::normalize_bindings(&bindings);
+        self.hotkey_capture = None;
+        self.hotkey_error = None;
+        self.persist_settings();
+        if self.settings.hotkeys_enabled
+            && let Err(error) = hotkeys::apply(true, &self.settings.hotkey_bindings)
+        {
+            self.show_snackbar(format!("应用快捷键失败：{error}"));
+        } else if let Some(message) = message {
+            self.show_snackbar(message);
+        }
         cx.notify();
     }
 
@@ -3043,7 +3238,7 @@ impl Myhomo {
         );
     }
 
-    pub(crate) fn set_tun(&mut self, on: bool, cx: &mut Context<Self>, _window: &mut Window) {
+    pub(crate) fn set_tun(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.settings.tun == on {
             return;
         }
@@ -3293,7 +3488,12 @@ impl Myhomo {
                 self.show_snackbar(format!("备份已恢复，但关闭系统代理失败：{error}"));
             }
         }
-        let _ = hotkeys::set_enabled(self.settings.hotkeys_enabled);
+        self.settings.hotkey_bindings =
+            hotkeys::normalize_bindings(&self.settings.hotkey_bindings);
+        let _ = hotkeys::apply(
+            self.settings.hotkeys_enabled,
+            &self.settings.hotkey_bindings,
+        );
         self.prepare_theme(window, cx);
         self.proxies.clear();
         self.proxies_loaded = false;
@@ -5018,6 +5218,13 @@ impl Render for Myhomo {
             - self.rail_extra(f32::from(viewport.width))
             - PANE_MARGIN;
         self.height = f32::from(viewport.height) - TITLE_BAR_HEIGHT - PANE_MARGIN;
+        if self.hotkey_focus_pending {
+            self.hotkey_focus_pending = false;
+            let focus = self.hotkey_focus.clone();
+            window.on_next_frame(move |window, cx| {
+                window.focus(&focus, cx);
+            });
+        }
         if self.import_focus {
             // The dialog moves the focus to its own surface on the frame it
             // opens; the field takes it back on the next one.

@@ -9,7 +9,7 @@ use crate::backend::config::{
     EDITOR_FONT_SIZES, EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION, kernel_platform_label,
 };
 use crate::backend::helper;
-use crate::backend::hotkeys::HOTKEY_HELP;
+use crate::backend::hotkeys;
 use crate::backend::update::RELEASES_URL;
 use crate::ui::*;
 
@@ -81,6 +81,9 @@ impl Myhomo {
                 ))
                 .selected(two_panes && self.settings_pane == pane)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if this.hotkey_capture.is_some() {
+                        this.cancel_hotkey_capture(cx);
+                    }
                     this.settings_pane = pane;
                     this.settings_pane_open = true;
                     cx.notify();
@@ -140,6 +143,9 @@ impl Myhomo {
                 .child(
                     IconButton::new("settings-back", symbol("arrow_back", false), "返回设置")
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            if this.hotkey_capture.is_some() {
+                                this.cancel_hotkey_capture(cx);
+                            }
                             this.settings_pane_open = false;
                             cx.notify();
                         })),
@@ -961,8 +967,8 @@ impl Myhomo {
                         .icons(SwitchIcons::Both)
                         .checked(self.settings.tun)
                         .disabled(tun_switch_disabled)
-                        .on_change(cx.listener(|this, on: &bool, window, cx| {
-                            this.set_tun(*on, cx, window);
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_tun(*on, cx);
                             cx.notify();
                         }))
                         .into_any_element(),
@@ -1187,10 +1193,10 @@ impl Myhomo {
             ));
         }
 
-        let hotkeys_section = section("全局快捷键").child(group(vec![setting_row(
+        let mut hotkey_rows = vec![setting_row(
             "keyboard",
             "启用全局快捷键",
-            Some(HOTKEY_HELP.into()),
+            Some("逐个动作配置；需要开启总开关后生效".into()),
             Some(
                 MaterialSwitch::new("sw-hotkeys", "启用全局快捷键")
                     .icons(SwitchIcons::Both)
@@ -1201,7 +1207,103 @@ impl Myhomo {
                     }))
                     .into_any_element(),
             ),
-        )]));
+        )];
+        for binding in hotkeys::normalize_bindings(&self.settings.hotkey_bindings) {
+            let action = binding.action;
+            let bound = binding.is_bound();
+            let edit = material_button(("edit-hotkey", action.id()), ButtonVariant::Tonal)
+                .button_size(ButtonSize::Small)
+                .icon(icon("edit", 18., ColorRole::PRIMARY))
+                .label(if bound { "修改" } else { "设置" })
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.begin_hotkey_capture(action, cx);
+                }));
+            let mut controls = div().flex().items_center().gap(rem(4.)).child(edit);
+            if bound {
+                controls = controls.child(
+                    material_button(("clear-hotkey", action.id()), ButtonVariant::Text)
+                        .button_size(ButtonSize::Small)
+                        .label("清除")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.clear_hotkey(action, cx);
+                        })),
+                );
+            }
+            hotkey_rows.push(setting_row(
+                "keyboard",
+                action.label(),
+                Some(binding.label().into()),
+                Some(controls.into_any_element()),
+            ));
+        }
+        hotkey_rows.push(setting_row(
+            "restart_alt",
+            "恢复默认快捷键",
+            Some("恢复 Ctrl+Alt+Shift 的默认组合".into()),
+            Some(
+                material_button("reset-hotkeys", ButtonVariant::Text)
+                    .button_size(ButtonSize::Small)
+                    .label("恢复默认")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.reset_hotkeys(cx);
+                    }))
+                    .into_any_element(),
+            ),
+        ));
+        let mut hotkeys_section = section("全局快捷键").child(group(hotkey_rows));
+        if let Some(action) = self.hotkey_capture {
+            let capture = div()
+                .id("hotkey-capture-card")
+                .track_focus(&self.hotkey_focus)
+                .flex()
+                .flex_col()
+                .gap(rem(8.))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                    let key = event.keystroke.key.clone();
+                    if key == "escape" {
+                        this.cancel_hotkey_capture(cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    let Some(key) = hotkeys::normalize_key(&key) else {
+                        return;
+                    };
+                    let modifiers = event.keystroke.modifiers;
+                    if !(modifiers.control
+                        || modifiers.alt
+                        || modifiers.shift
+                        || modifiers.platform)
+                    {
+                        this.hotkey_error =
+                            Some("至少按下一个修饰键（Ctrl、Alt、Shift 或 Win/Super）".into());
+                        cx.notify();
+                        cx.stop_propagation();
+                        return;
+                    }
+                    this.capture_hotkey(
+                        action,
+                        modifiers.control,
+                        modifiers.alt,
+                        modifiers.shift,
+                        modifiers.platform,
+                        &key,
+                        cx,
+                    );
+                    cx.stop_propagation();
+                }))
+                .child(notice_banner(
+                    "hotkey-capture-banner",
+                    NoticeKind::Info,
+                    format!(
+                        "正在设置「{}」快捷键：请按下包含修饰键的组合，Esc 取消。",
+                        action.label()
+                    ),
+                ))
+                .when_some(self.hotkey_error.clone(), |d, error| {
+                    d.child(notice_banner("hotkey-error", NoticeKind::Danger, error))
+                });
+            hotkeys_section = hotkeys_section.child(capture);
+        }
         vec![
             proxy_section.into_any_element(),
             tun_section.into_any_element(),

@@ -61,6 +61,17 @@ string_enum!(DnsEnhancedMode {
     RedirHost => "redir-host",
 } default FakeIp);
 
+string_enum!(DnsCacheAlgorithm {
+    Lru => "lru",
+    Arc => "arc",
+} default Lru);
+
+string_enum!(DnsFakeIpFilterMode {
+    Blacklist => "blacklist",
+    Whitelist => "whitelist",
+    Rule => "rule",
+} default Blacklist);
+
 string_enum!(GroupView {
     List => "list",
     Tab => "tab",
@@ -114,6 +125,27 @@ pub fn split_list(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// 拆分 `域名=服务器` 形式的 DNS 策略映射，逐项校验格式。
+pub fn parse_policy_entries(text: &str) -> Result<Vec<(String, String)>, String> {
+    let mut entries = Vec::new();
+    for (index, raw) in text
+        .split(|c: char| c == '\n' || c == '\r' || c == ';' || c == ',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .enumerate()
+    {
+        let Some((domain, server)) = raw.split_once('=') else {
+            return Err(format!("第 {} 项应为 域名=服务器：{raw}", index + 1));
+        };
+        let (domain, server) = (domain.trim(), server.trim());
+        if domain.is_empty() || server.is_empty() {
+            return Err(format!("第 {} 项应为 域名=服务器：{raw}", index + 1));
+        }
+        entries.push((domain.to_string(), server.to_string()));
+    }
+    Ok(entries)
+}
+
 /// 持久化的应用设置。所有字段都有默认值，旧版本设置文件缺字段时按默认补齐。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -146,6 +178,24 @@ pub struct Settings {
     pub dns_proxy_server_nameserver: String,
     pub dns_fake_ip_range: String,
     pub dns_fake_ip_filter: String,
+    pub dns_default_nameserver: String,
+    /// `域名=服务器` 形式的 nameserver-policy，分号或换行分隔。
+    pub dns_nameserver_policy: String,
+    pub dns_fake_ip_range6: String,
+    pub dns_fake_ip_filter_mode: DnsFakeIpFilterMode,
+    pub dns_fake_ip_ttl: u32,
+    pub dns_use_hosts: bool,
+    pub dns_use_system_hosts: bool,
+    pub dns_respect_rules: bool,
+    pub dns_prefer_h3: bool,
+    pub dns_cache_algorithm: DnsCacheAlgorithm,
+    pub dns_cache_max_size: u32,
+    pub dns_ipv6_timeout: u32,
+    pub dns_fallback_filter_geoip: bool,
+    pub dns_fallback_filter_geoip_code: String,
+    pub dns_fallback_filter_geosite: String,
+    pub dns_fallback_filter_ipcidr: String,
+    pub dns_fallback_filter_domain: String,
     pub system_proxy: bool,
     /// 系统代理排除的地址，分号/换行分隔。
     pub system_proxy_bypass: String,
@@ -221,6 +271,23 @@ impl Default for Settings {
             dns_proxy_server_nameserver: String::new(),
             dns_fake_ip_range: "198.18.0.1/16".into(),
             dns_fake_ip_filter: String::new(),
+            dns_default_nameserver: String::new(),
+            dns_nameserver_policy: String::new(),
+            dns_fake_ip_range6: String::new(),
+            dns_fake_ip_filter_mode: DnsFakeIpFilterMode::Blacklist,
+            dns_fake_ip_ttl: 1,
+            dns_use_hosts: true,
+            dns_use_system_hosts: true,
+            dns_respect_rules: false,
+            dns_prefer_h3: false,
+            dns_cache_algorithm: DnsCacheAlgorithm::Lru,
+            dns_cache_max_size: 4096,
+            dns_ipv6_timeout: 100,
+            dns_fallback_filter_geoip: false,
+            dns_fallback_filter_geoip_code: String::new(),
+            dns_fallback_filter_geosite: String::new(),
+            dns_fallback_filter_ipcidr: String::new(),
+            dns_fallback_filter_domain: String::new(),
             system_proxy: false,
             system_proxy_bypass: DEFAULT_PROXY_BYPASS.into(),
             test_url: DEFAULT_TEST_URL.into(),
@@ -843,6 +910,82 @@ pub fn write_runtime_config(
             &settings.dns_proxy_server_nameserver,
         );
         set_list("fake-ip-filter", &settings.dns_fake_ip_filter);
+        set_list("default-nameserver", &settings.dns_default_nameserver);
+        let policy = parse_policy_entries(&settings.dns_nameserver_policy)
+            .map_err(|e| format!("nameserver-policy 格式错误：{e}"))?;
+        if !policy.is_empty() {
+            let mut policy_map = Mapping::new();
+            for (domain, server) in policy {
+                policy_map.insert(domain.into(), Value::from(server));
+            }
+            dns_map.insert("nameserver-policy".into(), Value::Mapping(policy_map));
+        }
+        let range6 = settings.dns_fake_ip_range6.trim();
+        if !range6.is_empty() {
+            dns_map.insert("fake-ip-range6".into(), Value::from(range6));
+        }
+        dns_map.insert(
+            "fake-ip-filter-mode".into(),
+            Value::from(settings.dns_fake_ip_filter_mode.as_str()),
+        );
+        dns_map.insert("fake-ip-ttl".into(), Value::from(settings.dns_fake_ip_ttl));
+        dns_map.insert("use-hosts".into(), Value::from(settings.dns_use_hosts));
+        dns_map.insert(
+            "use-system-hosts".into(),
+            Value::from(settings.dns_use_system_hosts),
+        );
+        dns_map.insert("respect-rules".into(), Value::from(settings.dns_respect_rules));
+        dns_map.insert("prefer-h3".into(), Value::from(settings.dns_prefer_h3));
+        dns_map.insert(
+            "cache-algorithm".into(),
+            Value::from(settings.dns_cache_algorithm.as_str()),
+        );
+        dns_map.insert(
+            "cache-max-size".into(),
+            Value::from(settings.dns_cache_max_size),
+        );
+        dns_map.insert(
+            "ipv6-timeout".into(),
+            Value::from(settings.dns_ipv6_timeout),
+        );
+        let geosite = split_list(&settings.dns_fallback_filter_geosite);
+        let ipcidr = split_list(&settings.dns_fallback_filter_ipcidr);
+        let domain = split_list(&settings.dns_fallback_filter_domain);
+        let geoip_code = settings.dns_fallback_filter_geoip_code.trim();
+        if settings.dns_fallback_filter_geoip
+            || !geoip_code.is_empty()
+            || !geosite.is_empty()
+            || !ipcidr.is_empty()
+            || !domain.is_empty()
+        {
+            let mut ff = Mapping::new();
+            ff.insert(
+                "geoip".into(),
+                Value::from(settings.dns_fallback_filter_geoip),
+            );
+            if !geoip_code.is_empty() {
+                ff.insert("geoip-code".into(), Value::from(geoip_code));
+            }
+            if !geosite.is_empty() {
+                ff.insert(
+                    "geosite".into(),
+                    Value::Sequence(geosite.into_iter().map(Value::from).collect()),
+                );
+            }
+            if !ipcidr.is_empty() {
+                ff.insert(
+                    "ipcidr".into(),
+                    Value::Sequence(ipcidr.into_iter().map(Value::from).collect()),
+                );
+            }
+            if !domain.is_empty() {
+                ff.insert(
+                    "domain".into(),
+                    Value::Sequence(domain.into_iter().map(Value::from).collect()),
+                );
+            }
+            dns_map.insert("fallback-filter".into(), Value::Mapping(ff));
+        }
         map.insert("dns".into(), Value::Mapping(dns_map));
     }
 

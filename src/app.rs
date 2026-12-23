@@ -19,10 +19,11 @@ use crate::backend::api::{
 };
 use crate::backend::autolaunch;
 use crate::backend::config::{
-    BackupFile, ConnsSort, DEFAULT_DELAY_TIMEOUT_MS, DEFAULT_TEST_URL, DnsEnhancedMode,
-    EDITOR_FONT_SIZES, Profile, Settings, apply_backup, backup_json, data_dir, download_profile,
-    import_local_profile as import_local_file, load_profiles, load_settings, parse_backup,
-    save_profile_text, save_profiles, save_settings, split_list,
+    BackupFile, ConnsSort, DEFAULT_DELAY_TIMEOUT_MS, DEFAULT_TEST_URL, DnsCacheAlgorithm,
+    DnsEnhancedMode, DnsFakeIpFilterMode, EDITOR_FONT_SIZES, Profile, Settings, apply_backup,
+    backup_json, data_dir, download_profile, import_local_profile as import_local_file,
+    load_profiles, load_settings, parse_backup, parse_policy_entries, save_profile_text,
+    save_profiles, save_settings, split_list,
 };
 use crate::backend::file_dialog;
 use crate::backend::helper;
@@ -158,6 +159,17 @@ pub(crate) const LOG_LEVELS: [(&str, &str); 5] = [
 pub(crate) const DNS_MODES: [(DnsEnhancedMode, &str); 2] = [
     (DnsEnhancedMode::FakeIp, "Fake-IP"),
     (DnsEnhancedMode::RedirHost, "Redir-Host"),
+];
+
+pub(crate) const DNS_FILTER_MODES: [(DnsFakeIpFilterMode, &str); 3] = [
+    (DnsFakeIpFilterMode::Blacklist, "黑名单"),
+    (DnsFakeIpFilterMode::Whitelist, "白名单"),
+    (DnsFakeIpFilterMode::Rule, "规则"),
+];
+
+pub(crate) const DNS_CACHE_ALGORITHMS: [(DnsCacheAlgorithm, &str); 2] = [
+    (DnsCacheAlgorithm::Lru, "LRU"),
+    (DnsCacheAlgorithm::Arc, "ARC"),
 ];
 
 /// 内核列出的代理组类型。
@@ -381,11 +393,23 @@ pub struct Myhomo {
     pub(crate) tun_exclude_input: Entity<InputState>,
     pub(crate) tun_error: Option<String>,
     pub(crate) dns_mode_open: bool,
+    pub(crate) dns_filter_mode_open: bool,
+    pub(crate) dns_cache_algorithm_open: bool,
     pub(crate) dns_nameserver_input: Entity<InputState>,
     pub(crate) dns_fallback_input: Entity<InputState>,
     pub(crate) dns_proxy_ns_input: Entity<InputState>,
     pub(crate) dns_fake_ip_range_input: Entity<InputState>,
     pub(crate) dns_fake_ip_filter_input: Entity<InputState>,
+    pub(crate) dns_default_nameserver_input: Entity<InputState>,
+    pub(crate) dns_nameserver_policy_input: Entity<InputState>,
+    pub(crate) dns_fake_ip_range6_input: Entity<InputState>,
+    pub(crate) dns_fake_ip_ttl_input: Entity<InputState>,
+    pub(crate) dns_cache_max_size_input: Entity<InputState>,
+    pub(crate) dns_ipv6_timeout_input: Entity<InputState>,
+    pub(crate) dns_geoip_code_input: Entity<InputState>,
+    pub(crate) dns_fallback_geosite_input: Entity<InputState>,
+    pub(crate) dns_fallback_ipcidr_input: Entity<InputState>,
+    pub(crate) dns_fallback_domain_input: Entity<InputState>,
     pub(crate) dns_error: Option<String>,
     /// 订阅自动更新设置对话框：正在编辑的订阅 id、草稿开关与间隔输入框。
     pub(crate) auto_update_dialog: Option<String>,
@@ -628,6 +652,38 @@ impl Myhomo {
         let dns_fake_ip_filter_input = cx.new(|cx| {
             InputState::new(window, cx).default_value(settings.dns_fake_ip_filter.clone())
         });
+        let dns_default_nameserver_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.dns_default_nameserver.clone())
+        });
+        let dns_nameserver_policy_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.dns_nameserver_policy.clone())
+        });
+        let dns_fake_ip_range6_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.dns_fake_ip_range6.clone())
+        });
+        let dns_fake_ip_ttl_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.dns_fake_ip_ttl.to_string())
+        });
+        let dns_cache_max_size_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.dns_cache_max_size.to_string())
+        });
+        let dns_ipv6_timeout_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.dns_ipv6_timeout.to_string())
+        });
+        let dns_geoip_code_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(settings.dns_fallback_filter_geoip_code.clone())
+        });
+        let dns_fallback_geosite_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(settings.dns_fallback_filter_geosite.clone())
+        });
+        let dns_fallback_ipcidr_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.dns_fallback_filter_ipcidr.clone())
+        });
+        let dns_fallback_domain_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.dns_fallback_filter_domain.clone())
+        });
         let auto_update_hours_input = cx.new(|cx| {
             InputState::new(window, cx).default_value("24")
         });
@@ -759,11 +815,23 @@ impl Myhomo {
             tun_exclude_input,
             tun_error: None,
             dns_mode_open: false,
+            dns_filter_mode_open: false,
+            dns_cache_algorithm_open: false,
             dns_nameserver_input,
             dns_fallback_input,
             dns_proxy_ns_input,
             dns_fake_ip_range_input,
             dns_fake_ip_filter_input,
+            dns_default_nameserver_input,
+            dns_nameserver_policy_input,
+            dns_fake_ip_range6_input,
+            dns_fake_ip_ttl_input,
+            dns_cache_max_size_input,
+            dns_ipv6_timeout_input,
+            dns_geoip_code_input,
+            dns_fallback_geosite_input,
+            dns_fallback_ipcidr_input,
+            dns_fallback_domain_input,
             dns_error: None,
             auto_update_dialog: None,
             auto_update_enabled: false,
@@ -2265,7 +2333,7 @@ impl Myhomo {
     }
 
     /// 保存并让运行中的内核重载完整配置；未运行时下次启动生效。
-    fn reload_kernel_setting(&mut self, message: &str) {
+    pub(crate) fn reload_kernel_setting(&mut self, message: &str) {
         self.persist_settings();
         if self.kernel_running {
             self.core
@@ -2589,9 +2657,75 @@ impl Myhomo {
             .value()
             .trim()
             .to_string();
+        let default_nameserver = self
+            .dns_default_nameserver_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let nameserver_policy = self
+            .dns_nameserver_policy_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let fake_range6 = self
+            .dns_fake_ip_range6_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let fake_ttl_raw = self.dns_fake_ip_ttl_input.read(cx).value().trim().to_string();
+        let cache_max_raw = self
+            .dns_cache_max_size_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let ipv6_timeout_raw = self
+            .dns_ipv6_timeout_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let geoip_code = self.dns_geoip_code_input.read(cx).value().trim().to_string();
+        let geosite = self.dns_fallback_geosite_input.read(cx).value().trim().to_string();
+        let ipcidr = self.dns_fallback_ipcidr_input.read(cx).value().trim().to_string();
+        let domain = self.dns_fallback_domain_input.read(cx).value().trim().to_string();
+        let mut failure: Option<String> = None;
         if !fake_range.is_empty() && !valid_cidr(&fake_range) {
-            self.dns_error = Some("Fake-IP 范围不是有效的 CIDR，例如 198.18.0.1/16".into());
-            self.show_snackbar("Fake-IP 范围不是有效的 CIDR");
+            failure = Some("Fake-IP 范围不是有效的 CIDR，例如 198.18.0.1/16".into());
+        } else if !fake_range6.is_empty() && !valid_cidr(&fake_range6) {
+            failure = Some("Fake-IP IPv6 范围不是有效的 CIDR，例如 fdfe:dcba:9876::1/64".into());
+        } else if let Err(error) = parse_policy_entries(&nameserver_policy) {
+            failure = Some(format!("nameserver-policy 格式错误：{error}"));
+        } else if !ipcidr.is_empty()
+            && let Some(bad) = split_list(&ipcidr).iter().find(|item| !valid_cidr(item))
+        {
+            failure = Some(format!("fallback-filter.ipcidr 不是有效的 CIDR：{bad}"));
+        }
+        let fake_ttl = fake_ttl_raw
+            .parse::<u32>()
+            .ok()
+            .filter(|value| *value <= 86_400);
+        let cache_max = cache_max_raw
+            .parse::<u32>()
+            .ok()
+            .filter(|value| (1..=1_000_000).contains(value));
+        let ipv6_timeout = ipv6_timeout_raw
+            .parse::<u32>()
+            .ok()
+            .filter(|value| (1..=60_000).contains(value));
+        if failure.is_none() && fake_ttl.is_none() {
+            failure = Some("Fake-IP TTL 必须是 0–86400 之间的整数（秒）".into());
+        } else if failure.is_none() && cache_max.is_none() {
+            failure = Some("DNS 缓存上限必须是 1–1000000 之间的整数".into());
+        } else if failure.is_none() && ipv6_timeout.is_none() {
+            failure = Some("IPv6 DNS 超时必须是 1–60000 之间的整数".into());
+        }
+        if let Some(message) = failure {
+            self.dns_error = Some(message.clone());
+            self.show_snackbar(message);
             cx.notify();
             return;
         }
@@ -2600,6 +2734,16 @@ impl Myhomo {
         self.settings.dns_proxy_server_nameserver = proxy_ns;
         self.settings.dns_fake_ip_range = fake_range;
         self.settings.dns_fake_ip_filter = fake_filter;
+        self.settings.dns_default_nameserver = default_nameserver;
+        self.settings.dns_nameserver_policy = nameserver_policy;
+        self.settings.dns_fake_ip_range6 = fake_range6;
+        self.settings.dns_fake_ip_ttl = fake_ttl.unwrap_or(1);
+        self.settings.dns_cache_max_size = cache_max.unwrap_or(4096);
+        self.settings.dns_ipv6_timeout = ipv6_timeout.unwrap_or(100);
+        self.settings.dns_fallback_filter_geoip_code = geoip_code;
+        self.settings.dns_fallback_filter_geosite = geosite;
+        self.settings.dns_fallback_filter_ipcidr = ipcidr;
+        self.settings.dns_fallback_filter_domain = domain;
         self.dns_error = None;
         self.reload_kernel_setting("DNS 覆盖设置已保存");
         cx.notify();
@@ -2652,6 +2796,46 @@ impl Myhomo {
             (
                 &self.dns_fake_ip_filter_input,
                 self.settings.dns_fake_ip_filter.clone(),
+            ),
+            (
+                &self.dns_default_nameserver_input,
+                self.settings.dns_default_nameserver.clone(),
+            ),
+            (
+                &self.dns_nameserver_policy_input,
+                self.settings.dns_nameserver_policy.clone(),
+            ),
+            (
+                &self.dns_fake_ip_range6_input,
+                self.settings.dns_fake_ip_range6.clone(),
+            ),
+            (
+                &self.dns_fake_ip_ttl_input,
+                self.settings.dns_fake_ip_ttl.to_string(),
+            ),
+            (
+                &self.dns_cache_max_size_input,
+                self.settings.dns_cache_max_size.to_string(),
+            ),
+            (
+                &self.dns_ipv6_timeout_input,
+                self.settings.dns_ipv6_timeout.to_string(),
+            ),
+            (
+                &self.dns_geoip_code_input,
+                self.settings.dns_fallback_filter_geoip_code.clone(),
+            ),
+            (
+                &self.dns_fallback_geosite_input,
+                self.settings.dns_fallback_filter_geosite.clone(),
+            ),
+            (
+                &self.dns_fallback_ipcidr_input,
+                self.settings.dns_fallback_filter_ipcidr.clone(),
+            ),
+            (
+                &self.dns_fallback_domain_input,
+                self.settings.dns_fallback_filter_domain.clone(),
             ),
             (
                 &self.logs_hide_query,

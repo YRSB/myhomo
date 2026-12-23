@@ -2456,55 +2456,34 @@ impl Myhomo {
     }
 
     /// 保存并在线 patch 运行中的内核；未运行时下次启动生效。
-    fn patch_kernel_setting(
-        &mut self,
-        patch: serde_json::Value,
-        message: &str,
-        failure: &'static str,
-    ) {
+    fn patch_kernel_setting(&mut self, patch: serde_json::Value, failure: &'static str) {
         self.persist_settings();
         if self.kernel_running {
             self.core.patch_config(patch, failure);
-            self.show_snackbar(message);
-        } else {
-            self.show_snackbar(format!("{message}，启动内核后生效"));
         }
     }
 
     /// 保存并让运行中的内核重载完整配置；未运行时下次启动生效。
-    pub(crate) fn reload_kernel_setting(&mut self, message: &str) {
+    pub(crate) fn reload_kernel_setting(&mut self) {
         self.persist_settings();
         if self.kernel_running {
             self.core
                 .reload_config(self.settings.clone(), self.selected_profile());
-            self.show_snackbar(format!("{message}，正在重新加载配置…"));
-        } else {
-            self.show_snackbar(format!("{message}，启动内核后生效"));
         }
     }
 
     /// TUN 参数只能在 TUN 运行时通过重载应用。
-    fn reload_tun_setting(&mut self, message: &str) {
+    fn reload_tun_setting(&mut self) {
         self.persist_settings();
         if self.kernel_running && self.settings.tun {
             self.core
                 .reload_config(self.settings.clone(), self.selected_profile());
-            self.show_snackbar(format!("{message}，正在重新加载配置…"));
-        } else if self.kernel_running {
-            self.show_snackbar(format!("{message}，开启 TUN 并重启内核后生效"));
-        } else {
-            self.show_snackbar(format!("{message}，启动内核后生效"));
         }
     }
 
     /// TUN 开关需要重建内核会话，只能手动重启后生效。
-    fn restart_required_setting(&mut self, message: &str) {
+    fn restart_required_setting(&mut self) {
         self.persist_settings();
-        if self.kernel_running {
-            self.show_snackbar(format!("{message}，重启内核后生效"));
-        } else {
-            self.show_snackbar(format!("{message}，启动内核后生效"));
-        }
     }
 
     pub(crate) fn set_log_level(&mut self, value: &str) {
@@ -2519,7 +2498,6 @@ impl Myhomo {
         self.settings.log_level = value.to_string();
         self.patch_kernel_setting(
             serde_json::json!({ "log-level": value }),
-            "日志等级已更新",
             "更新日志等级失败",
         );
     }
@@ -2531,7 +2509,6 @@ impl Myhomo {
         self.settings.ipv6 = on;
         self.patch_kernel_setting(
             serde_json::json!({ "ipv6": on }),
-            if on { "IPv6 已开启" } else { "IPv6 已关闭" },
             "更新 IPv6 设置失败",
         );
     }
@@ -2541,7 +2518,7 @@ impl Myhomo {
             return;
         }
         self.settings.unified_delay = on;
-        self.reload_kernel_setting(if on { "统一延迟已开启" } else { "统一延迟已关闭" });
+        self.reload_kernel_setting();
     }
 
     pub(crate) fn set_tcp_concurrent(&mut self, on: bool) {
@@ -2551,7 +2528,6 @@ impl Myhomo {
         self.settings.tcp_concurrent = on;
         self.patch_kernel_setting(
             serde_json::json!({ "tcp-concurrent": on }),
-            if on { "TCP 并发已开启" } else { "TCP 并发已关闭" },
             "更新 TCP 并发设置失败",
         );
     }
@@ -2564,11 +2540,6 @@ impl Myhomo {
         let mode = if on { "always" } else { "strict" };
         self.patch_kernel_setting(
             serde_json::json!({ "find-process-mode": mode }),
-            if on {
-                "始终查找进程已开启"
-            } else {
-                "始终查找进程已关闭"
-            },
             "更新进程查找设置失败",
         );
     }
@@ -2713,11 +2684,7 @@ impl Myhomo {
             return;
         }
         self.settings.tun_strict_route = on;
-        self.reload_tun_setting(if on {
-            "严格路由已开启"
-        } else {
-            "严格路由已关闭"
-        });
+        self.reload_tun_setting();
     }
 
     pub(crate) fn set_interface_name_mode(&mut self, value: InterfaceNameMode) {
@@ -2725,7 +2692,7 @@ impl Myhomo {
             return;
         }
         self.settings.interface_name_mode = value;
-        self.reload_tun_setting("出站接口模式已保存");
+        self.reload_tun_setting();
     }
 
     pub(crate) fn set_tun_congestion_controller(&mut self, value: TunCongestionController) {
@@ -2733,7 +2700,7 @@ impl Myhomo {
             return;
         }
         self.settings.tun_congestion_controller = value;
-        self.reload_tun_setting("TUN 拥塞控制已保存");
+        self.reload_tun_setting();
     }
 
     pub(crate) fn set_tun_bypass_private_route(&mut self, on: bool) {
@@ -2741,11 +2708,7 @@ impl Myhomo {
             return;
         }
         self.settings.tun_bypass_private_route = on;
-        self.reload_tun_setting(if on {
-            "绕过私有路由已开启"
-        } else {
-            "绕过私有路由已关闭"
-        });
+        self.reload_tun_setting();
     }
 
     pub(crate) fn set_tun_disable_icmp_forwarding(&mut self, on: bool) {
@@ -2753,11 +2716,7 @@ impl Myhomo {
             return;
         }
         self.settings.tun_disable_icmp_forwarding = on;
-        self.reload_tun_setting(if on {
-            "禁用 ICMP 转发已开启"
-        } else {
-            "禁用 ICMP 转发已关闭"
-        });
+        self.reload_tun_setting();
     }
 
     pub(crate) fn save_tun_advanced(&mut self, cx: &mut Context<Self>) {
@@ -2813,7 +2772,7 @@ impl Myhomo {
         self.settings.tun_route_address = route.join(",");
         self.settings.interface_name = interface_name;
         self.tun_error = None;
-        self.reload_tun_setting("高级 TUN 设置已保存");
+        self.reload_tun_setting();
         cx.notify();
     }
 
@@ -2822,11 +2781,7 @@ impl Myhomo {
             return;
         }
         self.settings.dns_override = on;
-        self.reload_kernel_setting(if on {
-            "DNS 覆写已开启"
-        } else {
-            "DNS 覆写已关闭"
-        });
+        self.reload_kernel_setting();
     }
 
     pub(crate) fn set_dns_enhanced_mode(&mut self, value: DnsEnhancedMode) {
@@ -2834,7 +2789,7 @@ impl Myhomo {
             return;
         }
         self.settings.dns_enhanced_mode = value;
-        self.reload_kernel_setting("DNS 模式已保存");
+        self.reload_kernel_setting();
     }
 
     pub(crate) fn save_hosts(&mut self, cx: &mut Context<Self>) {
@@ -2847,7 +2802,7 @@ impl Myhomo {
         }
         self.settings.hosts = hosts;
         self.hosts_error = None;
-        self.reload_kernel_setting("Hosts 已保存");
+        self.reload_kernel_setting();
         cx.notify();
     }
 
@@ -2856,11 +2811,7 @@ impl Myhomo {
             return;
         }
         self.settings.append_system_dns = on;
-        self.reload_kernel_setting(if on {
-            "追加系统 DNS 已开启"
-        } else {
-            "追加系统 DNS 已关闭"
-        });
+        self.reload_kernel_setting();
     }
 
     pub(crate) fn save_user_agent(&mut self, cx: &mut Context<Self>) {
@@ -2869,7 +2820,7 @@ impl Myhomo {
             return;
         }
         self.settings.user_agent = user_agent;
-        self.reload_kernel_setting("User-Agent 已保存");
+        self.reload_kernel_setting();
         cx.notify();
     }
 
@@ -3103,7 +3054,7 @@ impl Myhomo {
         self.settings.dns_fallback_filter_ipcidr = ipcidr;
         self.settings.dns_fallback_filter_domain = domain;
         self.dns_error = None;
-        self.reload_kernel_setting("DNS 覆写设置已保存");
+        self.reload_kernel_setting();
         cx.notify();
     }
 
@@ -3244,11 +3195,6 @@ impl Myhomo {
                 "allow-lan": on,
                 "bind-address": bind_address,
             }),
-            if on {
-                "允许局域网连接已开启"
-            } else {
-                "允许局域网连接已关闭"
-            },
             "更新局域网访问设置失败",
         );
     }
@@ -3281,7 +3227,7 @@ impl Myhomo {
             }
         }
         self.settings.tun = on;
-        self.restart_required_setting(if on { "TUN 已开启" } else { "TUN 已关闭" });
+        self.restart_required_setting();
     }
 
     pub(crate) fn set_system_proxy(&mut self, on: bool) {

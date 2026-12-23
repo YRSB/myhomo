@@ -815,26 +815,15 @@ impl Myhomo {
                 .variant(TextFieldVariant::Outlined)
                 .density(TextFieldDensity::Compact)
                 .label("排除域名")
-                .supporting_text("分号或换行分隔")
                 .error(self.bypass_error.is_some())
                 .w_full(),
         );
-        let proxy_target = if cfg!(target_os = "linux") {
-            format!("桌面系统代理指向 127.0.0.1:{port}（支持 GNOME/KDE）")
-        } else {
-            format!("Windows 系统代理指向 127.0.0.1:{port}")
-        };
-        let bypass_supporting = if cfg!(target_os = "linux") {
-            "写入系统代理忽略列表"
-        } else {
-            "写入 Windows ProxyOverride"
-        };
         let mut proxy_section = section("系统代理")
             .child(group(vec![
                 setting_row(
                     "public",
                     "系统代理",
-                    Some(proxy_target.into()),
+                    Some(format!("127.0.0.1:{port}").into()),
                     Some(
                         MaterialSwitch::new("sw-system-proxy", "系统代理")
                             .icons(SwitchIcons::Both)
@@ -849,7 +838,7 @@ impl Myhomo {
                 setting_row_stacked(
                     "block",
                     "排除域名",
-                    Some(bypass_supporting.into()),
+                    None,
                     div()
                         .flex()
                         .items_center()
@@ -1064,6 +1053,7 @@ impl Myhomo {
         let interface_mode_select = ExposedDropdown::new("interface-mode-select", "出站接口模式")
             .variant(TextFieldVariant::Outlined)
             .density(TextFieldDensity::Compact)
+            .show_label(false)
             .width(170.)
             .options(INTERFACE_NAME_MODES.iter().map(|(_, label)| *label))
             .selected(Some(interface_mode_index))
@@ -1085,6 +1075,7 @@ impl Myhomo {
         let congestion_select = ExposedDropdown::new("tun-congestion-select", "拥塞控制")
             .variant(TextFieldVariant::Outlined)
             .density(TextFieldDensity::Compact)
+            .show_label(false)
             .width(170.)
             .options(TUN_CONGESTION_CONTROLLERS.iter().map(|(_, label)| *label))
             .selected(Some(congestion_index))
@@ -1103,7 +1094,7 @@ impl Myhomo {
             setting_row(
                 "route",
                 "严格路由",
-                Some("strict-route：关闭 IPv6 时阻断本机 IPv6 连接".into()),
+                Some("strict-route".into()),
                 Some(
                     MaterialSwitch::new("sw-tun-strict", "严格路由")
                         .icons(SwitchIcons::Both)
@@ -1118,7 +1109,7 @@ impl Myhomo {
             setting_row(
                 "lan",
                 "绕过私有路由",
-                Some("不将私有网段送入 TUN".into()),
+                None,
                 Some(
                     MaterialSwitch::new("sw-tun-private-route", "绕过私有路由")
                         .icons(SwitchIcons::Both)
@@ -1133,13 +1124,13 @@ impl Myhomo {
             setting_row(
                 "settings_ethernet",
                 "出站接口模式",
-                Some("interface-name：跟随配置、清空或自定义".into()),
+                None,
                 Some(interface_mode_select.into_any_element()),
             ),
             setting_row(
                 "speed",
                 "拥塞控制",
-                Some("仅选择非默认值时写入 TUN".into()),
+                None,
                 Some(congestion_select.into_any_element()),
             ),
             setting_row(
@@ -1353,6 +1344,7 @@ impl Myhomo {
         let mode_select = ExposedDropdown::new("dns-mode-select", "DNS 模式")
             .variant(TextFieldVariant::Outlined)
             .density(TextFieldDensity::Compact)
+            .show_label(false)
             .width(170.)
             .options(DNS_MODES.iter().map(|(_, label)| *label))
             .selected(Some(mode_index))
@@ -1375,6 +1367,7 @@ impl Myhomo {
             ExposedDropdown::new("dns-filter-mode-select", "Fake-IP 过滤模式")
                 .variant(TextFieldVariant::Outlined)
                 .density(TextFieldDensity::Compact)
+                .show_label(false)
                 .width(170.)
                 .options(DNS_FILTER_MODES.iter().map(|(_, label)| *label))
                 .selected(Some(filter_mode_index))
@@ -1388,7 +1381,7 @@ impl Myhomo {
                         && this.settings.dns_fake_ip_filter_mode != *value
                     {
                         this.settings.dns_fake_ip_filter_mode = *value;
-                        this.reload_kernel_setting("Fake-IP 过滤模式已保存");
+                        this.reload_kernel_setting();
                         cx.notify();
                     }
                 }));
@@ -1399,6 +1392,7 @@ impl Myhomo {
         let cache_select = ExposedDropdown::new("dns-cache-algorithm-select", "DNS 缓存算法")
             .variant(TextFieldVariant::Outlined)
             .density(TextFieldDensity::Compact)
+            .show_label(false)
             .width(170.)
             .options(DNS_CACHE_ALGORITHMS.iter().map(|(_, label)| *label))
             .selected(Some(cache_index))
@@ -1412,7 +1406,7 @@ impl Myhomo {
                     && this.settings.dns_cache_algorithm != *value
                 {
                     this.settings.dns_cache_algorithm = *value;
-                    this.reload_kernel_setting("DNS 缓存算法已保存");
+                    this.reload_kernel_setting();
                     cx.notify();
                 }
             }));
@@ -1626,15 +1620,15 @@ impl Myhomo {
         let options_section = section("DNS 选项").child(group(vec![
             setting_row(
                 "dns",
-                "使用 Hosts（use-hosts）",
-                None,
+                "使用 Hosts",
+                Some("use-hosts".into()),
                 Some(
                     MaterialSwitch::new("sw-dns-use-hosts", "使用 Hosts")
                         .icons(SwitchIcons::Both)
                         .checked(self.settings.dns_use_hosts)
                         .on_change(cx.listener(|this, on: &bool, _, cx| {
                             this.settings.dns_use_hosts = *on;
-                            this.reload_kernel_setting("use-hosts 已保存");
+                            this.reload_kernel_setting();
                             cx.notify();
                         }))
                         .into_any_element(),
@@ -1642,15 +1636,15 @@ impl Myhomo {
             ),
             setting_row(
                 "dns",
-                "使用系统 Hosts（use-system-hosts）",
-                None,
+                "使用系统 Hosts",
+                Some("use-system-hosts".into()),
                 Some(
                     MaterialSwitch::new("sw-dns-use-system-hosts", "使用系统 Hosts")
                         .icons(SwitchIcons::Both)
                         .checked(self.settings.dns_use_system_hosts)
                         .on_change(cx.listener(|this, on: &bool, _, cx| {
                             this.settings.dns_use_system_hosts = *on;
-                            this.reload_kernel_setting("use-system-hosts 已保存");
+                            this.reload_kernel_setting();
                             cx.notify();
                         }))
                         .into_any_element(),
@@ -1658,15 +1652,15 @@ impl Myhomo {
             ),
             setting_row(
                 "rule",
-                "DNS 遵循规则（respect-rules）",
-                None,
+                "DNS 遵循规则",
+                Some("respect-rules".into()),
                 Some(
                     MaterialSwitch::new("sw-dns-respect-rules", "DNS 遵循规则")
                         .icons(SwitchIcons::Both)
                         .checked(self.settings.dns_respect_rules)
                         .on_change(cx.listener(|this, on: &bool, _, cx| {
                             this.settings.dns_respect_rules = *on;
-                            this.reload_kernel_setting("respect-rules 已保存");
+                            this.reload_kernel_setting();
                             cx.notify();
                         }))
                         .into_any_element(),
@@ -1674,15 +1668,15 @@ impl Myhomo {
             ),
             setting_row(
                 "http",
-                "优先 HTTP/3（prefer-h3）",
-                None,
+                "优先 HTTP/3",
+                Some("prefer-h3".into()),
                 Some(
                     MaterialSwitch::new("sw-dns-prefer-h3", "优先 HTTP/3")
                         .icons(SwitchIcons::Both)
                         .checked(self.settings.dns_prefer_h3)
                         .on_change(cx.listener(|this, on: &bool, _, cx| {
                             this.settings.dns_prefer_h3 = *on;
-                            this.reload_kernel_setting("prefer-h3 已保存");
+                            this.reload_kernel_setting();
                             cx.notify();
                         }))
                         .into_any_element(),
@@ -1698,7 +1692,7 @@ impl Myhomo {
                         .checked(self.settings.dns_fallback_filter_geoip)
                         .on_change(cx.listener(|this, on: &bool, _, cx| {
                             this.settings.dns_fallback_filter_geoip = *on;
-                            this.reload_kernel_setting("fallback-filter.geoip 已保存");
+                            this.reload_kernel_setting();
                             cx.notify();
                         }))
                         .into_any_element(),

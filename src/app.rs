@@ -3808,7 +3808,7 @@ impl Myhomo {
         let window_width = f32::from(viewport.width);
         let docks = window_width >= RAIL_DOCKS_AT;
         let expanded = floating || self.rail_docked(window_width);
-        let connections = self.conns.connections.len();
+        let connections = self.visible_connection_count();
         let items = PAGES
             .iter()
             .map(|p| {

@@ -250,7 +250,35 @@ fn connection_excluded(conn: &Connection, matcher: &QueryMatcher) -> bool {
     ])
 }
 
+/// Whether the exclude rule hides this connection.
+fn excluded_by(exclude: Option<&QueryMatcher>, conn: &Connection) -> bool {
+    exclude.is_some_and(|matcher| connection_excluded(conn, matcher))
+}
+
+/// Active connections the exclude rule leaves visible.
+fn count_visible(conns: &[Connection], exclude: Option<&QueryMatcher>) -> usize {
+    conns
+        .iter()
+        .filter(|conn| !excluded_by(exclude, conn))
+        .count()
+}
+
 impl Myhomo {
+    /// The exclusion matcher for the connection settings, when it filters.
+    fn connections_exclude(&self) -> Option<QueryMatcher> {
+        connections_exclude_matcher(
+            self.settings.conns_hide_enabled,
+            &self.settings.conns_hide_regex,
+        )
+    }
+
+    /// Active connections left after the exclude rule: what the rail badge,
+    /// home overview and connection page header count.
+    pub(crate) fn visible_connection_count(&self) -> usize {
+        let exclude = self.connections_exclude();
+        count_visible(&self.conns.connections, exclude.as_ref())
+    }
+
     pub(crate) fn page_connections(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let body = self.connections_body(cx);
         let running = self.kernel_running;
@@ -600,19 +628,13 @@ impl Myhomo {
         let (rate_down, rate_down_unit) = split_speed(self.rate_down);
         let (rate_up, rate_up_unit) = split_speed(self.rate_up);
         let query = self.conns_query.read(cx).value().trim().to_string();
-        let hide_query = self.conns_hide_query.read(cx).value().to_string();
-        let exclude = connections_exclude_matcher(self.settings.conns_hide_enabled, &hide_query);
+        let exclude = self.connections_exclude();
         let filtering = !query.is_empty() || exclude.is_some();
         let mut matching: Vec<&Connection> = self
             .conns
             .connections
             .iter()
-            .filter(|conn| {
-                connection_matches(conn, &query)
-                    && !exclude
-                        .as_ref()
-                        .is_some_and(|matcher| connection_excluded(conn, matcher))
-            })
+            .filter(|conn| connection_matches(conn, &query) && !excluded_by(exclude.as_ref(), conn))
             .collect();
         sort_connections(
             &mut matching,
@@ -833,5 +855,22 @@ mod tests {
         assert!(connections_exclude_matcher(false, "DIRECT").is_none());
         assert!(connections_exclude_matcher(true, "[").is_none());
         assert!(connections_exclude_matcher(true, "   ").is_none());
+    }
+
+    #[test]
+    fn counts_connections_after_exclusion() {
+        let mut direct = conn("d", "alpha.example.com", "2026-01-01T00:00:00Z", 0, 0);
+        direct.rule = "DIRECT".into();
+        let mut proxied = conn("p", "proxy.example.com", "2026-01-01T00:00:01Z", 0, 0);
+        proxied.rule = "Proxy".into();
+        let conns = [direct, proxied];
+        let count = |enabled: bool, rule: &str| {
+            count_visible(&conns, connections_exclude_matcher(enabled, rule).as_ref())
+        };
+
+        assert_eq!(count(false, "DIRECT"), 2);
+        assert_eq!(count(true, "DIRECT"), 1);
+        assert_eq!(count(true, "["), 2);
+        assert_eq!(count(true, "   "), 2);
     }
 }

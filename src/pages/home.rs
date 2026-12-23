@@ -213,7 +213,7 @@ impl Myhomo {
         } else {
             "正在读取规则…".to_string()
         };
-        let connections = format!("{} 个活动连接", self.conns.connections.len());
+        let connections = format!("{} 个活动连接", self.visible_connection_count());
         let profile = self
             .active_profile_name()
             .unwrap_or_else(|| "未选择配置".into());

@@ -485,7 +485,7 @@ impl Myhomo {
                 setting_row(
                     "link",
                     "测速链接",
-                    Some("未单独配置测速地址时使用".into()),
+                    None,
                     Some(url_field),
                 ),
                 setting_row(
@@ -538,7 +538,7 @@ impl Myhomo {
                 setting_row(
                     "link",
                     "测速链接",
-                    Some("未单独配置测速地址时使用".into()),
+                    None,
                     Some(
                         div()
                             .flex()
@@ -704,7 +704,7 @@ impl Myhomo {
             setting_row(
                 "speed",
                 "统一延迟",
-                Some("所有节点共用同一测速地址（unified-delay）".into()),
+                Some("unified-delay".into()),
                 Some(
                     MaterialSwitch::new("sw-unified-delay", "统一延迟")
                         .icons(SwitchIcons::Both)
@@ -719,7 +719,7 @@ impl Myhomo {
             setting_row(
                 "conversion_path",
                 "TCP 并发",
-                Some("同一主机并发拨号（tcp-concurrent）".into()),
+                Some("tcp-concurrent".into()),
                 Some(
                     MaterialSwitch::new("sw-tcp-concurrent", "TCP 并发")
                         .icons(SwitchIcons::Both)
@@ -754,7 +754,7 @@ impl Myhomo {
                 .variant(TextFieldVariant::Outlined)
                 .density(TextFieldDensity::Compact)
                 .label("User-Agent")
-                .supporting_text("留空使用 clash.meta；同时写入内核 global-ua")
+                .supporting_text("留空使用 clash.meta；写入内核 global-ua")
                 .w_full(),
         );
         let request_section = section("网络请求").child(group(vec![
@@ -1187,7 +1187,7 @@ impl Myhomo {
         let mut hotkey_rows = vec![setting_row(
             "keyboard",
             "启用全局快捷键",
-            Some("逐个动作配置；需要开启总开关后生效".into()),
+            None,
             Some(
                 MaterialSwitch::new("sw-hotkeys", "启用全局快捷键")
                     .icons(SwitchIcons::Both)
@@ -1230,7 +1230,7 @@ impl Myhomo {
         hotkey_rows.push(setting_row(
             "restart_alt",
             "恢复默认快捷键",
-            Some("恢复 Ctrl+Alt+Shift 的默认组合".into()),
+            None,
             Some(
                 material_button("reset-hotkeys", ButtonVariant::Text)
                     .button_size(ButtonSize::Small)
@@ -1245,7 +1245,7 @@ impl Myhomo {
             setting_row(
                 "bar_chart",
                 "记录流量统计",
-                Some("按日、节点、应用与域名写入本机 usage.json".into()),
+                None,
                 Some(
                     MaterialSwitch::new("sw-traffic-stats", "记录流量统计")
                         .icons(SwitchIcons::Both)
@@ -1260,7 +1260,7 @@ impl Myhomo {
             setting_row(
                 "filter_alt",
                 "仅统计代理流量",
-                Some("跳过直连、拒绝与无法判断出口的连接".into()),
+                None,
                 Some(
                     MaterialSwitch::new("sw-traffic-proxy-only", "仅统计代理流量")
                         .icons(SwitchIcons::Both)
@@ -1881,10 +1881,10 @@ impl Myhomo {
                 ]))
                 .into_any_element(),
             section("配色")
-                .child(group(vec![setting_row(
+                .child(group(vec![                setting_row(
                     "palette",
                     "强调色",
-                    Some("Material 3 配色方案".into()),
+                    None,
                     Some(picker.into_any_element()),
                 )]))
                 .into_any_element(),
@@ -1893,7 +1893,7 @@ impl Myhomo {
                     setting_row(
                         "wrap_text",
                         "自动换行",
-                        Some("适用于配置查看与编辑".into()),
+                        None,
                         Some(
                             MaterialSwitch::new("sw-editor-wrap", "自动换行")
                                 .icons(SwitchIcons::Both)
@@ -1908,7 +1908,7 @@ impl Myhomo {
                     setting_row_stacked(
                         "format_size",
                         "编辑器字号",
-                        Some("等宽字体".into()),
+                        None,
                         font_group,
                     ),
                 ]))
@@ -2029,7 +2029,7 @@ impl Myhomo {
                 setting_row(
                     "hub",
                     format!("myhomo {}", env!("CARGO_PKG_VERSION")),
-                    Some("基于 GPUI 与 Material 3 的 Concord 桌面控制台".into()),
+                    None,
                     None,
                 ),
                 setting_row("memory", "内核版本", Some(kernel.into()), None),

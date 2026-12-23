@@ -1250,6 +1250,38 @@ impl Myhomo {
                     .into_any_element(),
             ),
         ));
+        let traffic_section = section("流量统计").child(group(vec![
+            setting_row(
+                "bar_chart",
+                "记录流量统计",
+                Some("按日、节点、应用与域名写入本机 usage.json".into()),
+                Some(
+                    MaterialSwitch::new("sw-traffic-stats", "记录流量统计")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.traffic_statistics)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_traffic_statistics(*on, cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
+            setting_row(
+                "filter_alt",
+                "仅统计代理流量",
+                Some("跳过直连、拒绝与无法判断出口的连接".into()),
+                Some(
+                    MaterialSwitch::new("sw-traffic-proxy-only", "仅统计代理流量")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.traffic_only_proxy)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_traffic_only_proxy(*on, cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
+        ]));
         let mut hotkeys_section = section("全局快捷键").child(group(hotkey_rows));
         if let Some(action) = self.hotkey_capture {
             let capture = div()
@@ -1308,6 +1340,7 @@ impl Myhomo {
             proxy_section.into_any_element(),
             tun_section.into_any_element(),
             tun_advanced_section.into_any_element(),
+            traffic_section.into_any_element(),
             hotkeys_section.into_any_element(),
         ]
     }

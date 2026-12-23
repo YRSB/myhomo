@@ -281,6 +281,10 @@ pub struct Settings {
     pub hotkeys_enabled: bool,
     #[serde(default = "default_hotkey_bindings")]
     pub hotkey_bindings: Vec<HotkeyBinding>,
+    /// 记录本机流量统计（按日、节点、应用与域名）。
+    pub traffic_statistics: bool,
+    /// 仅统计代理连接，跳过直连与拒绝连接。
+    pub traffic_only_proxy: bool,
     pub check_updates_on_startup: bool,
     /// 上次检查应用更新的时间（Unix 秒）；自动检查按此限制为每天最多一次。
     pub last_update_check: u64,
@@ -379,6 +383,8 @@ impl Default for Settings {
             close_to_tray: true,
             hotkeys_enabled: false,
             hotkey_bindings: default_hotkey_bindings(),
+            traffic_statistics: true,
+            traffic_only_proxy: false,
             check_updates_on_startup: true,
             last_update_check: 0,
             editor_line_wrap: true,
@@ -1092,28 +1098,6 @@ pub fn write_runtime_config(
         }
         map.insert("dns".into(), Value::Mapping(dns_map));
     }
-    if settings.append_system_dns {
-        let mut dns_map = map
-            .get("dns")
-            .and_then(Value::as_mapping)
-            .cloned()
-            .unwrap_or_default();
-        if dns_map.get("enable").and_then(Value::as_bool) == Some(true) {
-            let mut nameservers = dns_map
-                .get("nameserver")
-                .and_then(Value::as_sequence)
-                .cloned()
-                .unwrap_or_default();
-            if !nameservers
-                .iter()
-                .any(|item| item.as_str() == Some("system://"))
-            {
-                nameservers.push(Value::from("system://"));
-            }
-            dns_map.insert("nameserver".into(), Value::Sequence(nameservers));
-            map.insert("dns".into(), Value::Mapping(dns_map));
-        }
-    }
 
     let mut tun_map = Mapping::new();
     tun_map.insert("enable".into(), Value::from(settings.tun));
@@ -1192,6 +1176,29 @@ pub fn write_runtime_config(
         map.insert("dns".into(), Value::Mapping(dns_map));
     }
     map.insert("tun".into(), Value::Mapping(tun_map));
+
+    if settings.append_system_dns {
+        let mut dns_map = map
+            .get("dns")
+            .and_then(Value::as_mapping)
+            .cloned()
+            .unwrap_or_default();
+        if dns_map.get("enable").and_then(Value::as_bool) == Some(true) {
+            let mut nameservers = dns_map
+                .get("nameserver")
+                .and_then(Value::as_sequence)
+                .cloned()
+                .unwrap_or_default();
+            if !nameservers
+                .iter()
+                .any(|item| item.as_str() == Some("system://"))
+            {
+                nameservers.push(Value::from("system://"));
+            }
+            dns_map.insert("nameserver".into(), Value::Sequence(nameservers));
+            map.insert("dns".into(), Value::Mapping(dns_map));
+        }
+    }
 
     let hosts = parse_hosts_entries(&settings.hosts)
         .map_err(|e| format!("Hosts 格式错误：{e}"))?;
@@ -1429,6 +1436,96 @@ rules:
 
         let _ = fs::remove_file(profile.yaml_path(&data));
         let _ = fs::remove_dir(data.join("profiles"));
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_dir(&data);
+    }
+
+    #[test]
+    fn runtime_config_applies_extended_settings() {
+        let data = std::env::temp_dir().join(format!("myhomo-runtime-ext-{}", now_millis()));
+        fs::create_dir_all(&data).unwrap();
+        let settings = Settings {
+            tun: true,
+            tun_route_address: "0.0.0.0/0".into(),
+            tun_bypass_private_route: true,
+            tun_congestion_controller: TunCongestionController::Reno,
+            tun_disable_icmp_forwarding: true,
+            interface_name_mode: InterfaceNameMode::Custom,
+            interface_name: "myhomo0".into(),
+            dns_override: true,
+            dns_default_nameserver: "223.5.5.5".into(),
+            dns_nameserver_policy: "example.com=1.1.1.1".into(),
+            dns_fake_ip_filter_mode: DnsFakeIpFilterMode::Whitelist,
+            dns_fake_ip_ttl: 120,
+            dns_use_hosts: false,
+            dns_cache_algorithm: DnsCacheAlgorithm::Arc,
+            dns_cache_max_size: 2048,
+            dns_ipv6_timeout: 250,
+            dns_fallback_filter_geoip: true,
+            dns_fallback_filter_geoip_code: "CN".into(),
+            dns_fallback_filter_ipcidr: "10.0.0.0/8".into(),
+            append_system_dns: true,
+            hosts: "example.com=1.2.3.4".into(),
+            user_agent: "myhomo-test".into(),
+            ..Default::default()
+        };
+        let path = write_runtime_config(&data, &settings, None).unwrap();
+        let value: Value = yaml_serde::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let map = value.as_mapping().unwrap();
+        assert_eq!(map.get("global-ua").and_then(Value::as_str), Some("myhomo-test"));
+        assert_eq!(map.get("interface-name").and_then(Value::as_str), Some("myhomo0"));
+        assert_eq!(
+            map.get("hosts")
+                .and_then(Value::as_mapping)
+                .and_then(|hosts| hosts.get("example.com"))
+                .and_then(Value::as_str),
+            Some("1.2.3.4")
+        );
+
+        let tun = map.get("tun").and_then(Value::as_mapping).unwrap();
+        assert_eq!(
+            tun.get("congestion-controller").and_then(Value::as_str),
+            Some("reno")
+        );
+        assert_eq!(
+            tun.get("disable-icmp-forwarding").and_then(Value::as_bool),
+            Some(true)
+        );
+        let route = tun.get("route-address").and_then(Value::as_sequence).unwrap();
+        assert_eq!(route[0].as_str(), Some("0.0.0.0/0"));
+        let exclude = tun
+            .get("route-exclude-address")
+            .and_then(Value::as_sequence)
+            .unwrap();
+        assert!(exclude.iter().any(|item| item.as_str() == Some("10.0.0.0/8")));
+
+        let dns = map.get("dns").and_then(Value::as_mapping).unwrap();
+        let nameservers = dns.get("nameserver").and_then(Value::as_sequence).unwrap();
+        assert_eq!(nameservers.last().and_then(Value::as_str), Some("system://"));
+        assert_eq!(
+            dns.get("fake-ip-filter-mode").and_then(Value::as_str),
+            Some("whitelist")
+        );
+        assert_eq!(dns.get("use-hosts").and_then(Value::as_bool), Some(false));
+        assert_eq!(dns.get("cache-algorithm").and_then(Value::as_str), Some("arc"));
+        assert_eq!(dns.get("fake-ip-ttl").and_then(Value::as_i64), Some(120));
+        assert_eq!(dns.get("cache-max-size").and_then(Value::as_i64), Some(2048));
+        assert_eq!(dns.get("ipv6-timeout").and_then(Value::as_i64), Some(250));
+        assert_eq!(
+            dns.get("nameserver-policy")
+                .and_then(Value::as_mapping)
+                .and_then(|policy| policy.get("example.com"))
+                .and_then(Value::as_str),
+            Some("1.1.1.1")
+        );
+        let fallback = dns.get("fallback-filter").and_then(Value::as_mapping).unwrap();
+        assert_eq!(fallback.get("geoip").and_then(Value::as_bool), Some(true));
+        assert_eq!(fallback.get("geoip-code").and_then(Value::as_str), Some("CN"));
+
+        let mut invalid = settings.clone();
+        invalid.hosts = "not-a-host-entry".into();
+        assert!(write_runtime_config(&data, &invalid, None).is_err());
+
         let _ = fs::remove_file(&path);
         let _ = fs::remove_dir(&data);
     }

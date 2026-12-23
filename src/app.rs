@@ -32,6 +32,7 @@ use crate::backend::hotkeys;
 use crate::backend::kernel::{Core, CoreEvent, send_event, validate_config_text};
 use crate::backend::system_proxy;
 use crate::backend::update::{self, UpdateInfo};
+use crate::backend::usage::{self, TrafficUsage, load_usage, save_usage};
 use crate::pages::logs::{LogFilter, LogFilterSpec};
 use crate::ui::*;
 
@@ -60,12 +61,13 @@ pub(crate) struct PageDef {
     pub icon: &'static str,
 }
 
-pub(crate) const PAGES: [PageDef; 7] = [
+pub(crate) const PAGES: [PageDef; 8] = [
     PageDef { id: "home", label: "首页", icon: "home" },
     PageDef { id: "groups", label: "代理组", icon: "hub" },
     PageDef { id: "profiles", label: "订阅", icon: "cloud_download" },
     PageDef { id: "rules", label: "规则", icon: "rule" },
     PageDef { id: "connections", label: "连接", icon: "swap_vert" },
+    PageDef { id: "usage", label: "流量", icon: "monitoring" },
     PageDef { id: "logs", label: "日志", icon: "receipt_long" },
     PageDef { id: "settings", label: "设置", icon: "settings" },
 ];
@@ -309,6 +311,7 @@ pub(crate) struct Scrolls {    pub home: ScrollHandle,
     pub runtime_config: ScrollHandle,
     pub rules: ScrollHandle,
     pub connections: ScrollHandle,
+    pub usage: ScrollHandle,
     pub settings: ScrollHandle,
     pub pane: ScrollHandle,
 }
@@ -505,6 +508,11 @@ pub struct Myhomo {
     pub(crate) proxy_provider_updating: Option<String>,
     pub(crate) rule_set_updating: Option<String>,
     pub(crate) conns: Connections,
+    pub(crate) usage: TrafficUsage,
+    /// 每条活动连接上次采样到的累计字节，用于计算流量增量。
+    usage_marks: HashMap<String, (u64, u64)>,
+    usage_dirty: bool,
+    usage_saved_at: Instant,
     /// Per-connection throughput in bytes per second, keyed by connection id.
     pub(crate) conn_speeds: HashMap<String, ConnSpeed>,
     /// Throughput in bytes per second, smoothed over the last polls.
@@ -588,6 +596,7 @@ impl Myhomo {
             settings.conns_refresh_ms = DEFAULT_CONN_REFRESH_MS;
         }
         let profiles = load_profiles(&data_dir);
+        let usage = load_usage(&data_dir);
 
         let sub_url = cx.new(|cx| InputState::new(window, cx));
         let local_path = cx.new(|cx| {
@@ -932,6 +941,10 @@ impl Myhomo {
             proxy_provider_updating: None,
             rule_set_updating: None,
             conns: Connections::default(),
+            usage,
+            usage_marks: HashMap::new(),
+            usage_dirty: false,
+            usage_saved_at: Instant::now(),
             conn_speeds: HashMap::new(),
             rate_down: 0.,
             rate_up: 0.,
@@ -1000,6 +1013,7 @@ impl Myhomo {
                             let _ = this.update(app, |this, cx| {
                                 this.remember_window_bounds(window, cx, true);
                                 this.persist_settings();
+                                this.flush_usage();
                             });
                             app.quit();
                         });
@@ -1146,6 +1160,7 @@ impl Myhomo {
                             let _ = this.update(app, |this, cx| {
                                 this.remember_window_bounds(window, cx, true);
                                 this.persist_settings();
+                                this.flush_usage();
                             });
                             app.quit();
                         });
@@ -3310,6 +3325,93 @@ impl Myhomo {
         }
     }
 
+    pub(crate) fn set_traffic_statistics(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.settings.traffic_statistics == on {
+            return;
+        }
+        self.settings.traffic_statistics = on;
+        self.persist_settings();
+        if !on {
+            self.flush_usage();
+        }
+        self.show_snackbar(if on {
+            "流量统计已开启"
+        } else {
+            "流量统计已关闭"
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn set_traffic_only_proxy(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.settings.traffic_only_proxy == on {
+            return;
+        }
+        self.settings.traffic_only_proxy = on;
+        self.persist_settings();
+        self.show_snackbar(if on {
+            "仅统计代理流量已开启"
+        } else {
+            "仅统计代理流量已关闭"
+        });
+        cx.notify();
+    }
+
+    fn record_traffic_usage(&mut self, conns: &Connections) {
+        let mut marks = HashMap::with_capacity(conns.connections.len());
+        let day = self.settings.traffic_statistics.then(usage::today_key);
+        let mut changed = false;
+        for conn in &conns.connections {
+            let previous = self.usage_marks.get(&conn.id).copied();
+            let (download, upload) = match previous {
+                Some((last_download, last_upload))
+                    if conn.download >= last_download && conn.upload >= last_upload =>
+                {
+                    (
+                        conn.download.saturating_sub(last_download),
+                        conn.upload.saturating_sub(last_upload),
+                    )
+                }
+                _ => (conn.download, conn.upload),
+            };
+            marks.insert(conn.id.clone(), (conn.download, conn.upload));
+            let Some(day) = day.as_deref() else {
+                continue;
+            };
+            if download == 0 && upload == 0 {
+                continue;
+            }
+            let node = usage::connection_node(conn);
+            if self.settings.traffic_only_proxy && usage::is_direct_node(&node) {
+                continue;
+            }
+            let app = usage::connection_app(&conn.metadata);
+            let domain = usage::connection_domain(&conn.metadata);
+            self.usage
+                .record(day, &node, &app, &domain, download, upload);
+            changed = true;
+        }
+        self.usage_marks = marks;
+        if changed {
+            self.usage_dirty = true;
+        }
+        if self.usage_dirty && self.usage_saved_at.elapsed() >= std::time::Duration::from_secs(5) {
+            self.flush_usage();
+        }
+    }
+
+    pub(crate) fn flush_usage(&mut self) {
+        if !self.usage_dirty {
+            return;
+        }
+        self.usage
+            .prune(usage::MAX_USAGE_DAYS, usage::MAX_USAGE_ENTRIES);
+        self.usage_saved_at = Instant::now();
+        match save_usage(&self.core.data_dir, &self.usage) {
+            Ok(()) => self.usage_dirty = false,
+            Err(error) => self.show_snackbar(format!("保存流量统计失败：{error}")),
+        }
+    }
+
     pub(crate) fn clear_dns_cache(&mut self, cx: &mut Context<Self>) {
         if self.dns_cache_busy {
             return;
@@ -3821,6 +3923,7 @@ impl Myhomo {
                 self.rate_down = 0.;
                 self.rate_up = 0.;
                 self.conn_speeds.clear();
+                self.usage_marks.clear();
                 self.delays.clear();
                 self.testing.clear();
                 self.testing_nodes.clear();
@@ -3849,6 +3952,8 @@ impl Myhomo {
                 self.proxy_providers_loaded = false;
                 self.proxy_provider_updating = None;
                 self.conns = Connections::default();
+                self.usage_marks.clear();
+                self.flush_usage();
                 self.conn_speeds.clear();
                 self.delays.clear();
                 self.testing.clear();
@@ -3869,6 +3974,8 @@ impl Myhomo {
                 self.proxy_providers_loaded = false;
                 self.proxy_provider_updating = None;
                 self.conns = Connections::default();
+                self.usage_marks.clear();
+                self.flush_usage();
                 self.conn_speeds.clear();
                 self.delays.clear();
                 self.testing.clear();
@@ -4035,6 +4142,7 @@ impl Myhomo {
                 }
             }
             CoreEvent::Connections(mut conns) => {
+                self.record_traffic_usage(&conns);
                 self.measure_traffic(&conns);
                 self.measure_conn_speeds(&conns);
                 conns.connections.sort_by(|a, b| b.start.cmp(&a.start));
@@ -5084,6 +5192,7 @@ impl Myhomo {
             "profiles" => self.page_profiles(cx),
             "rules" => self.page_rules(cx),
             "connections" => self.page_connections(cx),
+            "usage" => self.page_usage(cx),
             "logs" => self.page_logs(cx),
             "settings" => self.page_settings(cx),
             _ => self.page_home(cx),
@@ -5198,6 +5307,7 @@ fn close_request(view: &WeakEntity<Myhomo>, window: &mut Window, cx: &mut App) -
         .update(cx, |this, cx| {
             this.remember_window_bounds(window, cx, true);
             this.persist_settings();
+            this.flush_usage();
             this.settings.close_to_tray && crate::backend::tray::can_hide_to_tray()
         })
         .unwrap_or(false);

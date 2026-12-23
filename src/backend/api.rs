@@ -50,13 +50,11 @@ pub struct ProxyInfo {
     pub history: Vec<DelayHistory>,
     pub alive: Option<bool>,
     pub udp: Option<bool>,
-    /// 该组自己的测速地址；为空时用默认地址。
     #[serde(rename = "testUrl")]
     pub test_url: Option<String>,
     /// 只有可固定选择的组（URLTest、Fallback、Smart）才有这个字段：
     /// 空字符串表示未固定，否则是首选的节点名。
     pub fixed: Option<String>,
-    /// 配置里标记为隐藏的组不列出。
     pub hidden: bool,
 }
 
@@ -66,7 +64,6 @@ pub struct ProxiesResp {
     pub proxies: HashMap<String, ProxyInfo>,
 }
 
-/// 规则的运行时状态。
 #[derive(Debug, Clone, Copy, Deserialize, Default, PartialEq, Eq)]
 #[serde(default)]
 pub struct RuleExtra {
@@ -113,7 +110,6 @@ pub struct RuleProvider {
 }
 
 impl RuleProvider {
-    /// 规则集从网络获取，因此可以更新。
     pub fn is_remote(&self) -> bool {
         self.vehicle_type.eq_ignore_ascii_case("http")
     }
@@ -142,7 +138,6 @@ pub struct ProxyProvider {
 }
 
 impl ProxyProvider {
-    /// 从网络拉取，因此可以更新。
     pub fn is_remote(&self) -> bool {
         self.vehicle_type.eq_ignore_ascii_case("http")
     }
@@ -320,7 +315,6 @@ impl Api {
         Ok(resp.rules)
     }
 
-    /// 规则集列表。
     pub fn rule_providers(&self) -> Result<Vec<RuleProvider>, String> {
         let resp: RuleProvidersResp = Self::parse(self.get("/providers/rules")?)?;
         Ok(resp.providers.into_values().collect())
@@ -381,13 +375,11 @@ impl Api {
         Self::check(self.auth(req).send().map_err(|e| format!("请求内核失败：{e}"))?).map(|_| ())
     }
 
-    /// 清空内核的 DNS 缓存。
     pub fn flush_dns_cache(&self) -> Result<(), String> {
         let req = self.client.post(format!("{}/cache/dns/flush", self.base));
         Self::check(self.auth(req).send().map_err(|e| format!("请求内核失败：{e}"))?).map(|_| ())
     }
 
-    /// 清空 Fake-IP 映射缓存。
     pub fn flush_fakeip_cache(&self) -> Result<(), String> {
         let req = self.client.post(format!("{}/cache/fakeip/flush", self.base));
         Self::check(self.auth(req).send().map_err(|e| format!("请求内核失败：{e}"))?).map(|_| ())

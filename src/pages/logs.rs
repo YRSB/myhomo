@@ -10,7 +10,6 @@ use regex::{Regex, RegexBuilder};
 use crate::app::{LogLine, Myhomo};
 use crate::ui::*;
 
-/// The log levels the page filters by.
 const FILTERS: [(&str, &str); 5] = [
     ("all", "全部"),
     ("info", "信息"),
@@ -37,8 +36,6 @@ fn log_style(bucket: &str) -> (&'static str, ColorRole) {
     }
 }
 
-/// A log's source type: the first word of its payload, such as `[TCP]`,
-/// `[Provider]` or `fetch`. This is the same "type" zashboard derives.
 fn log_source(payload: &str) -> &str {
     let end = payload.find(char::is_whitespace).unwrap_or(payload.len());
     &payload[..end]
@@ -50,23 +47,23 @@ pub(crate) fn log_row_text(line: &LogLine) -> String {
     format!("{}  {:<5}  {}", line.at, tag, line.entry.payload)
 }
 
-/// Tokens longer than this get invisible break hints between their characters
-/// so a long identifier fills the rest of the current line before wrapping.
 const LONG_TOKEN_CHARS: usize = 24;
 const BREAK_HINT: char = '\u{200B}';
 
-/// Inserts zero-width break opportunities inside very long unbroken tokens,
-/// returning the display text and a map from source byte offsets to display
-/// byte offsets.
-fn wrap_long_tokens(text: &str) -> (String, Vec<usize>) {
+struct WrappedText {
+    display: String,
+    offsets: Vec<usize>,
+}
+
+fn wrap_long_tokens(text: &str) -> WrappedText {
     let chars: Vec<(usize, char)> = text.char_indices().collect();
-    let mut out = String::with_capacity(text.len());
-    let mut map = vec![0usize; text.len() + 1];
+    let mut display = String::with_capacity(text.len());
+    let mut offsets = vec![0usize; text.len() + 1];
     let mut at = 0;
     while at < chars.len() {
         if chars[at].1.is_whitespace() {
-            map[chars[at].0] = out.len();
-            out.push(chars[at].1);
+            offsets[chars[at].0] = display.len();
+            display.push(chars[at].1);
             at += 1;
             continue;
         }
@@ -77,15 +74,15 @@ fn wrap_long_tokens(text: &str) -> (String, Vec<usize>) {
         let breakable = at - start > LONG_TOKEN_CHARS;
         for k in start..at {
             let (byte, ch) = chars[k];
-            map[byte] = out.len();
-            out.push(ch);
+            offsets[byte] = display.len();
+            display.push(ch);
             if breakable && k + 1 < at {
-                out.push(BREAK_HINT);
+                display.push(BREAK_HINT);
             }
         }
     }
-    map[text.len()] = out.len();
-    (out, map)
+    offsets[text.len()] = display.len();
+    WrappedText { display, offsets }
 }
 
 fn mapped_range(range: Range<usize>, map: &[usize], display_len: usize) -> Range<usize> {
@@ -94,9 +91,6 @@ fn mapped_range(range: Range<usize>, map: &[usize], display_len: usize) -> Range
     start..end
 }
 
-/// Splits a search query into `(term, excluded)` pairs. Whitespace separates
-/// terms; a leading `-` excludes the term, and quotes keep a term with
-/// spaces together (`TCP -HK`, `"gateway timeout" -debug`).
 fn search_tokens(query: &str) -> Vec<(String, bool)> {
     let chars: Vec<char> = query.chars().collect();
     let mut tokens = Vec::new();
@@ -231,7 +225,6 @@ pub(crate) fn hide_rule_error(query: &str) -> Option<String> {
     QueryMatcher::exclude(query).error
 }
 
-/// The filter inputs the log console's visible view was built for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LogFilterSpec {
     pub query: String,
@@ -242,7 +235,6 @@ pub(crate) struct LogFilterSpec {
     pub source: Option<String>,
 }
 
-/// A compiled level, source, search and exclusion filter for log lines.
 pub(crate) struct LogFilter {
     spec: LogFilterSpec,
     include: QueryMatcher,
@@ -311,8 +303,6 @@ impl LogFilter {
     }
 }
 
-/// The monospace text style log rows are laid out with, including its
-/// selectable runs.
 fn log_text_style(ink: ColorRole) -> TextStyleRefinement {
     let mut sample = mono("").line_height(rem(20.)).text_color(color(ink));
     sample.text_style().clone()
@@ -375,7 +365,6 @@ pub(crate) fn combined_highlights(
     out
 }
 
-/// One log row: its timestamp, colored level and wrapped message.
 fn log_row(
     line: &LogLine,
     include_match: &QueryMatcher,
@@ -388,7 +377,9 @@ fn log_row(
     let bucket = log_bucket(&line.entry.level);
     let (tag, ink) = log_style(bucket);
     let payload = line.entry.payload.as_str();
-    let (display_payload, payload_map) = wrap_long_tokens(payload);
+    let wrapped = wrap_long_tokens(payload);
+    let display_payload = wrapped.display;
+    let payload_map = wrapped.offsets;
     let mut time_matches = Vec::new();
     let mut tag_matches = Vec::new();
     let mut payload_matches = Vec::new();
@@ -417,8 +408,6 @@ fn log_row(
         &payload_matches,
         match_style,
     );
-    // Three columns: only the message column wraps, so long payloads stay
-    // under the content rather than the timestamp.
     div()
         .id(("log-line", line.id))
         .flex()
@@ -539,8 +528,6 @@ impl Myhomo {
     /// measured. Off-page log changes only update the view; the list is reset
     /// here when the page opens instead.
     pub(crate) fn reset_logs_list(&mut self) {
-        // A wrapped two-line row is the common case; real heights replace
-        // the hint as rows come into view.
         self.logs_list
             .reset_with_uniform_height(self.logs_view.len(), px(56.));
     }
@@ -594,8 +581,6 @@ impl Myhomo {
             self.logs_list_dirty = false;
             self.logs_filter = Some(filter);
         }
-        // The console follows its newest line at the top; scrolling away from
-        // the top pauses following, scrolling back resumes it.
         let top = self.logs_list.logical_scroll_top();
         self.log_follow = top.item_ix == 0 && top.offset_in_item <= px(8.);
 
@@ -633,7 +618,6 @@ impl Myhomo {
             .on_change(cx.listener(|this, value: &SharedString, _, cx| {
                 if let Some((id, _)) = FILTERS.iter().find(|(id, _)| *id == value.as_ref()) {
                     this.log_filter = id;
-                    // A filter keeps following from the newest line.
                     this.log_follow = true;
                     this.log_scroll_to_top();
                     cx.notify();
@@ -1015,16 +999,19 @@ mod tests {
     #[test]
     fn long_tokens_get_break_hints_and_highlight_map() {
         let short = "[Provider] pull error: 404 Not Found";
-        let (display, map) = wrap_long_tokens(short);
-        assert_eq!(display, short);
-        assert_eq!(mapped_range(11..15, &map, display.len()), 11..15);
+        let wrapped = wrap_long_tokens(short);
+        assert_eq!(wrapped.display, short);
+        assert_eq!(
+            mapped_range(11..15, &wrapped.offsets, wrapped.display.len()),
+            11..15
+        );
 
         let long_token = "x".repeat(40);
         let text = format!("[Provider] {long_token} pull error: 404 Not Found");
-        let (display, map) = wrap_long_tokens(&text);
-        assert!(display.contains('\u{200B}'));
-        assert_eq!(display.replace('\u{200B}', ""), text);
-        let mapped = mapped_range(11..16, &map, display.len());
-        assert_eq!(display[mapped].replace('\u{200B}', ""), "xxxxx");
+        let wrapped = wrap_long_tokens(&text);
+        assert!(wrapped.display.contains('\u{200B}'));
+        assert_eq!(wrapped.display.replace('\u{200B}', ""), text);
+        let mapped = mapped_range(11..16, &wrapped.offsets, wrapped.display.len());
+        assert_eq!(wrapped.display[mapped].replace('\u{200B}', ""), "xxxxx");
     }
 }

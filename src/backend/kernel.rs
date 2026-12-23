@@ -23,8 +23,6 @@ use super::build_info::EMBEDDED_KERNEL_FINGERPRINT;
 use super::helper;
 use super::update::UpdateInfo;
 
-/// 调试构建保留内嵌内核作为开发时的回退；正式构建只使用安装包
-/// 放置在可执行文件旁的 `bin/concord-<指纹>`，避免巨大内嵌可执行文件。
 #[cfg(all(debug_assertions, windows))]
 const EMBEDDED_KERNEL: &[u8] = include_bytes!("../../resources/bin/concord.exe");
 
@@ -122,7 +120,6 @@ pub fn stop_global() {
     }
 }
 
-/// 后台线程发回 UI 的所有事件。
 pub enum CoreEvent {
     KernelStarted {
         version: String,
@@ -151,12 +148,10 @@ pub enum CoreEvent {
         name: String,
         message: Option<String>,
     },
-    /// 编辑后的配置文件已通过校验并写回。
     ProfileConfigSaved {
         profile: Profile,
         text: String,
     },
-    /// 编辑后的配置文件校验或写入失败。
     ProfileConfigFailed {
         message: String,
     },
@@ -230,15 +225,48 @@ pub fn send_event(tx: &Sender<CoreEvent>, event: CoreEvent) {
     let _ = tx.send_blocking(event);
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SessionToken(u64);
+
+struct Session(AtomicU64);
+
+impl Session {
+    fn new() -> Self {
+        Self(AtomicU64::new(0))
+    }
+
+    fn begin(&self) -> SessionToken {
+        SessionToken(self.0.fetch_add(1, Ordering::SeqCst) + 1)
+    }
+
+    fn invalidate(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn is_active(&self, token: SessionToken) -> bool {
+        self.0.load(Ordering::SeqCst) == token.0
+    }
+
+    fn claim_exit(&self, token: SessionToken) -> bool {
+        self.0
+            .compare_exchange(
+                token.0,
+                token.0.wrapping_add(1),
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_ok()
+    }
+}
+
 /// 管理内嵌 Concord 进程、当前 API 客户端与流式后台线程。
 /// Windows 上 Helper 服务可用时，内核由 SYSTEM Helper 托管，GUI 保持普通权限；
-/// 否则在无 TUN 需求时以当前用户直接启动内核。`session` 每次启动/停止都会递增，
-/// 旧会话的日志、监控与看门狗线程据此自行退出。
+/// 否则在无 TUN 需求时以当前用户直接启动内核。
 pub struct Core {
     pub data_dir: PathBuf,
     pub events: Sender<CoreEvent>,
     api: RwLock<Option<Api>>,
-    session: AtomicU64,
+    session: Session,
     kernel: Mutex<Option<Child>>,
     job: Mutex<Option<JobHandle>>,
     op_lock: Mutex<()>,
@@ -254,7 +282,7 @@ impl Core {
             data_dir,
             events,
             api: RwLock::new(None),
-            session: AtomicU64::new(0),
+            session: Session::new(),
             kernel: Mutex::new(None),
             job: Mutex::new(None),
             op_lock: Mutex::new(()),
@@ -282,19 +310,19 @@ impl Core {
     }
 
     pub fn start(self: &Arc<Self>, settings: Settings, profile: Option<Profile>) {
-        let session = self.session.fetch_add(1, Ordering::SeqCst) + 1;
+        let session = self.session.begin();
         let core = self.clone();
         std::thread::spawn(move || core.run_start(session, settings, profile));
     }
 
     pub fn stop(self: &Arc<Self>) {
-        self.session.fetch_add(1, Ordering::SeqCst);
+        self.session.invalidate();
         let core = self.clone();
         std::thread::spawn(move || core.run_stop());
     }
 
     pub fn stop_now(&self) {
-        self.session.fetch_add(1, Ordering::SeqCst);
+        self.session.invalidate();
         let _guard = self.op_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.kill_child();
         if let Ok(mut api) = self.api.write() {
@@ -345,12 +373,12 @@ impl Core {
 
     fn run_start(
         self: &Arc<Self>,
-        session: u64,
+        session: SessionToken,
         settings: Settings,
         profile: Option<Profile>,
     ) {
         let guard = self.op_lock.lock().unwrap_or_else(|e| e.into_inner());
-        if self.session.load(Ordering::SeqCst) != session {
+        if !self.session.is_active(session) {
             return;
         }
         self.kill_child();
@@ -371,7 +399,7 @@ impl Core {
                 return;
             }
         };
-        if self.session.load(Ordering::SeqCst) != session {
+        if !self.session.is_active(session) {
             return;
         }
         let warnings = match validate_profile(&exe, &self.data_dir, &config_path) {
@@ -383,8 +411,6 @@ impl Core {
         };
         let log_path = self.data_dir.join("concord.log");
         let api = Api::new(settings.controller_port, &settings.secret);
-        // 安装器已在升级阶段同步 Helper 服务；启动时不再为更新 Helper 请求
-        // UAC，服务不匹配时非 TUN 回退本地内核，由设置页处理显式更新。
         let via_helper = {
             #[cfg(windows)]
             {
@@ -499,7 +525,7 @@ impl Core {
 
         let mut version = None;
         for _ in 0..80 {
-            if self.session.load(Ordering::SeqCst) != session {
+            if !self.session.is_active(session) {
                 self.kill_child();
                 self.pid.store(0, Ordering::SeqCst);
                 return;
@@ -572,14 +598,14 @@ impl Core {
     }
 }
 
-fn spawn_logs(core: Arc<Core>, session: u64, api: Api) {
+fn spawn_logs(core: Arc<Core>, session: SessionToken, api: Api) {
     std::thread::spawn(move || {
         use std::io::BufRead;
-        while core.session.load(Ordering::SeqCst) == session {
+        while core.session.is_active(session) {
             if let Ok(resp) = api.logs("info") {
                 let reader = std::io::BufReader::new(resp);
                 for line in reader.lines() {
-                    if core.session.load(Ordering::SeqCst) != session {
+                    if !core.session.is_active(session) {
                         return;
                     }
                     let Ok(line) = line else { break };
@@ -592,7 +618,7 @@ fn spawn_logs(core: Arc<Core>, session: u64, api: Api) {
                     }
                 }
             }
-            if core.session.load(Ordering::SeqCst) != session {
+            if !core.session.is_active(session) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(600));
@@ -600,10 +626,10 @@ fn spawn_logs(core: Arc<Core>, session: u64, api: Api) {
     });
 }
 
-fn spawn_monitor(core: Arc<Core>, session: u64, api: Api) {
+fn spawn_monitor(core: Arc<Core>, session: SessionToken, api: Api) {
     std::thread::spawn(move || {
         let mut last: Option<Instant> = None;
-        while core.session.load(Ordering::SeqCst) == session {
+        while core.session.is_active(session) {
             let interval = core.conns_interval_ms.load(Ordering::Relaxed);
             let due = match last {
                 Some(at) => interval > 0 && at.elapsed() >= Duration::from_millis(interval),
@@ -615,10 +641,8 @@ fn spawn_monitor(core: Arc<Core>, session: u64, api: Api) {
                 }
                 last = Some(Instant::now());
             } else if interval == 0 {
-                // 手动刷新期间不计时，恢复自动刷新时立即拉取一次。
                 last = None;
             }
-            // 100ms 粒度让刷新频率的调整尽快生效。
             std::thread::sleep(Duration::from_millis(100));
         }
     });
@@ -626,17 +650,17 @@ fn spawn_monitor(core: Arc<Core>, session: u64, api: Api) {
 
 /// 定期读取 `/proxies`，让界面跟上内核自动测速组（如按 `interval`
 /// 定时测速的 url-test）更新后的延迟历史和当前节点。
-fn spawn_proxy_monitor(core: Arc<Core>, session: u64, api: Api) {
+fn spawn_proxy_monitor(core: Arc<Core>, session: SessionToken, api: Api) {
     std::thread::spawn(move || {
-        while core.session.load(Ordering::SeqCst) == session {
+        while core.session.is_active(session) {
             for _ in 0..12 {
-                if core.session.load(Ordering::SeqCst) != session {
+                if !core.session.is_active(session) {
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(250));
             }
             if let Ok(proxies) = api.proxies() {
-                if core.session.load(Ordering::SeqCst) != session {
+                if !core.session.is_active(session) {
                     return;
                 }
                 core.emit(CoreEvent::Proxies(proxies));
@@ -645,11 +669,11 @@ fn spawn_proxy_monitor(core: Arc<Core>, session: u64, api: Api) {
     });
 }
 
-fn spawn_watchdog(core: Arc<Core>, session: u64) {
+fn spawn_watchdog(core: Arc<Core>, session: SessionToken) {
     let mut helper_errors = 0u32;
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_millis(800));
-        if core.session.load(Ordering::SeqCst) != session {
+        if !core.session.is_active(session) {
             break;
         }
         let via_helper = core.use_helper.load(Ordering::SeqCst);
@@ -672,10 +696,8 @@ fn spawn_watchdog(core: Arc<Core>, session: u64) {
         } else {
             None
         };
-        // Serialize observation and cleanup with start/stop/reload, and only
-        // claim the exit when this session is still current.
         let _guard = core.op_lock.lock().unwrap_or_else(|e| e.into_inner());
-        if core.session.load(Ordering::SeqCst) != session {
+        if !core.session.is_active(session) {
             break;
         }
         let exited = if via_helper {
@@ -698,16 +720,7 @@ fn spawn_watchdog(core: Arc<Core>, session: u64) {
             }
         };
         if let Some(status) = exited {
-            if core
-                .session
-                .compare_exchange(
-                    session,
-                    session.wrapping_add(1),
-                    Ordering::SeqCst,
-                    Ordering::SeqCst,
-                )
-                .is_err()
-            {
+            if !core.session.claim_exit(session) {
                 break;
             }
             if via_helper {

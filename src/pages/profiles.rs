@@ -10,12 +10,8 @@ use crate::backend::config::{ago_text, editor_font_size_px, rfc3339_to_unix};
 use crate::ui::*;
 use crate::yaml;
 
-/// The tints the subscription tiles take in turn, so neighbours read apart.
 const TINTS: [Tint; 4] = [Tint::Blue, Tint::Teal, Tint::Purple, Tint::Green];
 
-/// A provider's source line: vehicle kind, node count and when it last updated.
-/// What a rule provider holds, and where it was last had: "Domain · YAML ·
-/// 68,312 条 · 更新于 3 小时前".
 fn provider_line(provider: &RuleProvider) -> String {
     let mut parts = vec![provider.behavior.clone()];
     match provider.format.as_str() {
@@ -64,7 +60,6 @@ fn provider_look(remote: bool) -> (&'static str, Tint) {
     }
 }
 
-/// A read-only code viewer with line numbers, scrolling through `handle`.
 fn code_panel(
     id: &'static str,
     handle: &ScrollHandle,
@@ -274,8 +269,6 @@ impl Myhomo {
                             ),
                     );
                     let updated = ago_text(profile.updated_at);
-                    // In a flex row the control hugs its label instead of
-                    // filling the column.
                     let state = cell(
                         Col::Fixed(124.),
                         div().flex().items_center().child(if selected {
@@ -380,7 +373,6 @@ impl Myhomo {
             );
         }
 
-        // 配置提供者与运行时配置的入口。
         els.push(section_label("配置与提供者").into_any_element());
         let tools = segmented_list(vec![
             ListItem::new("profiles-providers", "配置提供者")
@@ -677,7 +669,6 @@ impl Myhomo {
             return els;
         }
 
-        // 代理提供者：按名称排列，每项显示来源、节点数与更新时间。
         let proxy_count = self.proxy_providers.len();
         els.push(
             list_subheader(
@@ -729,7 +720,6 @@ impl Myhomo {
             els.push(segment_rows(rows).into_any_element());
         }
 
-        // 规则提供者：沿用规则页的顺序（规则首次引用的先后）。
         let rule_count = self.rule_providers.len();
         els.push(
             list_subheader(

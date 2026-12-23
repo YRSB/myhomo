@@ -1,5 +1,3 @@
-//! Build-time metadata derived from the fetched Concord kernel. Kept free of
-//! heavy dependencies so the standalone Helper binary can share it.
 
 use std::path::PathBuf;
 
@@ -7,7 +5,6 @@ use std::path::PathBuf;
 /// `resources/kernel-release.txt` 生成。
 pub const EMBEDDED_KERNEL_VERSION: &str = env!("MYHOMO_KERNEL_VERSION");
 
-/// 上游 release 的完整标签（如 `v0.1.1+3`），用于关于页展示。
 pub const EMBEDDED_KERNEL_RELEASE: &str = env!("MYHOMO_KERNEL_RELEASE");
 
 /// 内核的构建指纹，由 `build.rs` 根据 `resources/bin/concord`（Windows 为
@@ -15,7 +12,6 @@ pub const EMBEDDED_KERNEL_RELEASE: &str = env!("MYHOMO_KERNEL_RELEASE");
 /// 正在运行的旧内核。
 pub const EMBEDDED_KERNEL_FINGERPRINT: &str = env!("MYHOMO_KERNEL_FINGERPRINT");
 
-/// 当前构建期望的内核文件大小，用于在启动前校验旁路内核是否完整。
 pub fn bundled_kernel_size() -> u64 {
     env!("MYHOMO_KERNEL_SIZE").parse().unwrap_or(0)
 }
@@ -59,12 +55,10 @@ pub fn config_dir() -> PathBuf {
     std::env::temp_dir()
 }
 
-/// 应用数据目录：配置根目录下的 `myhomo`。
 pub fn data_dir() -> PathBuf {
     config_dir().join("myhomo")
 }
 
-/// 关于页展示的内核平台标签。
 pub fn kernel_platform_label() -> &'static str {
     if cfg!(windows) {
         "Windows x64"

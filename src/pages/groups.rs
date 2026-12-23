@@ -4,24 +4,25 @@ use gpui_kit_material::tokens::state;
 
 use crate::app::{Myhomo, is_group, unprobeable_kind};
 use crate::backend::api::ProxyInfo;
+use crate::backend::config::{GroupSort, GroupView};
 use crate::ui::*;
 
-/// Narrowest node card before the grid drops a column, the gap between cards
-/// and between grid rows, and the horizontal padding inside a group card.
 const NODE_CARD_MIN: f32 = 200.;
 const NODE_GAP: f32 = 16.;
 const NODE_PANEL_PAD: f32 = 16.;
 const NODE_PANEL_RADIUS: f32 = 20.;
-/// How far one click of the tab strip's arrows scrolls horizontally.
+const NODE_CARD_HEIGHT: f32 = 104.;
+const NODE_CARD_RADIUS: f32 = 16.;
+const NODE_CARD_PAD_X: f32 = 14.;
+const NODE_CARD_GAP: f32 = 8.;
+const NODE_CARD_TEST_SIZE: f32 = 28.;
+const NODE_CARD_BADGE_SIZE: f32 = 20.;
 const TAB_SCROLL_STEP: f32 = 240.;
 
-/// A proxy group as the page lists it.
 pub(crate) struct Group {
     pub(crate) name: String,
     kind: String,
     now: Option<String>,
-    /// 可固定选择的组（URLTest、Fallback、Smart）才有：空字符串表示未固定，
-    /// 否则是首选的节点名。
     fixed: Option<String>,
     members: Vec<String>,
 }
@@ -44,7 +45,6 @@ fn group_kind_label(kind: &str) -> &'static str {
     }
 }
 
-/// A group's leading icon and its tint.
 fn group_look(kind: &str) -> (&'static str, Tint) {
     match kind {
         "Selector" => ("ads_click", Tint::Blue),
@@ -57,7 +57,6 @@ fn group_look(kind: &str) -> (&'static str, Tint) {
     }
 }
 
-/// A node's protocol as the list writes it.
 fn node_type_label(kind: &str) -> String {
     match kind {
         "" => "节点".into(),
@@ -70,8 +69,6 @@ fn node_type_label(kind: &str) -> String {
     }
 }
 
-/// A group member's type, in the short English terms cards show: Auto,
-/// Select, Fallback and so on.
 fn group_type_label(kind: &str) -> &'static str {
     match kind {
         "Selector" => "Select",
@@ -84,7 +81,6 @@ fn group_type_label(kind: &str) -> &'static str {
     }
 }
 
-/// A member's kind: a node's protocol, or the kind of group it is.
 fn member_kind_label(info: Option<&ProxyInfo>) -> String {
     match info {
         Some(info) if is_group(info) => group_type_label(&info.kind).into(),
@@ -93,9 +89,6 @@ fn member_kind_label(info: Option<&ProxyInfo>) -> String {
     }
 }
 
-/// A group's second line: its type and current choice, in the same short
-/// English terms the node cards use. Its latency follows this and the group
-/// size closes the line.
 fn group_summary(group: &Group) -> String {
     let label = group_type_label(&group.kind);
     match group.pinned().or(group.now.as_deref()) {
@@ -113,7 +106,7 @@ impl Myhomo {
             is_scrolled(&self.scrolls.groups),
             actions,
         );
-        if self.settings.group_view == "tab" {
+        if self.settings.group_view == GroupView::Tab {
             let content: AnyElement = match self.groups_status_items(cx) {
                 Err(status) => {
                     let mut items = Vec::new();
@@ -175,9 +168,6 @@ impl Myhomo {
         groups
     }
 
-    /// A node's last measured latency: the leaf's latest entry in the
-    /// kernel's history (this session's tests write there at once); a leaf
-    /// the kernel does not list falls back to the local record.
     fn node_delay(&self, member: &str) -> Option<u32> {
         let leaf = self.resolve_leaf(member);
         self.proxies
@@ -187,9 +177,6 @@ impl Myhomo {
             .or_else(|| self.delays.get(&leaf).copied())
     }
 
-    /// The members a group shows for `query`: filtered by search, minus
-    /// timeouts when asked, then in the chosen order. A group whose members
-    /// would all be hidden keeps them.
     fn group_members(&self, group: &Group, query: &str) -> Vec<String> {
         let named = query.is_empty() || group.name.to_lowercase().contains(query);
         let mut members: Vec<String> = group
@@ -208,16 +195,14 @@ impl Myhomo {
                 members = visible;
             }
         }
-        match self.settings.group_sort.as_str() {
-            "delay" => members.sort_by_key(|member| self.delay_sort_key(member)),
-            "name" => members.sort_by(|a, b| natural_cmp(sort_name(a), sort_name(b))),
-            _ => {}
+        match self.settings.group_sort {
+            GroupSort::Delay => members.sort_by_key(|member| self.delay_sort_key(member)),
+            GroupSort::Name => members.sort_by(|a, b| natural_cmp(sort_name(a), sort_name(b))),
+            GroupSort::Default => {}
         }
         members
     }
 
-    /// Whether a timed-out node is hidden: only a time-out the list shows
-    /// counts, and never the one in use, a group, or a built-in.
     fn hides_timeout(&self, group: &Group, member: &str) -> bool {
         if self.node_delay(member) != Some(0) {
             return false;
@@ -231,9 +216,6 @@ impl Myhomo {
         !is_group(info) && !unprobeable_kind(&info.kind)
     }
 
-    /// The sort key of a member for "按延迟": answered nodes by latency,
-    /// then timed-out ones, then untested ones. A node's last known delay
-    /// counts, whether this session tested it or the kernel recorded it.
     fn delay_sort_key(&self, member: &str) -> (u8, u32) {
         match self.node_delay(member) {
             Some(ms) if ms > 0 => (0, ms),
@@ -270,23 +252,22 @@ impl Myhomo {
                 .into_any_element(),
         );
 
-        // 显示形式、排序与筛选。
         let menu = MaterialMenu::new("group-options-menu")
             .group(
                 MenuGroup::new()
                     .label("显示形式")
                     .items(vec![
-                        self.view_item("列表", "list", cx),
-                        self.view_item("分页", "tab", cx),
+                        self.view_item("列表", GroupView::List, cx),
+                        self.view_item("分页", GroupView::Tab, cx),
                     ]),
             )
             .group(
                 MenuGroup::new()
                     .label("排序")
                     .items(vec![
-                        self.sort_item("默认顺序", "default", cx),
-                        self.sort_item("按延迟", "delay", cx),
-                        self.sort_item("按名称", "name", cx),
+                        self.sort_item("默认顺序", GroupSort::Default, cx),
+                        self.sort_item("按延迟", GroupSort::Delay, cx),
+                        self.sort_item("按名称", GroupSort::Name, cx),
                     ]),
             )
             .group(
@@ -339,7 +320,7 @@ impl Myhomo {
     fn view_item(
         &self,
         label: &'static str,
-        value: &'static str,
+        value: GroupView,
         cx: &mut Context<Self>,
     ) -> MaterialMenuItem {
         let selected = self.settings.group_view == value;
@@ -352,7 +333,7 @@ impl Myhomo {
             let _ = view.update(cx, |this, cx| {
                 this.group_options_open = false;
                 if this.settings.group_view != value {
-                    this.settings.group_view = value.to_string();
+                    this.settings.group_view = value;
                     this.persist_settings();
                     this.scrolls.groups.scroll_to_item(0);
                 }
@@ -364,7 +345,7 @@ impl Myhomo {
     fn sort_item(
         &self,
         label: &'static str,
-        value: &'static str,
+        value: GroupSort,
         cx: &mut Context<Self>,
     ) -> MaterialMenuItem {
         let selected = self.settings.group_sort == value;
@@ -377,7 +358,7 @@ impl Myhomo {
             let _ = view.update(cx, |this, cx| {
                 this.group_options_open = false;
                 if this.settings.group_sort != value {
-                    this.settings.group_sort = value.to_string();
+                    this.settings.group_sort = value;
                     this.persist_settings();
                 }
                 cx.notify();
@@ -449,8 +430,6 @@ impl Myhomo {
             .into_any_element()
     }
 
-    /// Why no groups can be shown (kernel off, still loading, no groups, or
-    /// nothing matching the search), or `Ok` with all groups when ready.
     fn groups_status_items(
         &self,
         cx: &mut Context<Self>,
@@ -507,8 +486,6 @@ impl Myhomo {
         let query = self.proxies_query.read(cx).value().to_lowercase();
         let columns = self.node_columns(2. * NODE_PANEL_PAD);
         for (gi, group) in groups.iter().enumerate() {
-            // A group is shown by its name, whole; else by the nodes of its
-            // own that match.
             let named = query.is_empty() || group.name.to_lowercase().contains(&query);
             let members = self.group_members(group, &query);
             if members.is_empty() && !named {
@@ -519,9 +496,6 @@ impl Myhomo {
         items
     }
 
-    /// The paged form of the proxy groups page, after FlClash's tab view:
-    /// group chips stay above the scroll area and the selected group's cards
-    /// fill the page in the same responsive grid.
     fn groups_tab_view(&mut self, groups: Vec<Group>, cx: &mut Context<Self>) -> Div {
         let query = self.proxies_query.read(cx).value().to_lowercase();
         let visible: Vec<usize> = groups
@@ -759,7 +733,6 @@ impl Myhomo {
             .child(page_body_items(&self.scrolls.groups, items))
     }
 
-    /// Scrolls the paged view's tab strip horizontally, for its arrow buttons.
     fn scroll_group_tabs(&mut self, delta: f32, cx: &mut Context<Self>) {
         let handle = &self.scrolls.groups_tabs;
         let offset = handle.offset().x;
@@ -769,17 +742,12 @@ impl Myhomo {
         cx.notify();
     }
 
-    /// How many node cards fit in one grid row, after `extra_inset` is taken
-    /// from the page width. Like FlClash's views, the grid reflows with the
-    /// available width around a minimum card width.
     fn node_columns(&self, extra_inset: f32) -> usize {
         let available = (self.width - 2. * PAGE_PAD - extra_inset).max(0.);
         let fit = ((available + NODE_GAP) / (NODE_CARD_MIN + NODE_GAP)).floor() as usize;
         fit.clamp(1, 5)
     }
 
-    /// Adds a group's header and, when expanded, its grid rows of node cards
-    /// to the page's direct children, so each row can be scrolled to by index.
     fn push_group(
         &self,
         items: &mut Vec<AnyElement>,
@@ -802,8 +770,6 @@ impl Myhomo {
                 .as_ref()
                 .and_then(|target| members.iter().position(|member| member == target))
         };
-        // Items are the scroll area's direct children in order: the header,
-        // then one item per grid row of cards.
         let locate_index = locate_row.map(|row| header_index + 1 + row / columns);
         items.push(
             div()
@@ -836,10 +802,6 @@ impl Myhomo {
             );
             return;
         }
-        // The group is one card that unfolds downward: the header is its top
-        // strip and, when expanded, each grid row is a body strip sharing the
-        // same fill and side borders. Rows stay direct scroll items so locate
-        // can target one, and only the last row rounds and closes the bottom.
         let chunks: Vec<&[String]> = members.chunks(columns).collect();
         let row_count = chunks.len();
         for (row_idx, row_members) in chunks.into_iter().enumerate() {
@@ -876,8 +838,6 @@ impl Myhomo {
         }
     }
 
-    /// A group's card header: its kind icon, name and current pick, with the
-    /// locate, test and fold controls at its end.
     fn group_header(
         &self,
         gi: usize,
@@ -1091,9 +1051,6 @@ impl Myhomo {
         header
     }
 
-    /// A node's compact grid card, after FlClash's proxy card: the name (up
-    /// to two lines) with its check or pin badge at the top right, and the
-    /// protocol, latency and bolt test along the bottom.
     fn node_card(
         &self,
         gi: usize,
@@ -1123,7 +1080,7 @@ impl Myhomo {
         } else if selected {
             Some(
                 symbol("check_circle", true)
-                    .size(rem(20.))
+                    .size(rem(NODE_CARD_BADGE_SIZE))
                     .color(color(ColorRole::PRIMARY))
                     .into_any_element(),
             )
@@ -1162,7 +1119,7 @@ impl Myhomo {
             let member_name = member.to_string();
             let bolt = div()
                 .id((ElementId::from("node-delay"), key.clone()))
-                .size(rem(28.))
+                .size(rem(NODE_CARD_TEST_SIZE))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -1184,10 +1141,6 @@ impl Myhomo {
                         .size(rem(20.))
                         .color(color(ColorRole::PRIMARY)),
                 );
-            // The button box is 28dp around a 20dp glyph, like the badge at
-            // the top right. Let the box take 4dp of the card's padding so
-            // the glyph's box lines up with the badge's and both share the
-            // same centre line, while the round hit area stays 28dp.
             div()
                 .flex_none()
                 .mr(rem(-4.))
@@ -1217,18 +1170,19 @@ impl Myhomo {
         div()
             .id((ElementId::from("node-card"), key))
             .w_full()
-            .h(rem(104.))
+            .h(rem(NODE_CARD_HEIGHT))
             .flex()
             .flex_col()
             .justify_between()
-            .gap(rem(8.))
-            .px(rem(14.))
+            .gap(rem(NODE_CARD_GAP))
+            .px(rem(NODE_CARD_PAD_X))
             .pt(rem(12.))
-            // The 28dp test button centres its glyph 14dp above the row's
-            // bottom, so a 8dp inset keeps its optical edge even with the
-            // top row's padding; cards without the button keep 12dp.
-            .pb(rem(if probeable { 8. } else { 12. }))
-            .rounded(rem(16.))
+            .pb(rem(if probeable {
+                NODE_CARD_GAP
+            } else {
+                12.
+            }))
+            .rounded(rem(NODE_CARD_RADIUS))
             .border_1()
             .border_color(edge)
             .bg(base)

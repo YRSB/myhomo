@@ -1,5 +1,3 @@
-//! Presentation helpers shared by the pages: type, icons, surfaces, the page
-//! frame, hero cards, tables and settings rows.
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -12,22 +10,16 @@ use gpui_kit_material::color::themes::{Contrast, ThemeId, ThemeMode};
 use gpui_kit_material::icons::{Icon, Style, Symbol};
 use gpui_kit_material::prelude::*;
 
-/// The height of the title bar the window draws itself.
 pub const TITLE_BAR_HEIGHT: f32 = 40.;
-/// The navigation rail's width (collapsed; the kit's `RAIL_EXPANDED_WIDTH`
-/// is the other one).
-pub const RAIL_WIDTH: f32 = 96.;
+pub use gpui_kit_material::components::RAIL_COLLAPSED_WIDTH as RAIL_WIDTH;
 /// The window width from which an expanded rail sits beside the content; a
 /// narrower one shows it floating over the content instead.
 pub const RAIL_DOCKS_AT: f32 = 1000.;
-/// The margin between the content pane and the window's edges.
 pub const PANE_MARGIN: f32 = 8.;
-/// A page's inset from the pane's edges.
 pub const PAGE_PAD: f32 = 24.;
 /// The width of the content area below which the settings page shows one pane.
 pub const SETTINGS_SPLIT: f32 = 1000.;
 
-// Type.
 
 /// The interface's typeface: the platform's CJK UI face, whose Latin keeps
 /// step with the Chinese beside it. User content is set in [`latin`] instead.
@@ -41,7 +33,6 @@ pub fn font_family() -> &'static str {
     }
 }
 
-/// The face of user content: names, hosts and numbers.
 fn latin_family() -> &'static str {
     if cfg!(target_os = "macos") {
         "Helvetica Neue"
@@ -52,8 +43,6 @@ fn latin_family() -> &'static str {
     }
 }
 
-/// The colour emoji face, for the flags and icons subscriptions name
-/// their nodes with.
 fn emoji_family() -> &'static str {
     if cfg!(target_os = "macos") {
         "Apple Color Emoji"
@@ -64,7 +53,6 @@ fn emoji_family() -> &'static str {
     }
 }
 
-/// The monospace face of addresses and log lines, and what it falls back to.
 fn mono_family() -> (&'static str, &'static str) {
     if cfg!(target_os = "macos") {
         ("Menlo", "Monaco")
@@ -85,7 +73,6 @@ pub fn type_role<E: Styled>(element: E, role: TypeRole) -> E {
         .font_weight(FontWeight(scale.font_weight as f32))
 }
 
-/// Text in a type role.
 pub fn text(role: TypeRole, ink: ColorRole, content: impl Into<SharedString>) -> Div {
     type_role(div(), role)
         .text_color(color(ink))
@@ -121,7 +108,6 @@ pub fn highlighted_line(
     }
 }
 
-/// [`line`] for user content, in the [`latin`] face.
 pub fn name_line(role: TypeRole, ink: ColorRole, content: impl Into<SharedString>) -> Div {
     latin(line(role, ink, content))
 }
@@ -152,12 +138,10 @@ pub fn mono_style<E: Styled>(mut element: E) -> E {
     element
 }
 
-/// An address, a port or a log line, in monospace.
 pub fn mono(content: impl Into<SharedString>) -> Div {
     mono_style(div()).child(content.into())
 }
 
-// Icons.
 
 thread_local! {
     static PATHS: RefCell<HashMap<(&'static str, bool), SharedString>> = Default::default();
@@ -183,12 +167,10 @@ pub fn symbol(name: &'static str, filled: bool) -> Icon {
     Icon::new(path)
 }
 
-/// A 24dp-class symbol in an ink of the theme.
 pub fn icon(name: &'static str, size: f32, ink: ColorRole) -> Icon {
     symbol(name, false).size(rem(size)).color(color(ink))
 }
 
-// Surfaces.
 
 /// A Material Symbol by name, or the placeholder for a name that does not
 /// exist.
@@ -206,7 +188,6 @@ pub fn card_role() -> ColorRole {
     }
 }
 
-/// An informational chip (not interactive).
 pub fn pill(label: impl Into<SharedString>, bg: ColorRole, fg: ColorRole) -> Div {
     type_role(div(), TypeRole::LabelMedium)
         .flex_none()
@@ -218,7 +199,6 @@ pub fn pill(label: impl Into<SharedString>, bg: ColorRole, fg: ColorRole) -> Div
         .child(label.into())
 }
 
-/// A card holding rows, as the settings panes group them.
 pub fn group(rows: Vec<AnyElement>) -> Div {
     let count = rows.len();
     div()
@@ -240,7 +220,6 @@ pub fn group(rows: Vec<AnyElement>) -> Div {
         }))
 }
 
-/// Small print under a group, inset like a section label.
 pub fn footnote(content: impl Into<SharedString>) -> Div {
     text(TypeRole::BodySmall, ColorRole::ON_SURFACE_VARIANT, content).px(rem(4.))
 }
@@ -249,7 +228,6 @@ pub fn section_label(label: impl Into<SharedString>) -> Div {
     text(TypeRole::TitleSmall, ColorRole::ON_SURFACE_VARIANT, label).px(rem(4.))
 }
 
-/// A labelled group of settings.
 pub fn section(label: impl Into<SharedString>) -> Div {
     div()
         .flex()
@@ -258,7 +236,6 @@ pub fn section(label: impl Into<SharedString>) -> Div {
         .child(section_label(label))
 }
 
-/// The empty state of a list: an icon over a short explanation.
 pub fn empty(
     icon_name: &'static str,
     title: impl Into<SharedString>,
@@ -284,13 +261,11 @@ pub fn empty(
         })
 }
 
-// Settings rows.
 
 /// The indent of a settings row's text from the row's content edge: the
 /// leading icon (24) and the gap after it (16).
 pub const ROW_INDENT: f32 = 40.;
 
-/// A settings row's title over its supporting element.
 fn row_text(title: SharedString, supporting: Option<AnyElement>) -> Div {
     div()
         .flex()
@@ -300,7 +275,6 @@ fn row_text(title: SharedString, supporting: Option<AnyElement>) -> Div {
         .children(supporting)
 }
 
-/// Supporting text under a settings row's title.
 pub fn supporting(content: impl Into<SharedString>) -> AnyElement {
     text(
         TypeRole::BodyMedium,
@@ -310,7 +284,6 @@ pub fn supporting(content: impl Into<SharedString>) -> AnyElement {
     .into_any_element()
 }
 
-/// A settings row: an icon, a title over supporting text, and a trailing control.
 pub fn setting_row(
     icon_name: &'static str,
     title: impl Into<SharedString>,
@@ -327,9 +300,6 @@ pub fn setting_row_with(
     supporting: Option<AnyElement>,
     trailing: Option<AnyElement>,
 ) -> AnyElement {
-    // The icon sits on the title's first line, however many lines the text
-    // takes. The text claims a real width, so a control that does not fit
-    // beside it wraps onto a line of its own, under the title.
     div()
         .flex()
         .items_center()
@@ -367,8 +337,6 @@ pub fn setting_row_with(
         .into_any_element()
 }
 
-/// A settings row whose control sits under the text, lined up with the title:
-/// for controls too wide to share a line with it.
 pub fn setting_row_stacked(
     icon_name: &'static str,
     title: impl Into<SharedString>,
@@ -400,7 +368,6 @@ pub fn setting_row_stacked(
         .into_any_element()
 }
 
-// The page frame.
 
 /// A page's header, above what scrolls: its headline and its actions at the
 /// trailing edge, with a divider once the page has scrolled beneath it.
@@ -428,8 +395,6 @@ pub fn page_header(
             ColorRole::ON_SURFACE,
             title,
         )))
-        // The actions wrap together, and inside themselves when the pane is
-        // too narrow for one line.
         .child(
             div()
                 .flex()
@@ -442,7 +407,6 @@ pub fn page_header(
         )
 }
 
-/// Whether a page has been scrolled under its header.
 pub fn is_scrolled(handle: &ScrollHandle) -> bool {
     handle.offset().y < px(0.)
 }
@@ -459,7 +423,6 @@ pub fn scrollbar_overlay<H: ScrollbarHandle + Clone>(handle: &H) -> Div {
     )
 }
 
-/// A page's scrolling content, under its header.
 pub fn page_body(
     handle: &ScrollHandle,
     children: impl IntoIterator<Item = AnyElement>,
@@ -520,14 +483,11 @@ pub fn page_body_items(
         .child(scrollbar_overlay(handle))
 }
 
-/// A paragraph under a headline, in the page's own words.
 pub fn lede(content: impl Into<SharedString>) -> Div {
     text(TypeRole::BodyMedium, ColorRole::ON_SURFACE_VARIANT, content)
 }
 
-// Hero cards.
 
-/// The tone of a [`hero`]: the primary container, or a neutral surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeroTone {
     Neutral,
@@ -535,7 +495,6 @@ pub enum HeroTone {
 }
 
 impl HeroTone {
-    /// The container and the ink of the text on it.
     fn roles(self) -> (ColorRole, ColorRole) {
         match self {
             Self::Primary => (ColorRole::PRIMARY_CONTAINER, ColorRole::ON_PRIMARY_CONTAINER),
@@ -578,7 +537,6 @@ pub fn hero(tone: HeroTone, main: Vec<AnyElement>, trailing: Vec<AnyElement>) ->
         )
 }
 
-/// A status dot with its label.
 pub fn status_line(dot: ColorRole, ink: ColorRole, label: impl Into<SharedString>) -> Div {
     div()
         .flex()
@@ -588,7 +546,6 @@ pub fn status_line(dot: ColorRole, ink: ColorRole, label: impl Into<SharedString
         .child(text(TypeRole::LabelLarge, ink, label))
 }
 
-// Tables.
 
 /// The width of a table column: fixed, or the rest of the row, at least a
 /// minimum wide.
@@ -598,19 +555,16 @@ pub enum Col {
     Rest(f32),
 }
 
-/// A cell of a table row or header, as wide as its column.
 pub fn cell(width: Col, content: impl IntoElement) -> Div {
     div()
         .map(|d| match width {
             Col::Fixed(w) => d.flex_none().w(rem(w)).min_w_0(),
             Col::Rest(min) => d.flex_1().min_w(rem(min)),
         })
-        // The gutter after the column.
         .pr(rem(12.))
         .child(content)
 }
 
-/// The label of a column in a table's header row.
 pub fn head(label: impl Into<SharedString>, width: Col) -> Div {
     cell(
         width,
@@ -618,7 +572,6 @@ pub fn head(label: impl Into<SharedString>, width: Col) -> Div {
     )
 }
 
-/// An outlined table: a header row over rows separated by hairlines.
 pub fn table(header: Vec<AnyElement>, rows: Vec<AnyElement>) -> Div {
     div()
         .rounded(rem(16.))
@@ -657,7 +610,6 @@ pub fn table_row(cells: Vec<AnyElement>, height: f32, tint: Option<Rgba>) -> Div
         .children(cells)
 }
 
-// Latency.
 
 /// A latency's health: green under 300 ms, amber under a second, red beyond
 /// and when it timed out; grey when unmeasured.
@@ -671,7 +623,6 @@ pub fn latency_role(delay: Option<u32>) -> ColorRole {
     }
 }
 
-/// A latency in words: unmeasured, timed out, or whole milliseconds.
 pub fn delay_text(delay: Option<u32>) -> String {
     match delay {
         None => "未测速".into(),
@@ -680,7 +631,6 @@ pub fn delay_text(delay: Option<u32>) -> String {
     }
 }
 
-// Ordering.
 
 /// Names in the order people expect: case aside, and runs of digits by their
 /// value, so "节点 2" comes before "节点 10".
@@ -730,7 +680,6 @@ pub fn sort_name(name: &str) -> &str {
     })
 }
 
-// Actions.
 
 pub fn click_action<T: 'static>(
     cx: &Context<T>,
@@ -800,7 +749,6 @@ pub fn truncate(text: &str, max_chars: usize) -> String {
     out
 }
 
-// Segmented rows with a trailing element of the caller's.
 
 /// A two-line row of a segmented list. The kit's list item takes only its
 /// own leading and trailing kinds; this one takes any element, for a row
@@ -813,7 +761,6 @@ pub fn list_row(
     trailing: Vec<AnyElement>,
 ) -> Div {
     let (index, count) = place;
-    // 16dp round the list's ends, 4dp where two of its rows meet.
     let top = if index == 0 {
         LIST_SEGMENT_RADIUS
     } else {
@@ -842,8 +789,6 @@ pub fn list_row(
         .children(trailing)
 }
 
-/// A [`list_row`]'s text: its headline over one supporting line, each cut
-/// with an ellipsis where it does not fit.
 pub fn list_text(headline: impl Into<SharedString>, supporting: Option<SharedString>) -> Div {
     div()
         .flex()
@@ -855,8 +800,6 @@ pub fn list_text(headline: impl Into<SharedString>, supporting: Option<SharedStr
         })
 }
 
-/// A list row's leading figure, as the kit's `ListLeading::Monogram`: a
-/// number or letter in a round primary-container circle.
 pub fn monogram(figure: impl Into<SharedString>) -> Div {
     type_role(div(), TypeRole::TitleMedium)
         .flex_none()
@@ -881,13 +824,10 @@ fn tag_frame() -> Div {
         .text_color(color(ColorRole::ON_SURFACE_VARIANT))
 }
 
-/// A quiet label beside a name, as what kind of thing it is: small text in
-/// a hairline box, taking no colour from the theme.
 pub fn tag(label: impl Into<SharedString>) -> Div {
     tag_frame().child(label.into())
 }
 
-/// [`tag`] whose matching runs carry highlight styling, as search hits do.
 pub fn highlighted_tag(
     label: impl Into<SharedString>,
     highlights: Vec<(Range<usize>, HighlightStyle)>,
@@ -900,7 +840,6 @@ pub fn highlighted_tag(
     }
 }
 
-/// A count with its thousands set off: `68,312`.
 pub fn thousands(count: u64) -> String {
     let digits = count.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
@@ -914,7 +853,6 @@ pub fn thousands(count: u64) -> String {
 }
 
 
-/// The rows of one segmented list, 2dp apart.
 pub fn segment_rows(rows: Vec<AnyElement>) -> Div {
     div()
         .flex()
@@ -924,19 +862,14 @@ pub fn segment_rows(rows: Vec<AnyElement>) -> Div {
         .children(rows)
 }
 
-// Themes.
 
-/// One colour family of themes.
 pub struct ThemeFamily {
     pub label: &'static str,
-    /// Places in `THEMES`.
     pub themes: Vec<usize>,
 }
 
 const THEME_FAMILIES: [&str; 8] = ["中性", "棕色", "红色", "暖色", "绿色", "青色", "蓝色", "紫色"];
 
-/// A theme's primary in the light scheme, as hue in degrees and saturation
-/// and lightness from 0 to 1.
 fn theme_hsl(theme: ThemeId) -> (f32, f32, f32) {
     let primary = gpui_kit_material::theme::rgba(
         theme
@@ -1008,7 +941,6 @@ pub fn theme_families() -> &'static [ThemeFamily] {
     })
 }
 
-/// A theme's primary in the given scheme.
 fn theme_primary(place: usize, mode: ThemeMode) -> Rgba {
     let themes = &crate::app::THEMES;
     gpui_kit_material::theme::rgba(
@@ -1019,7 +951,6 @@ fn theme_primary(place: usize, mode: ThemeMode) -> Rgba {
     )
 }
 
-/// A theme's primary as a round swatch.
 pub fn theme_dot(place: usize, mode: ThemeMode, size: f32) -> Div {
     div()
         .flex_none()
@@ -1028,7 +959,6 @@ pub fn theme_dot(place: usize, mode: ThemeMode, size: f32) -> Div {
         .bg(theme_primary(place, mode))
 }
 
-/// [`theme_dot`] for a slot that takes an icon, as a button's.
 pub fn theme_dot_icon(place: usize, mode: ThemeMode, size: f32) -> Icon {
     symbol("circle", true)
         .size(rem(size))
@@ -1150,8 +1080,6 @@ mod tests {
     // The glob import of `gpui` shadows the built-in `#[test]`.
     use core::prelude::v1::test;
 
-    /// The symbols the pages name exist (an unknown name falls back to a
-    /// placeholder at runtime).
     #[test]
     fn symbols_resolve() {
         for name in [
@@ -1256,8 +1184,6 @@ mod tests {
         }
     }
 
-    /// Every theme is in one family, and the order of the menu is the
-    /// order of the wheel.
     #[test]
     fn theme_families_hold_every_theme_once() {
         let families = theme_families();

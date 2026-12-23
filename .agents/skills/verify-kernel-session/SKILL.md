@@ -43,6 +43,8 @@ pwsh -NoProfile -Command 'New-Item -ItemType Directory -Force target/verify-kern
 
 Checked on 2026-12-22 after the session-race fix in `src/backend/kernel.rs`:
 `PASS`, 349 explored states, depth 30, `MAX_OPS=2` (exit 0).
+Rerun on 2026-12-23 after wrapping `session` in `Session`/`SessionToken`:
+`PASS`, 349 explored states, depth 30, `MAX_OPS=2` (exit 0).
 
 History: at base commit `335a992f42a8797d6a8a34c9dbc94560827a8457` the checker
 failed with a 22-action counterexample (316 states): an old watchdog that had
@@ -61,14 +63,15 @@ recheck, and CAS-gated commit; the checker now passes.
   `335a992f42a8797d6a8a34c9dbc94560827a8457`. Move this forward only after
   confirming the model still describes the code at the new commit.
 - **Covered code:**
-  - `src/backend/kernel.rs:240-313`: `Core` fields (`session`, `api`, `pid`,
-    `op_lock`, `kernel`) and `Core::start` / `Core::stop`.
-  - `src/backend/kernel.rs:341-353`: `Core::kill_child` (child slot, direct
+  - `src/backend/kernel.rs:228-330`: `Session`/`SessionToken`, `Core` fields
+    (`session`, `api`, `pid`, `op_lock`, `kernel`) and `Core::start` /
+    `Core::stop`.
+  - `src/backend/kernel.rs:360-373`: `Core::kill_child` (child slot, direct
     child mode).
-  - `src/backend/kernel.rs:355-596`: `Core::run_start` checks, child spawn,
+  - `src/backend/kernel.rs:374-586`: `Core::run_start` checks, child spawn,
     `pid`/`api` writes, `KernelStarted`, watchdog spawn.
-  - `src/backend/kernel.rs:598-606`: `Core::run_stop`.
-  - `src/backend/kernel.rs:684-767`: `spawn_watchdog` fast session check,
+  - `src/backend/kernel.rs:588-598`: `Core::run_stop`.
+  - `src/backend/kernel.rs:672-744`: `spawn_watchdog` fast session check,
     `op_lock` acquisition and recheck, child observation, CAS-gated exit
     cleanup and `KernelStopped` emission.
   - `src/app.rs:1274-1286` and `:3257-3345`: entry point (restart/start) and

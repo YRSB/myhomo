@@ -14,9 +14,80 @@ pub use super::build_info::{
 /// 系统代理默认排除的地址（Windows ProxyOverride 格式）。
 pub const DEFAULT_PROXY_BYPASS: &str = "localhost;127.*;10.*;172.16.*;192.168.*;<local>";
 
-/// 默认延迟测试地址与超时。
 pub const DEFAULT_TEST_URL: &str = "https://www.gstatic.com/generate_204";
 pub const DEFAULT_DELAY_TIMEOUT_MS: u32 = 5000;
+
+macro_rules! string_enum {
+    ($name:ident { $($variant:ident => $text:literal),+ $(,)? } default $default:ident) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum $name {
+            $($variant),+
+        }
+
+        impl $name {
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $text),+
+                }
+            }
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self::$default
+            }
+        }
+
+        impl Serialize for $name {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str(self.as_str())
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let value = String::deserialize(deserializer)?;
+                Ok(match value.as_str() {
+                    $($text => Self::$variant),+,
+                    _ => Self::default(),
+                })
+            }
+        }
+    };
+}
+
+string_enum!(DnsEnhancedMode {
+    FakeIp => "fake-ip",
+    RedirHost => "redir-host",
+} default FakeIp);
+
+string_enum!(GroupView {
+    List => "list",
+    Tab => "tab",
+} default List);
+
+string_enum!(GroupSort {
+    Default => "default",
+    Delay => "delay",
+    Name => "name",
+} default Default);
+
+string_enum!(ConnsSort {
+    Start => "start",
+    Host => "host",
+    Process => "process",
+    Rule => "rule",
+    Chains => "chains",
+    Network => "network",
+    Source => "source",
+    Speed => "speed",
+    Total => "total",
+} default Start);
+
+string_enum!(ProfileKind {
+    Remote => "remote",
+    Local => "local",
+} default Remote);
 
 /// 编辑器字号档位：值、标签与像素大小。
 pub const EDITOR_FONT_SIZES: [(&str, &str, f32); 4] = [
@@ -54,16 +125,12 @@ pub struct Settings {
     pub mode: String,
     pub log_level: String,
     pub ipv6: bool,
-    /// 统一延迟（unified-delay）内核覆写。
     pub unified_delay: bool,
-    /// TCP 并发（tcp-concurrent）内核覆写。
     pub tcp_concurrent: bool,
     /// 始终查找连接进程（find-process-mode: always）。
     pub find_process_mode_always: bool,
     pub tun: bool,
-    /// TUN MTU。
     pub tun_mtu: u32,
-    /// TUN 严格路由（strict-route）。
     pub tun_strict_route: bool,
     /// TUN 排除路由地址，逗号/换行分隔的 CIDR。
     pub tun_route_exclude_address: String,
@@ -73,8 +140,7 @@ pub struct Settings {
     pub tun_udp_timeout: u32,
     /// 覆盖订阅中的 DNS 设置。
     pub dns_override: bool,
-    /// `fake-ip` 或 `redir-host`。
-    pub dns_enhanced_mode: String,
+    pub dns_enhanced_mode: DnsEnhancedMode,
     pub dns_nameserver: String,
     pub dns_fallback: String,
     pub dns_proxy_server_nameserver: String,
@@ -89,62 +155,43 @@ pub struct Settings {
     pub dark: bool,
     /// 深浅色跟随系统，此时不使用 `dark`。
     pub follow_system: bool,
-    /// 深色模式下使用纯黑背景。
     pub pure_black: bool,
     pub theme: usize,
     pub selected_profile: Option<String>,
     pub auto_start: bool,
     /// 开机自启动（Windows 当前用户 Run 项）。
     pub auto_launch: bool,
-    /// 开机自启动时直接隐藏到托盘。
     pub silent_launch: bool,
     /// 点击关闭按钮与 Alt+F4 时隐藏到托盘；关闭后从托盘菜单退出。
     pub close_to_tray: bool,
-    /// 是否启用全局快捷键。
     pub hotkeys_enabled: bool,
-    /// 启动时自动检查应用更新。
     pub check_updates_on_startup: bool,
     /// 上次检查应用更新的时间（Unix 秒）；自动检查按此限制为每天最多一次。
     pub last_update_check: u64,
-    /// 代码编辑器自动换行。
     pub editor_line_wrap: bool,
     /// 代码编辑器字号档位，见 [`EDITOR_FONT_SIZES`]。
     pub editor_font_size: String,
-    /// 导航栏在宽窗口中展开显示文字。
     pub rail_expanded: bool,
-    /// 代理组页显示形式：`list`（手风琴列表）或 `tab`（分组标签分页）。
-    pub group_view: String,
-    /// 代理组页节点排序：`default`、`delay` 或 `name`。
-    pub group_sort: String,
-    /// 代理组页隐藏测速超时的节点。
+    pub group_view: GroupView,
+    pub group_sort: GroupSort,
     pub hide_timeout: bool,
-    /// 代理组页显示配置里标记为 hidden 的代理组。
     pub show_hidden_groups: bool,
-    /// 日志页搜索是否按正则表达式匹配。
     pub log_regex: bool,
     /// 日志页“排除匹配”规则（空格分隔的正则词，全部命中则隐藏该行）。
     pub log_hide_regex: String,
-    /// 日志页是否启用排除规则。
     pub log_hide_enabled: bool,
-    /// 日志页保留的日志条数上限，超出后丢弃最早的日志。
     pub log_limit: usize,
     /// 连接页“排除连接”规则（空格分隔的正则词，全部命中时隐藏）。
     pub conns_hide_regex: String,
-    /// 连接页是否启用排除连接规则。
     pub conns_hide_enabled: bool,
-    /// 连接页自动刷新间隔（毫秒）。
     pub conns_refresh_ms: u64,
-    /// 连接页排序字段：`start`、`host`、`process`、`rule`、`chains`、
-    /// `network`、`source`、`speed` 或 `total`。
-    pub conns_sort: String,
-    /// 连接页排序是否倒序。
+    pub conns_sort: ConnsSort,
     pub conns_sort_desc: bool,
     /// 上次窗口的位置与大小（逻辑像素）；缺少时居中打开。
     pub window_x: Option<f32>,
     pub window_y: Option<f32>,
     pub window_width: Option<f32>,
     pub window_height: Option<f32>,
-    /// 上次窗口是否最大化。
     pub window_maximized: bool,
 }
 
@@ -168,7 +215,7 @@ impl Default for Settings {
             tun_dns_hijack: "any:53".into(),
             tun_udp_timeout: 300,
             dns_override: false,
-            dns_enhanced_mode: "fake-ip".into(),
+            dns_enhanced_mode: DnsEnhancedMode::FakeIp,
             dns_nameserver: String::new(),
             dns_fallback: String::new(),
             dns_proxy_server_nameserver: String::new(),
@@ -193,8 +240,8 @@ impl Default for Settings {
             editor_line_wrap: true,
             editor_font_size: "standard".into(),
             rail_expanded: false,
-            group_view: "list".into(),
-            group_sort: "default".into(),
+            group_view: GroupView::List,
+            group_sort: GroupSort::Default,
             hide_timeout: false,
             show_hidden_groups: false,
             log_regex: false,
@@ -204,7 +251,7 @@ impl Default for Settings {
             conns_hide_regex: String::new(),
             conns_hide_enabled: false,
             conns_refresh_ms: 1500,
-            conns_sort: "start".into(),
+            conns_sort: ConnsSort::Start,
             conns_sort_desc: true,
             window_x: None,
             window_y: None,
@@ -219,19 +266,15 @@ impl Default for Settings {
 pub struct Profile {
     pub id: String,
     pub name: String,
-    /// `remote`（远程订阅）或 `local`（本地配置文件）；旧版本没有这个字段，按远程订阅处理。
     #[serde(default)]
-    pub kind: String,
+    pub kind: ProfileKind,
     pub url: String,
     pub proxies: usize,
-    /// `proxy-providers` 的条数。
     #[serde(default)]
     pub proxy_providers: usize,
-    /// `rule-providers` 的条数。
     #[serde(default)]
     pub rule_providers: usize,
     pub updated_at: u64,
-    /// 远程订阅是否按间隔自动更新。
     #[serde(default)]
     pub auto_update: bool,
     /// 自动更新间隔（小时），默认 24。
@@ -249,10 +292,9 @@ impl Profile {
     }
 
     pub fn is_local(&self) -> bool {
-        self.kind == "local"
+        self.kind == ProfileKind::Local
     }
 
-    /// What the profile holds, in words: nodes and the providers it names.
     pub fn summary(&self) -> String {
         let mut parts = Vec::new();
         if self.proxies > 0 {
@@ -272,7 +314,6 @@ impl Profile {
     }
 }
 
-/// 一份配置里直接列出的节点，以及两类提供者的条数。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ProfileStats {
     pub proxies: usize,
@@ -490,7 +531,6 @@ pub fn rfc3339_to_unix(text: &str) -> Option<u64> {
         return None;
     }
     let mut zone = &text[19..];
-    // 小数秒可省略；时区为 Z 或 ±HH:MM。
     if let Some(rest) = zone.strip_prefix('.') {
         let len = rest.bytes().take_while(u8::is_ascii_digit).count();
         if len == 0 {
@@ -506,7 +546,6 @@ pub fn rfc3339_to_unix(text: &str) -> Option<u64> {
         }
         _ => return None,
     };
-    // 公历日期转自 1970-01-01 的天数。
     let y = if month <= 2 { year - 1 } else { year };
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = y - era * 400;
@@ -517,7 +556,6 @@ pub fn rfc3339_to_unix(text: &str) -> Option<u64> {
     u64::try_from(days * 86_400 + hour * 3600 + minute * 60 + second - offset).ok()
 }
 
-/// `text[from..to]` 处的十进制整数。
 fn digits(text: &str, from: usize, to: usize) -> Option<i64> {
     let part = text.get(from..to)?;
     if !part.bytes().all(|b| b.is_ascii_digit()) {
@@ -615,7 +653,7 @@ pub fn download_profile(
     Ok(Profile {
         id,
         name,
-        kind: "remote".into(),
+        kind: ProfileKind::Remote,
         url: url.to_string(),
         proxies: stats.proxies,
         proxy_providers: stats.proxy_providers,
@@ -660,7 +698,7 @@ pub fn import_local_profile(data_dir: &Path, source: &str) -> Result<Profile, St
     Ok(Profile {
         id,
         name,
-        kind: "local".into(),
+        kind: ProfileKind::Local,
         url: String::new(),
         proxies: stats.proxies,
         proxy_providers: stats.proxy_providers,
@@ -780,9 +818,9 @@ pub fn write_runtime_config(
             .cloned()
             .unwrap_or_default();
         dns_map.insert("enable".into(), Value::from(true));
-        let mode = match settings.dns_enhanced_mode.as_str() {
-            "redir-host" => "redir-host",
-            _ => "fake-ip",
+        let mode = match settings.dns_enhanced_mode {
+            DnsEnhancedMode::RedirHost => "redir-host",
+            DnsEnhancedMode::FakeIp => "fake-ip",
         };
         dns_map.insert("enhanced-mode".into(), Value::from(mode));
         let fake_ip_range = settings.dns_fake_ip_range.trim();
@@ -941,7 +979,6 @@ rules:
   - MATCH,DIRECT
 ").is_err());
         assert!(parse_profile_text("not yaml: [").is_err());
-        // 编辑已有配置时只要求是映射，不要求一定带节点。
         assert_eq!(profile_stats("rules: [MATCH,DIRECT]").unwrap(), ProfileStats::default());
     }
 
@@ -989,7 +1026,7 @@ rules:
         let profile = Profile {
             id: "p1".into(),
             name: "测试".into(),
-            kind: "local".into(),
+            kind: ProfileKind::Local,
             url: String::new(),
             proxies: 0,
             proxy_providers: 0,
@@ -1009,7 +1046,7 @@ rules:
             tun_dns_hijack: "any:53, tcp://any:53".into(),
             tun_udp_timeout: 120,
             dns_override: true,
-            dns_enhanced_mode: "redir-host".into(),
+            dns_enhanced_mode: DnsEnhancedMode::RedirHost,
             dns_nameserver: "https://doh.pub/dns-query\n223.5.5.5".into(),
             dns_fallback: "8.8.8.8".into(),
             dns_proxy_server_nameserver: "1.1.1.1".into(),
@@ -1070,7 +1107,6 @@ rules:
         );
         assert_eq!(dns.get("fake-ip-filter").and_then(Value::as_sequence).unwrap().len(), 2);
 
-        // 默认情况下保持原有行为：统一延迟与 TCP 并发开启，strict 进程模式。
         let defaults = Settings::default();
         write_runtime_config(&data, &defaults, Some(&profile)).unwrap();
         let value: Value = yaml_serde::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
@@ -1099,7 +1135,7 @@ rules:
         let profile = Profile {
             id: "p1".into(),
             name: "备份测试".into(),
-            kind: "remote".into(),
+            kind: ProfileKind::Remote,
             url: "https://example.invalid/sub".into(),
             proxies: 1,
             proxy_providers: 0,
@@ -1152,7 +1188,7 @@ rules:
         let profile = Profile {
             id: "p1".into(),
             name: "配置".into(),
-            kind: "local".into(),
+            kind: ProfileKind::Local,
             url: String::new(),
             proxies: 0,
             proxy_providers: 2,
@@ -1182,7 +1218,6 @@ rules:
             fs::read_to_string(profile.yaml_path(&data)).unwrap(),
             SAMPLE
         );
-        // 更新文件内容并保存会刷新统计。
         let edited = SAMPLE.replace("香港 01", "香港 02").replace("  - MATCH,PROXY", "  - MATCH,DIRECT");
         let saved = save_profile_text(&data, profile.clone(), &edited).unwrap();
         assert_eq!(saved.proxies, 1);

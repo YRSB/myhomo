@@ -17,8 +17,6 @@ use gpui_kit_material::theme;
 use gpui_kit_material::tokens::typography::BASE_PX;
 use ui::TITLE_BAR_HEIGHT;
 
-/// The smallest window the pages' layouts hold up in: tall enough for
-/// the rail's six destinations under its button.
 const MIN_WINDOW: (f32, f32) = (720., 620.);
 
 /// `gpui-component` client-side decoration shadow inset on Linux (`SHADOW_SIZE`).
@@ -41,8 +39,6 @@ fn use_wayland_backend() -> bool {
     !x11_display_available()
 }
 
-/// 上次保存的窗口位置与大小，以及所在显示器；第一次启动时居中。
-/// 保存的窗口若已不在任何显示器范围内，就收回最近的显示器里，避免打开后找不到窗口。
 fn restored_window_bounds(settings: &Settings, cx: &App) -> (WindowBounds, Option<DisplayId>) {
     let default_bounds = || Bounds::centered(None, size(px(1180.), px(760.)), cx);
     let (Some(x), Some(y), Some(width), Some(height)) = (

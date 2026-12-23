@@ -1,8 +1,3 @@
-//! A small, forgiving YAML scanner used to colour configuration text and the
-//! YAML editor. It is not a parser: it identifies comments, keys, scalar
-//! values (with numbers and booleans told apart), anchors, tags, flow
-//! punctuation and block-scalar content, while carrying block scalars and
-//! multi-line quoted strings across lines.
 use std::ops::Range;
 
 use gpui_kit::base::input::{
@@ -292,7 +287,6 @@ fn scan_line(
         return;
     }
 
-    // Document markers and `%` directives.
     let trimmed = &line[i..];
     if trimmed.starts_with("---") || trimmed.starts_with("...") {
         let after = bytes.get(i + 3).copied();
@@ -307,7 +301,6 @@ fn scan_line(
         return;
     }
 
-    // Sequence entry markers, possibly repeated (`- - item`).
     loop {
         if i >= len {
             return;
@@ -383,7 +376,6 @@ fn scan_value(
         return;
     }
 
-    // A block scalar header opens content on the following, more indented lines.
     if matches!(bytes[i], b'|' | b'>') {
         let mut j = i + 1;
         let mut explicit = 0usize;
@@ -442,7 +434,6 @@ fn scan_value(
             return;
         }
 
-        // Flow collection structure.
         match bytes[i] {
             b'{' => {
                 {
@@ -513,7 +504,6 @@ fn scan_value(
 
         if flows.last().is_some_and(|flow| flow.map && flow.expect_key) {
             if bytes[i] == b':' {
-                // An empty key before the colon.
                 if let Some(flow) = flows.last_mut() {
                     flow.expect_key = false;
                 }
@@ -616,8 +606,6 @@ fn scan_value(
             _ => {}
         }
 
-        // A plain scalar: runs until a structural delimiter, a comment that
-        // starts after whitespace, or the end of the line.
         let start = i;
         let mut j = i;
         let mut end = i;
@@ -645,7 +633,6 @@ fn scan_value(
             j += 1;
         }
         if end <= start {
-            // Ensure forward progress on unexpected input.
             let mut char_end = start + 1;
             while char_end < len && !line.is_char_boundary(char_end) {
                 char_end += 1;
@@ -698,9 +685,6 @@ fn is_flow_punct(byte: u8) -> bool {
     matches!(byte, b',' | b'[' | b']' | b'{' | b'}')
 }
 
-/// The byte index of the colon that makes the rest of the line a mapping
-/// entry, if any. A colon only separates when the next byte is whitespace or
-/// the line ends, so URLs, times and host:port values stay scalars.
 fn find_mapping_colon(s: &str) -> Option<usize> {
     let bytes = s.as_bytes();
     let mut quote: Option<u8> = None;
@@ -759,7 +743,6 @@ fn find_mapping_colon(s: &str) -> Option<usize> {
     None
 }
 
-/// The colon ending a key in a flow mapping (`{a: 1, b: 2}`).
 fn find_flow_key_colon(s: &str) -> Option<usize> {
     let bytes = s.as_bytes();
     let quoted_key = matches!(bytes.first(), Some(b'\'' | b'"'));
@@ -818,8 +801,6 @@ fn find_flow_key_colon(s: &str) -> Option<usize> {
     None
 }
 
-/// Scans from `start` (which points at `q`) through the closing quote, or to
-/// the end of the line when the scalar continues on the next line.
 fn scan_quoted(line: &str, start: usize, q: u8) -> (usize, bool) {
     let bytes = line.as_bytes();
     let mut i = start;

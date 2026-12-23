@@ -10,7 +10,6 @@ use crate::backend::hotkeys::HOTKEY_HELP;
 use crate::backend::update::RELEASES_URL;
 use crate::ui::*;
 
-/// The widest the settings panes, and the index when alone, grow.
 const MAX_W: f32 = 860.;
 
 impl Myhomo {
@@ -23,12 +22,9 @@ impl Myhomo {
             self.helper_outdated = probe.ready && !probe.current;
         }
         let two_panes = self.wide(SETTINGS_SPLIT);
-        // A pane shown beside the index stays open when the window narrows
-        // to one pane; the back arrow returns to the index.
         if two_panes {
             self.settings_pane_open = true;
         }
-        // Each pane scrolls on its own, so switching starts at the top.
         let shown = (two_panes || self.settings_pane_open).then_some(self.settings_pane);
         if self.pane_shown != shown {
             self.pane_shown = shown;
@@ -61,8 +57,6 @@ impl Myhomo {
     }
 
     fn settings_index(&self, two_panes: bool, list_w: f32, cx: &mut Context<Self>) -> AnyElement {
-        // What a pane holds, rather than its present state: the index reads
-        // the same whatever the kernel or the theme is doing.
         let subtitle = |pane: SettingsPane| -> &'static str {
             match pane {
                 SettingsPane::Kernel => "内核启停、端口与启动项",
@@ -96,7 +90,6 @@ impl Myhomo {
             .py(rem(16.))
             .flex()
             .flex_col()
-            // The subheads carry the space around their lists.
             .child(
                 text(TypeRole::HeadlineSmall, ColorRole::ON_SURFACE, "设置")
                     .px(rem(8.))
@@ -130,8 +123,6 @@ impl Myhomo {
             .into_any_element()
     }
 
-    /// The chosen pane: its header above what scrolls, with a way back when
-    /// it is shown alone.
     fn settings_detail(&self, two_panes: bool, pad: f32, cx: &mut Context<Self>) -> Div {
         let pane = self.settings_pane;
         let title = pane.title();
@@ -278,8 +269,6 @@ impl Myhomo {
             ));
         }
 
-        // Ports are read-only rows until edited; editing shows both fields
-        // and a third row carrying cancel and save.
         let ports = if self.ports_editing {
             let mixed_field = input_context_menu(
                 "input-menu-mixed-port",
@@ -461,7 +450,6 @@ impl Myhomo {
             ));
         }
 
-        // 测速：编辑时显示两个输入框与保存行，常态显示当前值与编辑按钮。
         let test_section = if self.test_editing {
             let url_field = input_context_menu(
                 "input-menu-test-url",
@@ -867,7 +855,6 @@ impl Myhomo {
             .label(uninstall_label)
             .disabled(self.helper_busy)
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                // The service is the kernel's host: asked twice.
                 this.confirm_uninstall_helper = true;
                 cx.notify();
             }));
@@ -1083,7 +1070,7 @@ impl Myhomo {
             }))
             .on_select(cx.listener(|this, index: &usize, _, cx| {
                 if let Some((value, _)) = DNS_MODES.get(*index) {
-                    this.set_dns_enhanced_mode(value);
+                    this.set_dns_enhanced_mode(*value);
                 }
                 cx.notify();
             }));
@@ -1198,7 +1185,6 @@ impl Myhomo {
     }
 
     fn pane_appearance(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        // The system's own light or dark, or one of them fixed.
         let mut mode = ConnectedButtonGroup::new("theme-mode", "外观").options(
             APPEARANCES
                 .iter()
@@ -1213,7 +1199,6 @@ impl Myhomo {
                 this.set_appearance(value.as_ref(), window, cx);
             }));
 
-        // The themes in a menu, by the colour of their accent.
         let place = self.theme_place();
         let theme_mode = self.theme_mode(cx);
         let mut menu = MaterialMenu::new("theme-menu");
@@ -1241,7 +1226,6 @@ impl Myhomo {
             .icon(theme_dot_icon(place, theme_mode, 20.))
             .label(THEMES[place].1)
             .child(
-                // The menu's arrow, after the label.
                 div().flex_none().ml(rem(4.)).child(
                     symbol("arrow_drop_down", false)
                         .size(rem(24.))
@@ -1448,8 +1432,6 @@ impl Myhomo {
                     "folder_open",
                     "数据目录",
                     Some(
-                        // One line, cut in the middle so the folder's name stays
-                        // in sight, with the whole path on hover.
                         MaterialTooltip::plain("data-dir-tip", data_dir.clone())
                             .trigger(name_line(
                                 TypeRole::BodyMedium,

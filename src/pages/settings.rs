@@ -3,7 +3,8 @@ use gpui_kit_material::prelude::*;
 
 use crate::app::{
     APPEARANCES, DNS_CACHE_ALGORITHMS, DNS_FILTER_MODES, DNS_MODES, INTERFACE_NAME_MODES,
-    LOG_LEVELS, Myhomo, SettingsPane, THEMES, TUN_CONGESTION_CONTROLLERS, UpdateState,
+    LOG_LEVELS, Myhomo, PROCESS_MATCH_MODES, SettingsPane, THEMES, TUN_CONGESTION_CONTROLLERS,
+    UpdateState,
 };
 use crate::backend::config::{
     EDITOR_FONT_SIZES, EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION, kernel_platform_label,
@@ -679,6 +680,22 @@ impl Myhomo {
                 }
                 cx.notify();
             }));
+        let process_match = ConnectedButtonGroup::new("find-process-mode", "进程匹配模式")
+            .options(
+                PROCESS_MATCH_MODES
+                    .iter()
+                    .map(|(id, label)| (id.as_str(), *label)),
+            )
+            .selected(self.settings.find_process_mode.as_str())
+            .on_change(cx.listener(|this, value: &SharedString, _, cx| {
+                if let Some((mode, _)) = PROCESS_MATCH_MODES
+                    .iter()
+                    .find(|(id, _)| id.as_str() == value.as_ref())
+                {
+                    this.set_find_process_mode(*mode);
+                }
+                cx.notify();
+            }));
         let options = group(vec![
             setting_row(
                 "receipt_long",
@@ -704,7 +721,7 @@ impl Myhomo {
             setting_row(
                 "speed",
                 "统一延迟",
-                Some("unified-delay".into()),
+                None,
                 Some(
                     MaterialSwitch::new("sw-unified-delay", "统一延迟")
                         .icons(SwitchIcons::Both)
@@ -719,7 +736,7 @@ impl Myhomo {
             setting_row(
                 "conversion_path",
                 "TCP 并发",
-                Some("tcp-concurrent".into()),
+                None,
                 Some(
                     MaterialSwitch::new("sw-tcp-concurrent", "TCP 并发")
                         .icons(SwitchIcons::Both)
@@ -733,18 +750,9 @@ impl Myhomo {
             ),
             setting_row(
                 "manage_search",
-                "始终查找进程",
-                Some("find-process-mode: always".into()),
-                Some(
-                    MaterialSwitch::new("sw-find-process", "始终查找进程")
-                        .icons(SwitchIcons::Both)
-                        .checked(self.settings.find_process_mode_always)
-                        .on_change(cx.listener(|this, on: &bool, _, cx| {
-                            this.set_find_process_always(*on);
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                ),
+                "进程匹配模式",
+                None,
+                Some(process_match.into_any_element()),
             ),
         ]);
         let user_agent_field = input_context_menu(
@@ -1046,55 +1054,45 @@ impl Myhomo {
                 .supporting_text("出站接口模式选择「自定义」时生效")
                 .w_full(),
         );
-        let interface_mode_index = INTERFACE_NAME_MODES
-            .iter()
-            .position(|(id, _)| *id == self.settings.interface_name_mode)
-            .unwrap_or(0);
-        let interface_mode_select = ExposedDropdown::new("interface-mode-select", "出站接口模式")
-            .variant(TextFieldVariant::Outlined)
-            .density(TextFieldDensity::Compact)
-            .show_label(false)
-            .width(170.)
-            .options(INTERFACE_NAME_MODES.iter().map(|(_, label)| *label))
-            .selected(Some(interface_mode_index))
-            .open(self.interface_name_mode_open)
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                this.interface_name_mode_open = *open;
-                cx.notify();
-            }))
-            .on_select(cx.listener(|this, index: &usize, _, cx| {
-                if let Some((value, _)) = INTERFACE_NAME_MODES.get(*index) {
-                    this.set_interface_name_mode(*value);
-                }
-                cx.notify();
-            }));
-        let congestion_index = TUN_CONGESTION_CONTROLLERS
-            .iter()
-            .position(|(id, _)| *id == self.settings.tun_congestion_controller)
-            .unwrap_or(0);
-        let congestion_select = ExposedDropdown::new("tun-congestion-select", "拥塞控制")
-            .variant(TextFieldVariant::Outlined)
-            .density(TextFieldDensity::Compact)
-            .show_label(false)
-            .width(170.)
-            .options(TUN_CONGESTION_CONTROLLERS.iter().map(|(_, label)| *label))
-            .selected(Some(congestion_index))
-            .open(self.tun_congestion_open)
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                this.tun_congestion_open = *open;
-                cx.notify();
-            }))
-            .on_select(cx.listener(|this, index: &usize, _, cx| {
-                if let Some((value, _)) = TUN_CONGESTION_CONTROLLERS.get(*index) {
-                    this.set_tun_congestion_controller(*value);
-                }
-                cx.notify();
-            }));
+        let interface_mode_select =
+            ConnectedButtonGroup::new("interface-mode-select", "出站接口模式")
+                .options(
+                    INTERFACE_NAME_MODES
+                        .iter()
+                        .map(|(id, label)| (id.as_str(), *label)),
+                )
+                .selected(self.settings.interface_name_mode.as_str())
+                .on_change(cx.listener(|this, value: &SharedString, _, cx| {
+                    if let Some((mode, _)) = INTERFACE_NAME_MODES
+                        .iter()
+                        .find(|(id, _)| id.as_str() == value.as_ref())
+                    {
+                        this.set_interface_name_mode(*mode);
+                    }
+                    cx.notify();
+                }));
+        let congestion_select =
+            ConnectedButtonGroup::new("tun-congestion-select", "拥塞控制")
+                .options(
+                    TUN_CONGESTION_CONTROLLERS
+                        .iter()
+                        .map(|(id, label)| (id.as_str(), *label)),
+                )
+                .selected(self.settings.tun_congestion_controller.as_str())
+                .on_change(cx.listener(|this, value: &SharedString, _, cx| {
+                    if let Some((controller, _)) = TUN_CONGESTION_CONTROLLERS
+                        .iter()
+                        .find(|(id, _)| id.as_str() == value.as_ref())
+                    {
+                        this.set_tun_congestion_controller(*controller);
+                    }
+                    cx.notify();
+                }));
         let mut tun_advanced_section = section("高级 TUN").child(group(vec![
             setting_row(
                 "route",
                 "严格路由",
-                Some("strict-route".into()),
+                None,
                 Some(
                     MaterialSwitch::new("sw-tun-strict", "严格路由")
                         .icons(SwitchIcons::Both)
@@ -1136,7 +1134,7 @@ impl Myhomo {
             setting_row(
                 "block",
                 "禁用 ICMP 转发",
-                Some("disable-icmp-forwarding".into()),
+                None,
                 Some(
                     MaterialSwitch::new("sw-tun-disable-icmp", "禁用 ICMP 转发")
                         .icons(SwitchIcons::Both)
@@ -1337,75 +1335,51 @@ impl Myhomo {
     }
 
     fn pane_dns(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mode_index = DNS_MODES
-            .iter()
-            .position(|(id, _)| *id == self.settings.dns_enhanced_mode)
-            .unwrap_or(0);
-        let mode_select = ExposedDropdown::new("dns-mode-select", "DNS 模式")
-            .variant(TextFieldVariant::Outlined)
-            .density(TextFieldDensity::Compact)
-            .show_label(false)
-            .width(170.)
-            .options(DNS_MODES.iter().map(|(_, label)| *label))
-            .selected(Some(mode_index))
-            .open(self.dns_mode_open)
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                this.dns_mode_open = *open;
-                cx.notify();
-            }))
-            .on_select(cx.listener(|this, index: &usize, _, cx| {
-                if let Some((value, _)) = DNS_MODES.get(*index) {
-                    this.set_dns_enhanced_mode(*value);
+        let mode_select = ConnectedButtonGroup::new("dns-mode-select", "DNS 模式")
+            .options(DNS_MODES.iter().map(|(id, label)| (id.as_str(), *label)))
+            .selected(self.settings.dns_enhanced_mode.as_str())
+            .on_change(cx.listener(|this, value: &SharedString, _, cx| {
+                if let Some((mode, _)) = DNS_MODES
+                    .iter()
+                    .find(|(id, _)| id.as_str() == value.as_ref())
+                {
+                    this.set_dns_enhanced_mode(*mode);
                 }
                 cx.notify();
             }));
-        let filter_mode_index = DNS_FILTER_MODES
-            .iter()
-            .position(|(id, _)| *id == self.settings.dns_fake_ip_filter_mode)
-            .unwrap_or(0);
         let filter_mode_select =
-            ExposedDropdown::new("dns-filter-mode-select", "Fake-IP 过滤模式")
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .show_label(false)
-                .width(170.)
-                .options(DNS_FILTER_MODES.iter().map(|(_, label)| *label))
-                .selected(Some(filter_mode_index))
-                .open(self.dns_filter_mode_open)
-                .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                    this.dns_filter_mode_open = *open;
-                    cx.notify();
-                }))
-                .on_select(cx.listener(|this, index: &usize, _, cx| {
-                    if let Some((value, _)) = DNS_FILTER_MODES.get(*index)
-                        && this.settings.dns_fake_ip_filter_mode != *value
+            ConnectedButtonGroup::new("dns-filter-mode-select", "Fake-IP 过滤模式")
+                .options(
+                    DNS_FILTER_MODES
+                        .iter()
+                        .map(|(id, label)| (id.as_str(), *label)),
+                )
+                .selected(self.settings.dns_fake_ip_filter_mode.as_str())
+                .on_change(cx.listener(|this, value: &SharedString, _, cx| {
+                    if let Some((mode, _)) = DNS_FILTER_MODES
+                        .iter()
+                        .find(|(id, _)| id.as_str() == value.as_ref())
+                        && this.settings.dns_fake_ip_filter_mode != *mode
                     {
-                        this.settings.dns_fake_ip_filter_mode = *value;
+                        this.settings.dns_fake_ip_filter_mode = *mode;
                         this.reload_kernel_setting();
                         cx.notify();
                     }
                 }));
-        let cache_index = DNS_CACHE_ALGORITHMS
-            .iter()
-            .position(|(id, _)| *id == self.settings.dns_cache_algorithm)
-            .unwrap_or(0);
-        let cache_select = ExposedDropdown::new("dns-cache-algorithm-select", "DNS 缓存算法")
-            .variant(TextFieldVariant::Outlined)
-            .density(TextFieldDensity::Compact)
-            .show_label(false)
-            .width(170.)
-            .options(DNS_CACHE_ALGORITHMS.iter().map(|(_, label)| *label))
-            .selected(Some(cache_index))
-            .open(self.dns_cache_algorithm_open)
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                this.dns_cache_algorithm_open = *open;
-                cx.notify();
-            }))
-            .on_select(cx.listener(|this, index: &usize, _, cx| {
-                if let Some((value, _)) = DNS_CACHE_ALGORITHMS.get(*index)
-                    && this.settings.dns_cache_algorithm != *value
+        let cache_select = ConnectedButtonGroup::new("dns-cache-algorithm-select", "DNS 缓存算法")
+            .options(
+                DNS_CACHE_ALGORITHMS
+                    .iter()
+                    .map(|(id, label)| (id.as_str(), *label)),
+            )
+            .selected(self.settings.dns_cache_algorithm.as_str())
+            .on_change(cx.listener(|this, value: &SharedString, _, cx| {
+                if let Some((algorithm, _)) = DNS_CACHE_ALGORITHMS
+                    .iter()
+                    .find(|(id, _)| id.as_str() == value.as_ref())
+                    && this.settings.dns_cache_algorithm != *algorithm
                 {
-                    this.settings.dns_cache_algorithm = *value;
+                    this.settings.dns_cache_algorithm = *algorithm;
                     this.reload_kernel_setting();
                     cx.notify();
                 }
@@ -1621,7 +1595,7 @@ impl Myhomo {
             setting_row(
                 "dns",
                 "使用 Hosts",
-                Some("use-hosts".into()),
+                None,
                 Some(
                     MaterialSwitch::new("sw-dns-use-hosts", "使用 Hosts")
                         .icons(SwitchIcons::Both)
@@ -1637,7 +1611,7 @@ impl Myhomo {
             setting_row(
                 "dns",
                 "使用系统 Hosts",
-                Some("use-system-hosts".into()),
+                None,
                 Some(
                     MaterialSwitch::new("sw-dns-use-system-hosts", "使用系统 Hosts")
                         .icons(SwitchIcons::Both)
@@ -1652,10 +1626,10 @@ impl Myhomo {
             ),
             setting_row(
                 "rule",
-                "DNS 遵循规则",
-                Some("respect-rules".into()),
+                "DNS 连接遵守路由规则",
+                None,
                 Some(
-                    MaterialSwitch::new("sw-dns-respect-rules", "DNS 遵循规则")
+                    MaterialSwitch::new("sw-dns-respect-rules", "DNS 连接遵守路由规则")
                         .icons(SwitchIcons::Both)
                         .checked(self.settings.dns_respect_rules)
                         .on_change(cx.listener(|this, on: &bool, _, cx| {
@@ -1669,7 +1643,7 @@ impl Myhomo {
             setting_row(
                 "http",
                 "优先 HTTP/3",
-                Some("prefer-h3".into()),
+                None,
                 Some(
                     MaterialSwitch::new("sw-dns-prefer-h3", "优先 HTTP/3")
                         .icons(SwitchIcons::Both)
@@ -1685,7 +1659,7 @@ impl Myhomo {
             setting_row(
                 "public",
                 "Fallback GeoIP 过滤",
-                Some("fallback-filter.geoip".into()),
+                None,
                 Some(
                     MaterialSwitch::new("sw-dns-fallback-geoip", "Fallback GeoIP 过滤")
                         .icons(SwitchIcons::Both)
@@ -1857,12 +1831,7 @@ impl Myhomo {
         vec![
             section("外观")
                 .child(group(vec![
-                    setting_row_stacked(
-                        "contrast",
-                        "深浅色",
-                        None,
-                        mode,
-                    ),
+                    setting_row_stacked("contrast", "颜色模式", None, mode),
                     setting_row(
                         "dark_mode",
                         "纯黑模式",
@@ -1878,15 +1847,13 @@ impl Myhomo {
                                 .into_any_element(),
                         ),
                     ),
+                    setting_row(
+                        "palette",
+                        "强调色",
+                        None,
+                        Some(picker.into_any_element()),
+                    ),
                 ]))
-                .into_any_element(),
-            section("配色")
-                .child(group(vec![                setting_row(
-                    "palette",
-                    "强调色",
-                    None,
-                    Some(picker.into_any_element()),
-                )]))
                 .into_any_element(),
             section("编辑器")
                 .child(group(vec![
@@ -1919,9 +1886,7 @@ impl Myhomo {
     fn pane_about(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let data_dir = self.core.data_dir.display().to_string();
         let platform = kernel_platform_label();
-        let kernel = format!(
-            "Concord {EMBEDDED_KERNEL_VERSION}（官方发布 {EMBEDDED_KERNEL_RELEASE}，{platform}），随安装包提供。"
-        );
+        let kernel = format!("Concord {EMBEDDED_KERNEL_RELEASE}, {platform}");
         let open = material_button("open-data-dir", ButtonVariant::Text)
             .icon(icon("folder_open", 18., ColorRole::PRIMARY))
             .label("打开数据目录")
@@ -2028,8 +1993,8 @@ impl Myhomo {
             group(vec![
                 setting_row(
                     "hub",
-                    format!("myhomo {}", env!("CARGO_PKG_VERSION")),
-                    None,
+                    "myhomo",
+                    Some(format!("v{}", env!("CARGO_PKG_VERSION")).into()),
                     None,
                 ),
                 setting_row("memory", "内核版本", Some(kernel.into()), None),
@@ -2037,14 +2002,13 @@ impl Myhomo {
                     "folder_open",
                     "数据目录",
                     Some(
-                        MaterialTooltip::plain("data-dir-tip", data_dir.clone())
-                            .trigger(name_line(
-                                TypeRole::BodyMedium,
-                                ColorRole::ON_SURFACE_VARIANT,
-                                data_dir,
-                            )
-                            .text_ellipsis_middle())
-                            .into_any_element(),
+                        name_line(
+                            TypeRole::BodyMedium,
+                            ColorRole::ON_SURFACE_VARIANT,
+                            data_dir,
+                        )
+                        .text_ellipsis_middle()
+                        .into_any_element(),
                     ),
                     Some(open.into_any_element()),
                 ),

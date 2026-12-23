@@ -20,8 +20,9 @@ use crate::backend::api::{
 use crate::backend::autolaunch;
 use crate::backend::config::{
     BackupFile, ConnsSort, DEFAULT_DELAY_TIMEOUT_MS, DEFAULT_TEST_URL, DnsCacheAlgorithm,
-    DnsEnhancedMode, DnsFakeIpFilterMode, EDITOR_FONT_SIZES, InterfaceNameMode, Profile, Settings,
-    TunCongestionController, apply_backup, backup_json, data_dir, download_profile,
+    DnsEnhancedMode, DnsFakeIpFilterMode, EDITOR_FONT_SIZES, InterfaceNameMode, ProcessMatchMode,
+    Profile, Settings, TunCongestionController, apply_backup, backup_json, data_dir,
+    download_profile,
     import_local_profile as import_local_file, load_profiles, load_settings, parse_backup,
     parse_hosts_entries, parse_policy_entries, save_profile_text, save_profiles, save_settings,
     split_list,
@@ -185,6 +186,12 @@ pub(crate) const TUN_CONGESTION_CONTROLLERS: [(TunCongestionController, &str); 3
     (TunCongestionController::Cubic, "cubic"),
     (TunCongestionController::Reno, "reno"),
     (TunCongestionController::Bbr, "bbr"),
+];
+
+pub(crate) const PROCESS_MATCH_MODES: [(ProcessMatchMode, &str); 3] = [
+    (ProcessMatchMode::Strict, "strict"),
+    (ProcessMatchMode::Always, "always"),
+    (ProcessMatchMode::Off, "off"),
 ];
 
 /// 内核列出的代理组类型。
@@ -409,12 +416,7 @@ pub struct Myhomo {
     pub(crate) tun_exclude_input: Entity<InputState>,
     pub(crate) tun_route_address_input: Entity<InputState>,
     pub(crate) interface_name_input: Entity<InputState>,
-    pub(crate) interface_name_mode_open: bool,
-    pub(crate) tun_congestion_open: bool,
     pub(crate) tun_error: Option<String>,
-    pub(crate) dns_mode_open: bool,
-    pub(crate) dns_filter_mode_open: bool,
-    pub(crate) dns_cache_algorithm_open: bool,
     pub(crate) dns_nameserver_input: Entity<InputState>,
     pub(crate) dns_fallback_input: Entity<InputState>,
     pub(crate) dns_proxy_ns_input: Entity<InputState>,
@@ -860,12 +862,7 @@ impl Myhomo {
             tun_exclude_input,
             tun_route_address_input,
             interface_name_input,
-            interface_name_mode_open: false,
-            tun_congestion_open: false,
             tun_error: None,
-            dns_mode_open: false,
-            dns_filter_mode_open: false,
-            dns_cache_algorithm_open: false,
             dns_nameserver_input,
             dns_fallback_input,
             dns_proxy_ns_input,
@@ -2532,15 +2529,14 @@ impl Myhomo {
         );
     }
 
-    pub(crate) fn set_find_process_always(&mut self, on: bool) {
-        if self.settings.find_process_mode_always == on {
+    pub(crate) fn set_find_process_mode(&mut self, mode: ProcessMatchMode) {
+        if self.settings.find_process_mode == mode {
             return;
         }
-        self.settings.find_process_mode_always = on;
-        let mode = if on { "always" } else { "strict" };
+        self.settings.find_process_mode = mode;
         self.patch_kernel_setting(
-            serde_json::json!({ "find-process-mode": mode }),
-            "更新进程查找设置失败",
+            serde_json::json!({ "find-process-mode": mode.as_str() }),
+            "更新进程匹配设置失败",
         );
     }
 

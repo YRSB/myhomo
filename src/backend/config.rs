@@ -58,6 +58,57 @@ macro_rules! string_enum {
     };
 }
 
+/// 进程匹配模式（find-process-mode）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcessMatchMode {
+    Strict,
+    Always,
+    Off,
+}
+
+impl ProcessMatchMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Strict => "strict",
+            Self::Always => "always",
+            Self::Off => "off",
+        }
+    }
+}
+
+impl Default for ProcessMatchMode {
+    fn default() -> Self {
+        Self::Strict
+    }
+}
+
+impl Serialize for ProcessMatchMode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for ProcessMatchMode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Text(String),
+            Flag(bool),
+        }
+
+        Ok(match Repr::deserialize(deserializer)? {
+            Repr::Text(text) => match text.as_str() {
+                "always" => Self::Always,
+                "off" => Self::Off,
+                _ => Self::Strict,
+            },
+            Repr::Flag(true) => Self::Always,
+            Repr::Flag(false) => Self::Strict,
+        })
+    }
+}
+
 string_enum!(DnsEnhancedMode {
     FakeIp => "fake-ip",
     RedirHost => "redir-host",
@@ -209,8 +260,9 @@ pub struct Settings {
     pub ipv6: bool,
     pub unified_delay: bool,
     pub tcp_concurrent: bool,
-    /// 始终查找连接进程（find-process-mode: always）。
-    pub find_process_mode_always: bool,
+    /// 进程匹配模式（find-process-mode），兼容旧布尔设置。
+    #[serde(alias = "find_process_mode_always")]
+    pub find_process_mode: ProcessMatchMode,
     pub tun: bool,
     pub tun_mtu: u32,
     pub tun_strict_route: bool,
@@ -327,7 +379,7 @@ impl Default for Settings {
             ipv6: false,
             unified_delay: true,
             tcp_concurrent: true,
-            find_process_mode_always: false,
+            find_process_mode: ProcessMatchMode::Strict,
             tun: false,
             tun_mtu: 9000,
             tun_strict_route: false,
@@ -972,11 +1024,7 @@ pub fn write_runtime_config(
     map.insert("tcp-concurrent".into(), Value::from(settings.tcp_concurrent));
     map.insert(
         "find-process-mode".into(),
-        Value::from(if settings.find_process_mode_always {
-            "always"
-        } else {
-            "strict"
-        }),
+        Value::from(settings.find_process_mode.as_str()),
     );
 
     let mut profile_map = map
@@ -1318,6 +1366,20 @@ rules:
     }
 
     #[test]
+    fn process_match_mode_reads_values_and_legacy_boolean() {
+        for (input, expected) in [
+            (r#"{"find_process_mode":"strict"}"#, ProcessMatchMode::Strict),
+            (r#"{"find_process_mode":"always"}"#, ProcessMatchMode::Always),
+            (r#"{"find_process_mode":"off"}"#, ProcessMatchMode::Off),
+            (r#"{"find_process_mode_always":true}"#, ProcessMatchMode::Always),
+            (r#"{"find_process_mode_always":false}"#, ProcessMatchMode::Strict),
+        ] {
+            let settings: Settings = serde_json::from_str(input).unwrap();
+            assert_eq!(settings.find_process_mode, expected, "{input}");
+        }
+    }
+
+    #[test]
     fn split_list_handles_mixed_separators() {
         assert_eq!(
             split_list("223.5.5.5\n119.29.29.29, https://doh.pub/dns-query;"),
@@ -1367,7 +1429,7 @@ rules:
             dns_fake_ip_filter: "*.local\nlocalhost".into(),
             unified_delay: false,
             tcp_concurrent: false,
-            find_process_mode_always: true,
+            find_process_mode: ProcessMatchMode::Always,
             ..Default::default()
         };
         settings.secret = "s3cret".into();

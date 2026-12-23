@@ -1606,19 +1606,19 @@ impl Myhomo {
                 setting_row(
                     "swap_horiz",
                     "DNS 模式",
-                    Some("Fake-IP 更快；Redir-Host 兼容性更好".into()),
+                    None,
                     Some(mode_select.into_any_element()),
                 ),
                 setting_row(
                     "filter_alt",
                     "Fake-IP 过滤模式",
-                    Some("blacklist 仅过滤列出域名；whitelist 仅 Fake-IP 解析列出域名".into()),
+                    None,
                     Some(filter_mode_select.into_any_element()),
                 ),
                 setting_row(
                     "speed",
                     "DNS 缓存算法",
-                    Some("lru 或 arc".into()),
+                    None,
                     Some(cache_select.into_any_element()),
                 ),
             ]))

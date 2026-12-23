@@ -3,6 +3,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::base::{SelectableText, TextSelection};
+use gpui_kit::component::scroll::ScrollbarHandle;
 use gpui_kit::{prelude::*, *};
 use gpui_kit_material::prelude::*;
 use regex::{Regex, RegexBuilder};
@@ -10,6 +11,32 @@ use regex::{Regex, RegexBuilder};
 use crate::app::{LogLine, Myhomo};
 use crate::ui::*;
 
+/// Scrollbar adapter for the log list. Mapping a drag against the live item
+/// heights keeps the thumb and the row under it in step while rows outside the
+/// uniform-height hint get measured; freezing the hint height at drag start let
+/// a drag near the end resolve past the measured content and snap to the bottom.
+#[derive(Clone)]
+struct LogScrollbar(ListState);
+
+impl ScrollbarHandle for LogScrollbar {
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        self.0.viewport_bounds()
+    }
+
+    fn offset(&self) -> Point<Pixels> {
+        self.0.scroll_px_offset_for_scrollbar()
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>) {
+        self.0.set_offset_from_scrollbar(offset);
+    }
+
+    fn content_size(&self) -> Size<Pixels> {
+        self.0.viewport_bounds().size + self.0.max_offset_for_scrollbar().into()
+    }
+}
+
+const LOG_ROW_HEIGHT_HINT: Pixels = px(30.);
 const FILTERS: [(&str, &str); 5] = [
     ("all", "全部"),
     ("info", "信息"),
@@ -528,8 +555,25 @@ impl Myhomo {
     /// measured. Off-page log changes only update the view; the list is reset
     /// here when the page opens instead.
     pub(crate) fn reset_logs_list(&mut self) {
-        self.logs_list
-            .reset_with_uniform_height(self.logs_view.len(), px(56.));
+        let count = self.logs_view.len();
+        if count == 0 {
+            self.logs_list.reset(0);
+            self.logs_list_hints_pending = false;
+            self.logs_list_hints_requested = false;
+            return;
+        }
+        if self.logs_list.viewport_bounds().size.height <= px(0.) {
+            // The list drops its height hints on the first layout, so seed them
+            // again once layout has set the viewport.
+            self.logs_list.reset(count);
+            self.logs_list_hints_pending = true;
+            self.logs_list_hints_requested = false;
+        } else {
+            self.logs_list
+                .reset_with_uniform_height(count, LOG_ROW_HEIGHT_HINT);
+            self.logs_list_hints_pending = false;
+            self.logs_list_hints_requested = false;
+        }
     }
 
     /// The console opens on its newest line.
@@ -544,6 +588,8 @@ impl Myhomo {
         self.logs.clear();
         self.log_source_counts.clear();
         Rc::make_mut(&mut self.logs_view).clear();
+        self.logs_list_hints_pending = false;
+        self.logs_list_hints_requested = false;
         if self.page == "logs" {
             self.logs_list.reset(0);
             self.logs_list_dirty = false;
@@ -580,6 +626,22 @@ impl Myhomo {
             self.reset_logs_list();
             self.logs_list_dirty = false;
             self.logs_filter = Some(filter);
+        }
+        if self.logs_list_hints_pending {
+            if self.logs_view.is_empty() {
+                self.logs_list_hints_pending = false;
+                self.logs_list_hints_requested = false;
+            } else if self.logs_list.viewport_bounds().size.height > px(0.) {
+                self.logs_list.reset_with_uniform_height(
+                    self.logs_view.len(),
+                    LOG_ROW_HEIGHT_HINT,
+                );
+                self.logs_list_hints_pending = false;
+                self.logs_list_hints_requested = false;
+            } else if !self.logs_list_hints_requested {
+                self.logs_list_hints_requested = true;
+                cx.notify();
+            }
         }
         let top = self.logs_list.logical_scroll_top();
         self.log_follow = top.item_ix == 0 && top.offset_in_item <= px(8.);
@@ -843,7 +905,7 @@ impl Myhomo {
             .flex_col()
             .child(context_menu)
             .child(content)
-            .child(scrollbar_overlay(&self.logs_list));
+            .child(scrollbar_overlay(&LogScrollbar(self.logs_list.clone())));
         let console = div()
             .size_full()
             .flex()

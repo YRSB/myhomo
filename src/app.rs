@@ -476,6 +476,10 @@ pub struct Myhomo {
     pub(crate) logs_list: ListState,
     /// 离开日志页期间可见视图有变化，列表需在下次进入时重建。
     pub(crate) logs_list_dirty: bool,
+    /// 日志列表首次布局会丢弃行高提示，布局完成后需重新写入一次。
+    pub(crate) logs_list_hints_pending: bool,
+    /// 已为上述重写入请求过下一帧，避免零尺寸窗口反复重绘。
+    pub(crate) logs_list_hints_requested: bool,
     pub(crate) log_filter: &'static str,
     pub(crate) log_settings_open: bool,
     pub(crate) log_source_open: bool,
@@ -827,6 +831,8 @@ impl Myhomo {
             log_source_counts: HashMap::new(),
             logs_list: ListState::new(0, ListAlignment::Top, px(480.)),
             logs_list_dirty: false,
+            logs_list_hints_pending: false,
+            logs_list_hints_requested: false,
             log_filter: "all",
             log_settings_open: false,
             log_source_open: false,

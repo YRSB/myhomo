@@ -1,10 +1,12 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use yaml_serde::{Mapping, Value};
+
+use super::hotkeys::HotkeyBinding;
 
 pub use super::build_info::{
     EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION, bundled_kernel_size, data_dir,
@@ -56,10 +58,252 @@ macro_rules! string_enum {
     };
 }
 
+/// 进程匹配模式（find-process-mode）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcessMatchMode {
+    Strict,
+    Always,
+    Off,
+}
+
+impl ProcessMatchMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Strict => "strict",
+            Self::Always => "always",
+            Self::Off => "off",
+        }
+    }
+}
+
+impl Default for ProcessMatchMode {
+    fn default() -> Self {
+        Self::Strict
+    }
+}
+
+impl Serialize for ProcessMatchMode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for ProcessMatchMode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Text(String),
+            Flag(bool),
+        }
+
+        Ok(match Repr::deserialize(deserializer)? {
+            Repr::Text(text) => match text.as_str() {
+                "always" => Self::Always,
+                "off" => Self::Off,
+                _ => Self::Strict,
+            },
+            Repr::Flag(true) => Self::Always,
+            Repr::Flag(false) => Self::Strict,
+        })
+    }
+}
+
 string_enum!(DnsEnhancedMode {
     FakeIp => "fake-ip",
     RedirHost => "redir-host",
 } default FakeIp);
+
+string_enum!(DnsCacheAlgorithm {
+    Lru => "lru",
+    Arc => "arc",
+} default Lru);
+
+string_enum!(DnsFakeIpFilterMode {
+    Blacklist => "blacklist",
+    Whitelist => "whitelist",
+    Rule => "rule",
+} default Blacklist);
+
+/// 可单独覆写订阅 DNS 段的配置项，字符串值与生成的 `dns.*` 字段路径一致。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DnsOverrideKey {
+    EnhancedMode,
+    FakeIpFilterMode,
+    CacheAlgorithm,
+    UseHosts,
+    UseSystemHosts,
+    RespectRules,
+    PreferH3,
+    FallbackFilterGeoip,
+    Nameserver,
+    Fallback,
+    ProxyServerNameserver,
+    FakeIpRange,
+    FakeIpRange6,
+    FakeIpFilter,
+    DefaultNameserver,
+    NameserverPolicy,
+    FakeIpTtl,
+    CacheMaxSize,
+    Ipv6Timeout,
+    FallbackFilterGeoipCode,
+    FallbackFilterGeosite,
+    FallbackFilterIpcidr,
+    FallbackFilterDomain,
+}
+
+impl DnsOverrideKey {
+    pub const ALL: [Self; 23] = [
+        Self::EnhancedMode,
+        Self::FakeIpFilterMode,
+        Self::CacheAlgorithm,
+        Self::UseHosts,
+        Self::UseSystemHosts,
+        Self::RespectRules,
+        Self::PreferH3,
+        Self::FallbackFilterGeoip,
+        Self::Nameserver,
+        Self::Fallback,
+        Self::ProxyServerNameserver,
+        Self::FakeIpRange,
+        Self::FakeIpRange6,
+        Self::FakeIpFilter,
+        Self::DefaultNameserver,
+        Self::NameserverPolicy,
+        Self::FakeIpTtl,
+        Self::CacheMaxSize,
+        Self::Ipv6Timeout,
+        Self::FallbackFilterGeoipCode,
+        Self::FallbackFilterGeosite,
+        Self::FallbackFilterIpcidr,
+        Self::FallbackFilterDomain,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::EnhancedMode => "enhanced-mode",
+            Self::FakeIpFilterMode => "fake-ip-filter-mode",
+            Self::CacheAlgorithm => "cache-algorithm",
+            Self::UseHosts => "use-hosts",
+            Self::UseSystemHosts => "use-system-hosts",
+            Self::RespectRules => "respect-rules",
+            Self::PreferH3 => "prefer-h3",
+            Self::FallbackFilterGeoip => "fallback-filter.geoip",
+            Self::Nameserver => "nameserver",
+            Self::Fallback => "fallback",
+            Self::ProxyServerNameserver => "proxy-server-nameserver",
+            Self::FakeIpRange => "fake-ip-range",
+            Self::FakeIpRange6 => "fake-ip-range6",
+            Self::FakeIpFilter => "fake-ip-filter",
+            Self::DefaultNameserver => "default-nameserver",
+            Self::NameserverPolicy => "nameserver-policy",
+            Self::FakeIpTtl => "fake-ip-ttl",
+            Self::CacheMaxSize => "cache-max-size",
+            Self::Ipv6Timeout => "ipv6-timeout",
+            Self::FallbackFilterGeoipCode => "fallback-filter.geoip-code",
+            Self::FallbackFilterGeosite => "fallback-filter.geosite",
+            Self::FallbackFilterIpcidr => "fallback-filter.ipcidr",
+            Self::FallbackFilterDomain => "fallback-filter.domain",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|key| key.as_str() == text)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::EnhancedMode => "DNS 模式",
+            Self::FakeIpFilterMode => "Fake-IP 过滤模式",
+            Self::CacheAlgorithm => "DNS 缓存算法",
+            Self::UseHosts => "使用 Hosts",
+            Self::UseSystemHosts => "使用系统 Hosts",
+            Self::RespectRules => "DNS 连接遵守路由规则",
+            Self::PreferH3 => "优先 HTTP/3",
+            Self::FallbackFilterGeoip => "Fallback GeoIP 过滤",
+            Self::Nameserver => "名称服务器",
+            Self::Fallback => "回退 DNS",
+            Self::ProxyServerNameserver => "代理节点 DNS",
+            Self::FakeIpRange => "Fake-IP 范围",
+            Self::FakeIpRange6 => "Fake-IP IPv6 范围",
+            Self::FakeIpFilter => "Fake-IP 过滤",
+            Self::DefaultNameserver => "引导 DNS",
+            Self::NameserverPolicy => "域名 DNS 策略",
+            Self::FakeIpTtl => "Fake-IP TTL",
+            Self::CacheMaxSize => "DNS 缓存上限",
+            Self::Ipv6Timeout => "IPv6 DNS 超时",
+            Self::FallbackFilterGeoipCode => "Fallback GeoIP 国家代码",
+            Self::FallbackFilterGeosite => "Fallback GeoSite",
+            Self::FallbackFilterIpcidr => "Fallback IP-CIDR",
+            Self::FallbackFilterDomain => "Fallback 域名",
+        }
+    }
+
+    /// 设置页与添加表单的分组顺序。
+    pub const GROUPS: [&'static str; 4] = ["选项", "Fake-IP", "Nameserver", "Fallback Filter"];
+
+    pub fn group(self) -> &'static str {
+        match self {
+            Self::EnhancedMode
+            | Self::CacheAlgorithm
+            | Self::UseHosts
+            | Self::UseSystemHosts
+            | Self::RespectRules
+            | Self::PreferH3
+            | Self::CacheMaxSize
+            | Self::Ipv6Timeout => Self::GROUPS[0],
+            Self::FakeIpFilterMode
+            | Self::FakeIpRange
+            | Self::FakeIpRange6
+            | Self::FakeIpFilter
+            | Self::FakeIpTtl => Self::GROUPS[1],
+            Self::Nameserver
+            | Self::Fallback
+            | Self::ProxyServerNameserver
+            | Self::DefaultNameserver
+            | Self::NameserverPolicy => Self::GROUPS[2],
+            Self::FallbackFilterGeoip
+            | Self::FallbackFilterGeoipCode
+            | Self::FallbackFilterGeosite
+            | Self::FallbackFilterIpcidr
+            | Self::FallbackFilterDomain => Self::GROUPS[3],
+        }
+    }
+}
+
+impl Serialize for DnsOverrideKey {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+string_enum!(InterfaceNameMode {
+    Clear => "clear",
+    Follow => "follow",
+    Custom => "custom",
+} default Follow);
+
+string_enum!(TunCongestionController {
+    Cubic => "cubic",
+    Reno => "reno",
+    Bbr => "bbr",
+} default Cubic);
+
+/// FlClash 在“绕过私有路由”时附加到 route-exclude-address 的私有网段。
+pub const PRIVATE_ROUTE_ADDRESSES: [&str; 11] = [
+    "0.0.0.0/8",
+    "10.0.0.0/8",
+    "127.0.0.0/8",
+    "169.254.0.0/16",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "224.0.0.0/4",
+    "255.255.255.255/32",
+    "fc00::/7",
+    "fe80::/10",
+    "ff00::/8",
+];
 
 string_enum!(GroupView {
     List => "list",
@@ -114,6 +358,48 @@ pub fn split_list(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// 拆分 `域名=服务器` 形式的 DNS 策略映射，逐项校验格式。
+pub fn parse_policy_entries(text: &str) -> Result<Vec<(String, String)>, String> {
+    let mut entries = Vec::new();
+    for (index, raw) in text
+        .split(|c: char| c == '\n' || c == '\r' || c == ';' || c == ',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .enumerate()
+    {
+        let Some((domain, server)) = raw.split_once('=') else {
+            return Err(format!("第 {} 项应为 域名=服务器：{raw}", index + 1));
+        };
+        let (domain, server) = (domain.trim(), server.trim());
+        if domain.is_empty() || server.is_empty() {
+            return Err(format!("第 {} 项应为 域名=服务器：{raw}", index + 1));
+        }
+        entries.push((domain.to_string(), server.to_string()));
+    }
+    Ok(entries)
+}
+
+/// 拆分 `域名=地址` 形式的 Hosts 覆写，逐项校验格式。
+pub fn parse_hosts_entries(text: &str) -> Result<Vec<(String, String)>, String> {
+    let mut entries = Vec::new();
+    for (index, raw) in text
+        .split(|c: char| c == '\n' || c == '\r' || c == ';' || c == ',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .enumerate()
+    {
+        let Some((domain, address)) = raw.split_once('=') else {
+            return Err(format!("第 {} 项应为 域名=地址：{raw}", index + 1));
+        };
+        let (domain, address) = (domain.trim(), address.trim());
+        if domain.is_empty() || address.is_empty() {
+            return Err(format!("第 {} 项应为 域名=地址：{raw}", index + 1));
+        }
+        entries.push((domain.to_string(), address.to_string()));
+    }
+    Ok(entries)
+}
+
 /// 持久化的应用设置。所有字段都有默认值，旧版本设置文件缺字段时按默认补齐。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -127,25 +413,59 @@ pub struct Settings {
     pub ipv6: bool,
     pub unified_delay: bool,
     pub tcp_concurrent: bool,
-    /// 始终查找连接进程（find-process-mode: always）。
-    pub find_process_mode_always: bool,
+    /// 进程匹配模式（find-process-mode），兼容旧布尔设置。
+    #[serde(alias = "find_process_mode_always")]
+    pub find_process_mode: ProcessMatchMode,
     pub tun: bool,
     pub tun_mtu: u32,
     pub tun_strict_route: bool,
+    pub tun_route_address: String,
+    pub tun_bypass_private_route: bool,
+    pub tun_congestion_controller: TunCongestionController,
+    pub tun_disable_icmp_forwarding: bool,
+    pub interface_name_mode: InterfaceNameMode,
+    pub interface_name: String,
     /// TUN 排除路由地址，逗号/换行分隔的 CIDR。
     pub tun_route_exclude_address: String,
     /// TUN DNS 劫持规则，逗号/换行分隔，如 `any:53`。
     pub tun_dns_hijack: String,
     /// TUN UDP 超时（秒）。
     pub tun_udp_timeout: u32,
-    /// 覆盖订阅中的 DNS 设置。
-    pub dns_override: bool,
+    /// 逐项覆写订阅 DNS 段的配置项。
+    #[serde(deserialize_with = "deserialize_dns_override_keys")]
+    pub dns_override_keys: BTreeSet<DnsOverrideKey>,
     pub dns_enhanced_mode: DnsEnhancedMode,
     pub dns_nameserver: String,
     pub dns_fallback: String,
     pub dns_proxy_server_nameserver: String,
     pub dns_fake_ip_range: String,
     pub dns_fake_ip_filter: String,
+    pub dns_default_nameserver: String,
+    /// `域名=服务器` 形式的 nameserver-policy，分号或换行分隔。
+    pub dns_nameserver_policy: String,
+    pub dns_fake_ip_range6: String,
+    pub dns_fake_ip_filter_mode: DnsFakeIpFilterMode,
+    pub dns_fake_ip_ttl: u32,
+    pub dns_use_hosts: bool,
+    pub dns_use_system_hosts: bool,
+    pub dns_respect_rules: bool,
+    pub dns_prefer_h3: bool,
+    pub dns_cache_algorithm: DnsCacheAlgorithm,
+    pub dns_cache_max_size: u32,
+    pub dns_ipv6_timeout: u32,
+    pub dns_fallback_filter_geoip: bool,
+    pub dns_fallback_filter_geoip_code: String,
+    pub dns_fallback_filter_geosite: String,
+    pub dns_fallback_filter_ipcidr: String,
+    pub dns_fallback_filter_domain: String,
+    /// 追加系统 DNS（system://）到启用了 DNS 的 nameserver。
+    pub append_system_dns: bool,
+    /// `域名=地址` 形式的 Hosts 覆写，分号或换行分隔。
+    pub hosts: String,
+    /// 全局 User-Agent；留空使用默认值。
+    pub user_agent: String,
+    /// 应用发起订阅下载时校验 TLS 证书。
+    pub check_certificate: bool,
     pub system_proxy: bool,
     /// 系统代理排除的地址，分号/换行分隔。
     pub system_proxy_bypass: String,
@@ -165,6 +485,12 @@ pub struct Settings {
     /// 点击关闭按钮与 Alt+F4 时隐藏到托盘；关闭后从托盘菜单退出。
     pub close_to_tray: bool,
     pub hotkeys_enabled: bool,
+    #[serde(default = "default_hotkey_bindings")]
+    pub hotkey_bindings: Vec<HotkeyBinding>,
+    /// 记录本机流量统计（按日、节点、应用与域名）。
+    pub traffic_statistics: bool,
+    /// 仅统计代理连接，跳过直连与拒绝连接。
+    pub traffic_only_proxy: bool,
     pub check_updates_on_startup: bool,
     /// 上次检查应用更新的时间（Unix 秒）；自动检查按此限制为每天最多一次。
     pub last_update_check: u64,
@@ -207,20 +533,47 @@ impl Default for Settings {
             ipv6: false,
             unified_delay: true,
             tcp_concurrent: true,
-            find_process_mode_always: false,
+            find_process_mode: ProcessMatchMode::Strict,
             tun: false,
             tun_mtu: 9000,
             tun_strict_route: false,
+            tun_route_address: String::new(),
+            tun_bypass_private_route: false,
+            tun_congestion_controller: TunCongestionController::Cubic,
+            tun_disable_icmp_forwarding: false,
+            interface_name_mode: InterfaceNameMode::Follow,
+            interface_name: String::new(),
             tun_route_exclude_address: String::new(),
             tun_dns_hijack: "any:53".into(),
             tun_udp_timeout: 300,
-            dns_override: false,
+            dns_override_keys: BTreeSet::new(),
             dns_enhanced_mode: DnsEnhancedMode::FakeIp,
             dns_nameserver: String::new(),
             dns_fallback: String::new(),
             dns_proxy_server_nameserver: String::new(),
             dns_fake_ip_range: "198.18.0.1/16".into(),
             dns_fake_ip_filter: String::new(),
+            dns_default_nameserver: String::new(),
+            dns_nameserver_policy: String::new(),
+            dns_fake_ip_range6: String::new(),
+            dns_fake_ip_filter_mode: DnsFakeIpFilterMode::Blacklist,
+            dns_fake_ip_ttl: 1,
+            dns_use_hosts: true,
+            dns_use_system_hosts: true,
+            dns_respect_rules: false,
+            dns_prefer_h3: false,
+            dns_cache_algorithm: DnsCacheAlgorithm::Lru,
+            dns_cache_max_size: 4096,
+            dns_ipv6_timeout: 100,
+            dns_fallback_filter_geoip: false,
+            dns_fallback_filter_geoip_code: String::new(),
+            dns_fallback_filter_geosite: String::new(),
+            dns_fallback_filter_ipcidr: String::new(),
+            dns_fallback_filter_domain: String::new(),
+            append_system_dns: false,
+            hosts: String::new(),
+            user_agent: String::new(),
+            check_certificate: true,
             system_proxy: false,
             system_proxy_bypass: DEFAULT_PROXY_BYPASS.into(),
             test_url: DEFAULT_TEST_URL.into(),
@@ -235,6 +588,9 @@ impl Default for Settings {
             silent_launch: false,
             close_to_tray: true,
             hotkeys_enabled: false,
+            hotkey_bindings: default_hotkey_bindings(),
+            traffic_statistics: true,
+            traffic_only_proxy: false,
             check_updates_on_startup: true,
             last_update_check: 0,
             editor_line_wrap: true,
@@ -262,6 +618,61 @@ impl Default for Settings {
     }
 }
 
+/// 把某个 DNS 覆写项对应的设置恢复为默认值（添加或移除覆写项时）。
+pub fn reset_dns_setting(settings: &mut Settings, key: DnsOverrideKey) {
+    let defaults = Settings::default();
+    match key {
+        DnsOverrideKey::EnhancedMode => settings.dns_enhanced_mode = defaults.dns_enhanced_mode,
+        DnsOverrideKey::FakeIpFilterMode => {
+            settings.dns_fake_ip_filter_mode = defaults.dns_fake_ip_filter_mode
+        }
+        DnsOverrideKey::CacheAlgorithm => settings.dns_cache_algorithm = defaults.dns_cache_algorithm,
+        DnsOverrideKey::UseHosts => settings.dns_use_hosts = defaults.dns_use_hosts,
+        DnsOverrideKey::UseSystemHosts => {
+            settings.dns_use_system_hosts = defaults.dns_use_system_hosts
+        }
+        DnsOverrideKey::RespectRules => settings.dns_respect_rules = defaults.dns_respect_rules,
+        DnsOverrideKey::PreferH3 => settings.dns_prefer_h3 = defaults.dns_prefer_h3,
+        DnsOverrideKey::FallbackFilterGeoip => {
+            settings.dns_fallback_filter_geoip = defaults.dns_fallback_filter_geoip
+        }
+        DnsOverrideKey::Nameserver => settings.dns_nameserver = defaults.dns_nameserver.clone(),
+        DnsOverrideKey::Fallback => settings.dns_fallback = defaults.dns_fallback.clone(),
+        DnsOverrideKey::ProxyServerNameserver => {
+            settings.dns_proxy_server_nameserver = defaults.dns_proxy_server_nameserver.clone()
+        }
+        DnsOverrideKey::FakeIpRange => settings.dns_fake_ip_range = defaults.dns_fake_ip_range.clone(),
+        DnsOverrideKey::FakeIpRange6 => {
+            settings.dns_fake_ip_range6 = defaults.dns_fake_ip_range6.clone()
+        }
+        DnsOverrideKey::FakeIpFilter => {
+            settings.dns_fake_ip_filter = defaults.dns_fake_ip_filter.clone()
+        }
+        DnsOverrideKey::DefaultNameserver => {
+            settings.dns_default_nameserver = defaults.dns_default_nameserver.clone()
+        }
+        DnsOverrideKey::NameserverPolicy => {
+            settings.dns_nameserver_policy = defaults.dns_nameserver_policy.clone()
+        }
+        DnsOverrideKey::FakeIpTtl => settings.dns_fake_ip_ttl = defaults.dns_fake_ip_ttl,
+        DnsOverrideKey::CacheMaxSize => settings.dns_cache_max_size = defaults.dns_cache_max_size,
+        DnsOverrideKey::Ipv6Timeout => settings.dns_ipv6_timeout = defaults.dns_ipv6_timeout,
+        DnsOverrideKey::FallbackFilterGeoipCode => {
+            settings.dns_fallback_filter_geoip_code =
+                defaults.dns_fallback_filter_geoip_code.clone()
+        }
+        DnsOverrideKey::FallbackFilterGeosite => {
+            settings.dns_fallback_filter_geosite = defaults.dns_fallback_filter_geosite.clone()
+        }
+        DnsOverrideKey::FallbackFilterIpcidr => {
+            settings.dns_fallback_filter_ipcidr = defaults.dns_fallback_filter_ipcidr.clone()
+        }
+        DnsOverrideKey::FallbackFilterDomain => {
+            settings.dns_fallback_filter_domain = defaults.dns_fallback_filter_domain.clone()
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Profile {
     pub id: String,
@@ -284,6 +695,10 @@ pub struct Profile {
 
 fn default_auto_update_hours() -> u32 {
     24
+}
+
+fn default_hotkey_bindings() -> Vec<HotkeyBinding> {
+    super::hotkeys::default_bindings()
 }
 
 impl Profile {
@@ -386,11 +801,52 @@ fn now_millis() -> u128 {
         .unwrap_or(0)
 }
 
+fn deserialize_dns_override_keys<'de, D>(
+    deserializer: D,
+) -> Result<BTreeSet<DnsOverrideKey>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let values = Vec::<String>::deserialize(deserializer)?;
+    Ok(values
+        .iter()
+        .filter_map(|text| DnsOverrideKey::parse(text))
+        .collect())
+}
+
+/// 把旧版 `dns_override: bool` 迁移为逐项覆写集合，未知旧字段一律丢弃。
+fn migrate_settings_json(value: &mut serde_json::Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    let legacy = object.remove("dns_override");
+    if object.contains_key("dns_override_keys") {
+        return;
+    }
+    if legacy.and_then(|value| value.as_bool()).unwrap_or(false) {
+        object.insert(
+            "dns_override_keys".into(),
+            serde_json::Value::Array(
+                DnsOverrideKey::ALL
+                    .iter()
+                    .map(|key| serde_json::Value::from(key.as_str()))
+                    .collect(),
+            ),
+        );
+    }
+}
+
 pub fn load_settings(data_dir: &Path) -> Settings {
-    fs::read_to_string(data_dir.join("settings.json"))
+    let mut settings: Settings = fs::read_to_string(data_dir.join("settings.json"))
         .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|mut value| {
+            migrate_settings_json(&mut value);
+            serde_json::from_value(value).ok()
+        })
+        .unwrap_or_default();
+    settings.hotkey_bindings = super::hotkeys::normalize_bindings(&settings.hotkey_bindings);
+    settings
 }
 
 pub fn save_settings(data_dir: &Path, settings: &Settings) -> Result<(), String> {
@@ -471,7 +927,12 @@ fn validate_backup(backup: &BackupFile) -> Result<(), String> {
 
 /// 解析并校验备份 JSON；版本不支持或格式有误时返回原因。
 pub fn parse_backup(text: &str) -> Result<BackupFile, String> {
-    let backup: BackupFile = serde_json::from_str(text)
+    let mut value: serde_json::Value = serde_json::from_str(text)
+        .map_err(|e| format!("备份文件不是有效的 myhomo 备份：{e}"))?;
+    if let Some(settings) = value.get_mut("settings") {
+        migrate_settings_json(settings);
+    }
+    let backup: BackupFile = serde_json::from_value(value)
         .map_err(|e| format!("备份文件不是有效的 myhomo 备份：{e}"))?;
     validate_backup(&backup)?;
     Ok(backup)
@@ -609,6 +1070,7 @@ pub fn download_profile(
     data_dir: &Path,
     url: &str,
     existing: Option<&Profile>,
+    settings: &Settings,
 ) -> Result<Profile, String> {
     let url = url.trim();
     if url.is_empty() {
@@ -618,15 +1080,21 @@ pub fn download_profile(
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err("订阅链接必须使用 http 或 https".into());
     }
+    let user_agent = settings.user_agent.trim();
+    let user_agent = if user_agent.is_empty() {
+        "clash.meta"
+    } else {
+        user_agent
+    };
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(30))
         .connect_timeout(Duration::from_secs(10))
-        .user_agent("clash.meta (Concord; myhomo)")
+        .user_agent(user_agent)
+        .danger_accept_invalid_certs(!settings.check_certificate)
         .build()
         .map_err(|e| format!("创建下载客户端失败：{e}"))?;
     let resp = client
         .get(url)
-        .header("User-Agent", "clash.meta")
         .send()
         .map_err(|e| format!("下载订阅失败：{e}"))?;
     if !resp.status().is_success() {
@@ -754,6 +1222,185 @@ const DROP_KEYS: &[&str] = &[
     "ntp",
 ];
 
+fn set_dns_list(dns_map: &mut Mapping, key: &str, value: &str) {
+    let items = split_list(value);
+    if !items.is_empty() {
+        dns_map.insert(
+            key.into(),
+            Value::Sequence(items.into_iter().map(Value::from).collect()),
+        );
+    }
+}
+
+/// 把选中的 DNS 覆写项合并进订阅原有的 `dns` 段，未选中的项保留订阅原值。
+fn apply_dns_overrides(map: &mut Mapping, settings: &Settings) -> Result<(), String> {
+    if settings.dns_override_keys.is_empty() {
+        return Ok(());
+    }
+    let mut dns_map = map
+        .get("dns")
+        .and_then(Value::as_mapping)
+        .cloned()
+        .unwrap_or_default();
+    dns_map.insert("enable".into(), Value::from(true));
+    let mut fallback_filter = dns_map
+        .get("fallback-filter")
+        .and_then(Value::as_mapping)
+        .cloned()
+        .unwrap_or_default();
+    let mut fallback_filter_touched = false;
+    for key in &settings.dns_override_keys {
+        match key {
+            DnsOverrideKey::EnhancedMode => {
+                dns_map.insert(
+                    "enhanced-mode".into(),
+                    Value::from(settings.dns_enhanced_mode.as_str()),
+                );
+            }
+            DnsOverrideKey::FakeIpFilterMode => {
+                dns_map.insert(
+                    "fake-ip-filter-mode".into(),
+                    Value::from(settings.dns_fake_ip_filter_mode.as_str()),
+                );
+            }
+            DnsOverrideKey::CacheAlgorithm => {
+                dns_map.insert(
+                    "cache-algorithm".into(),
+                    Value::from(settings.dns_cache_algorithm.as_str()),
+                );
+            }
+            DnsOverrideKey::UseHosts => {
+                dns_map.insert("use-hosts".into(), Value::from(settings.dns_use_hosts));
+            }
+            DnsOverrideKey::UseSystemHosts => {
+                dns_map.insert(
+                    "use-system-hosts".into(),
+                    Value::from(settings.dns_use_system_hosts),
+                );
+            }
+            DnsOverrideKey::RespectRules => {
+                dns_map.insert(
+                    "respect-rules".into(),
+                    Value::from(settings.dns_respect_rules),
+                );
+            }
+            DnsOverrideKey::PreferH3 => {
+                dns_map.insert("prefer-h3".into(), Value::from(settings.dns_prefer_h3));
+            }
+            DnsOverrideKey::FallbackFilterGeoip => {
+                fallback_filter.insert(
+                    "geoip".into(),
+                    Value::from(settings.dns_fallback_filter_geoip),
+                );
+                fallback_filter_touched = true;
+            }
+            DnsOverrideKey::Nameserver => {
+                set_dns_list(&mut dns_map, "nameserver", &settings.dns_nameserver);
+            }
+            DnsOverrideKey::Fallback => {
+                set_dns_list(&mut dns_map, "fallback", &settings.dns_fallback);
+            }
+            DnsOverrideKey::ProxyServerNameserver => {
+                set_dns_list(
+                    &mut dns_map,
+                    "proxy-server-nameserver",
+                    &settings.dns_proxy_server_nameserver,
+                );
+            }
+            DnsOverrideKey::FakeIpRange => {
+                let range = settings.dns_fake_ip_range.trim();
+                if !range.is_empty() {
+                    dns_map.insert("fake-ip-range".into(), Value::from(range));
+                }
+            }
+            DnsOverrideKey::FakeIpRange6 => {
+                let range6 = settings.dns_fake_ip_range6.trim();
+                if !range6.is_empty() {
+                    dns_map.insert("fake-ip-range6".into(), Value::from(range6));
+                }
+            }
+            DnsOverrideKey::FakeIpFilter => {
+                set_dns_list(&mut dns_map, "fake-ip-filter", &settings.dns_fake_ip_filter);
+            }
+            DnsOverrideKey::DefaultNameserver => {
+                set_dns_list(
+                    &mut dns_map,
+                    "default-nameserver",
+                    &settings.dns_default_nameserver,
+                );
+            }
+            DnsOverrideKey::NameserverPolicy => {
+                let policy = parse_policy_entries(&settings.dns_nameserver_policy)
+                    .map_err(|e| format!("nameserver-policy 格式错误：{e}"))?;
+                if !policy.is_empty() {
+                    let mut policy_map = Mapping::new();
+                    for (domain, server) in policy {
+                        policy_map.insert(domain.into(), Value::from(server));
+                    }
+                    dns_map.insert("nameserver-policy".into(), Value::Mapping(policy_map));
+                }
+            }
+            DnsOverrideKey::FakeIpTtl => {
+                dns_map.insert("fake-ip-ttl".into(), Value::from(settings.dns_fake_ip_ttl));
+            }
+            DnsOverrideKey::CacheMaxSize => {
+                dns_map.insert(
+                    "cache-max-size".into(),
+                    Value::from(settings.dns_cache_max_size),
+                );
+            }
+            DnsOverrideKey::Ipv6Timeout => {
+                dns_map.insert(
+                    "ipv6-timeout".into(),
+                    Value::from(settings.dns_ipv6_timeout),
+                );
+            }
+            DnsOverrideKey::FallbackFilterGeoipCode => {
+                let code = settings.dns_fallback_filter_geoip_code.trim();
+                if !code.is_empty() {
+                    fallback_filter.insert("geoip-code".into(), Value::from(code));
+                    fallback_filter_touched = true;
+                }
+            }
+            DnsOverrideKey::FallbackFilterGeosite => {
+                let items = split_list(&settings.dns_fallback_filter_geosite);
+                if !items.is_empty() {
+                    fallback_filter.insert(
+                        "geosite".into(),
+                        Value::Sequence(items.into_iter().map(Value::from).collect()),
+                    );
+                    fallback_filter_touched = true;
+                }
+            }
+            DnsOverrideKey::FallbackFilterIpcidr => {
+                let items = split_list(&settings.dns_fallback_filter_ipcidr);
+                if !items.is_empty() {
+                    fallback_filter.insert(
+                        "ipcidr".into(),
+                        Value::Sequence(items.into_iter().map(Value::from).collect()),
+                    );
+                    fallback_filter_touched = true;
+                }
+            }
+            DnsOverrideKey::FallbackFilterDomain => {
+                let items = split_list(&settings.dns_fallback_filter_domain);
+                if !items.is_empty() {
+                    fallback_filter.insert(
+                        "domain".into(),
+                        Value::Sequence(items.into_iter().map(Value::from).collect()),
+                    );
+                    fallback_filter_touched = true;
+                }
+            }
+        }
+    }
+    if fallback_filter_touched {
+        dns_map.insert("fallback-filter".into(), Value::Mapping(fallback_filter));
+    }
+    map.insert("dns".into(), Value::Mapping(dns_map));
+    Ok(())
+}
+
 /// 将订阅 YAML 与应用的端口、控制接口、模式等设置合并生成 Concord 运行配置。
 /// 订阅自带的 port/external-controller 等键会被移除，防止额外暴露监听端口。
 pub fn write_runtime_config(
@@ -784,6 +1431,20 @@ pub fn write_runtime_config(
         Value::from(if settings.allow_lan { "*" } else { "127.0.0.1" }),
     );
     map.insert("mode".into(), Value::from(mode));
+    let user_agent = settings.user_agent.trim();
+    if !user_agent.is_empty() {
+        map.insert("global-ua".into(), Value::from(user_agent));
+    }
+    match settings.interface_name_mode {
+        InterfaceNameMode::Clear => {
+            map.insert("interface-name".into(), Value::from(""));
+        }
+        InterfaceNameMode::Follow => {}
+        InterfaceNameMode::Custom => {
+            let name = settings.interface_name.trim();
+            map.insert("interface-name".into(), Value::from(name));
+        }
+    }
     map.insert("log-level".into(), Value::from(settings.log_level.as_str()));
     map.insert("ipv6".into(), Value::from(settings.ipv6));
     map.insert(
@@ -795,11 +1456,7 @@ pub fn write_runtime_config(
     map.insert("tcp-concurrent".into(), Value::from(settings.tcp_concurrent));
     map.insert(
         "find-process-mode".into(),
-        Value::from(if settings.find_process_mode_always {
-            "always"
-        } else {
-            "strict"
-        }),
+        Value::from(settings.find_process_mode.as_str()),
     );
 
     let mut profile_map = map
@@ -811,40 +1468,7 @@ pub fn write_runtime_config(
     profile_map.insert("store-fake-ip".into(), Value::from(true));
     map.insert("profile".into(), Value::Mapping(profile_map));
 
-    if settings.dns_override {
-        let mut dns_map = map
-            .get("dns")
-            .and_then(Value::as_mapping)
-            .cloned()
-            .unwrap_or_default();
-        dns_map.insert("enable".into(), Value::from(true));
-        let mode = match settings.dns_enhanced_mode {
-            DnsEnhancedMode::RedirHost => "redir-host",
-            DnsEnhancedMode::FakeIp => "fake-ip",
-        };
-        dns_map.insert("enhanced-mode".into(), Value::from(mode));
-        let fake_ip_range = settings.dns_fake_ip_range.trim();
-        if !fake_ip_range.is_empty() {
-            dns_map.insert("fake-ip-range".into(), Value::from(fake_ip_range));
-        }
-        let mut set_list = |key: &str, value: &str| {
-            let items = split_list(value);
-            if !items.is_empty() {
-                dns_map.insert(
-                    key.into(),
-                    Value::Sequence(items.into_iter().map(Value::from).collect()),
-                );
-            }
-        };
-        set_list("nameserver", &settings.dns_nameserver);
-        set_list("fallback", &settings.dns_fallback);
-        set_list(
-            "proxy-server-nameserver",
-            &settings.dns_proxy_server_nameserver,
-        );
-        set_list("fake-ip-filter", &settings.dns_fake_ip_filter);
-        map.insert("dns".into(), Value::Mapping(dns_map));
-    }
+    apply_dns_overrides(&mut map, settings)?;
 
     let mut tun_map = Mapping::new();
     tun_map.insert("enable".into(), Value::from(settings.tun));
@@ -867,12 +1491,35 @@ pub fn write_runtime_config(
             "udp-timeout".into(),
             Value::from(settings.tun_udp_timeout.clamp(1, 86_400)),
         );
-        let exclude = split_list(&settings.tun_route_exclude_address);
+        let route = split_list(&settings.tun_route_address);
+        if !route.is_empty() {
+            tun_map.insert(
+                "route-address".into(),
+                Value::Sequence(route.into_iter().map(Value::from).collect()),
+            );
+        }
+        let mut exclude = split_list(&settings.tun_route_exclude_address);
+        if settings.tun_bypass_private_route {
+            for cidr in PRIVATE_ROUTE_ADDRESSES {
+                if !exclude.iter().any(|item| item == cidr) {
+                    exclude.push(cidr.to_string());
+                }
+            }
+        }
         if !exclude.is_empty() {
             tun_map.insert(
                 "route-exclude-address".into(),
                 Value::Sequence(exclude.into_iter().map(Value::from).collect()),
             );
+        }
+        if settings.tun_congestion_controller != TunCongestionController::Cubic {
+            tun_map.insert(
+                "congestion-controller".into(),
+                Value::from(settings.tun_congestion_controller.as_str()),
+            );
+        }
+        if settings.tun_disable_icmp_forwarding {
+            tun_map.insert("disable-icmp-forwarding".into(), Value::from(true));
         }
         // Concord 的 TUN 不提供 gvisor/mips 选择，固定使用 sing-tun；开启 TUN 时
         // 若订阅没有可用 DNS，则补一份 fake-ip 基线，避免系统 DNS 查询落到本地失败。
@@ -900,6 +1547,43 @@ pub fn write_runtime_config(
         map.insert("dns".into(), Value::Mapping(dns_map));
     }
     map.insert("tun".into(), Value::Mapping(tun_map));
+
+    if settings.append_system_dns {
+        let mut dns_map = map
+            .get("dns")
+            .and_then(Value::as_mapping)
+            .cloned()
+            .unwrap_or_default();
+        if dns_map.get("enable").and_then(Value::as_bool) == Some(true) {
+            let mut nameservers = dns_map
+                .get("nameserver")
+                .and_then(Value::as_sequence)
+                .cloned()
+                .unwrap_or_default();
+            if !nameservers
+                .iter()
+                .any(|item| item.as_str() == Some("system://"))
+            {
+                nameservers.push(Value::from("system://"));
+            }
+            dns_map.insert("nameserver".into(), Value::Sequence(nameservers));
+            map.insert("dns".into(), Value::Mapping(dns_map));
+        }
+    }
+
+    let hosts = parse_hosts_entries(&settings.hosts)
+        .map_err(|e| format!("Hosts 格式错误：{e}"))?;
+    if !hosts.is_empty() {
+        let mut hosts_map = map
+            .get("hosts")
+            .and_then(Value::as_mapping)
+            .cloned()
+            .unwrap_or_default();
+        for (domain, address) in hosts {
+            hosts_map.insert(domain.into(), Value::from(address));
+        }
+        map.insert("hosts".into(), Value::Mapping(hosts_map));
+    }
 
     let has_rules = map
         .get("rules")
@@ -1005,6 +1689,20 @@ rules:
     }
 
     #[test]
+    fn process_match_mode_reads_values_and_legacy_boolean() {
+        for (input, expected) in [
+            (r#"{"find_process_mode":"strict"}"#, ProcessMatchMode::Strict),
+            (r#"{"find_process_mode":"always"}"#, ProcessMatchMode::Always),
+            (r#"{"find_process_mode":"off"}"#, ProcessMatchMode::Off),
+            (r#"{"find_process_mode_always":true}"#, ProcessMatchMode::Always),
+            (r#"{"find_process_mode_always":false}"#, ProcessMatchMode::Strict),
+        ] {
+            let settings: Settings = serde_json::from_str(input).unwrap();
+            assert_eq!(settings.find_process_mode, expected, "{input}");
+        }
+    }
+
+    #[test]
     fn split_list_handles_mixed_separators() {
         assert_eq!(
             split_list("223.5.5.5\n119.29.29.29, https://doh.pub/dns-query;"),
@@ -1045,7 +1743,7 @@ rules:
             tun_route_exclude_address: "10.0.0.0/8, 192.168.0.0/16".into(),
             tun_dns_hijack: "any:53, tcp://any:53".into(),
             tun_udp_timeout: 120,
-            dns_override: true,
+            dns_override_keys: DnsOverrideKey::ALL.into_iter().collect(),
             dns_enhanced_mode: DnsEnhancedMode::RedirHost,
             dns_nameserver: "https://doh.pub/dns-query\n223.5.5.5".into(),
             dns_fallback: "8.8.8.8".into(),
@@ -1054,7 +1752,7 @@ rules:
             dns_fake_ip_filter: "*.local\nlocalhost".into(),
             unified_delay: false,
             tcp_concurrent: false,
-            find_process_mode_always: true,
+            find_process_mode: ProcessMatchMode::Always,
             ..Default::default()
         };
         settings.secret = "s3cret".into();
@@ -1123,6 +1821,96 @@ rules:
 
         let _ = fs::remove_file(profile.yaml_path(&data));
         let _ = fs::remove_dir(data.join("profiles"));
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_dir(&data);
+    }
+
+    #[test]
+    fn runtime_config_applies_extended_settings() {
+        let data = std::env::temp_dir().join(format!("myhomo-runtime-ext-{}", now_millis()));
+        fs::create_dir_all(&data).unwrap();
+        let settings = Settings {
+            tun: true,
+            tun_route_address: "0.0.0.0/0".into(),
+            tun_bypass_private_route: true,
+            tun_congestion_controller: TunCongestionController::Reno,
+            tun_disable_icmp_forwarding: true,
+            interface_name_mode: InterfaceNameMode::Custom,
+            interface_name: "myhomo0".into(),
+            dns_override_keys: DnsOverrideKey::ALL.into_iter().collect(),
+            dns_default_nameserver: "223.5.5.5".into(),
+            dns_nameserver_policy: "example.com=1.1.1.1".into(),
+            dns_fake_ip_filter_mode: DnsFakeIpFilterMode::Whitelist,
+            dns_fake_ip_ttl: 120,
+            dns_use_hosts: false,
+            dns_cache_algorithm: DnsCacheAlgorithm::Arc,
+            dns_cache_max_size: 2048,
+            dns_ipv6_timeout: 250,
+            dns_fallback_filter_geoip: true,
+            dns_fallback_filter_geoip_code: "CN".into(),
+            dns_fallback_filter_ipcidr: "10.0.0.0/8".into(),
+            append_system_dns: true,
+            hosts: "example.com=1.2.3.4".into(),
+            user_agent: "myhomo-test".into(),
+            ..Default::default()
+        };
+        let path = write_runtime_config(&data, &settings, None).unwrap();
+        let value: Value = yaml_serde::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let map = value.as_mapping().unwrap();
+        assert_eq!(map.get("global-ua").and_then(Value::as_str), Some("myhomo-test"));
+        assert_eq!(map.get("interface-name").and_then(Value::as_str), Some("myhomo0"));
+        assert_eq!(
+            map.get("hosts")
+                .and_then(Value::as_mapping)
+                .and_then(|hosts| hosts.get("example.com"))
+                .and_then(Value::as_str),
+            Some("1.2.3.4")
+        );
+
+        let tun = map.get("tun").and_then(Value::as_mapping).unwrap();
+        assert_eq!(
+            tun.get("congestion-controller").and_then(Value::as_str),
+            Some("reno")
+        );
+        assert_eq!(
+            tun.get("disable-icmp-forwarding").and_then(Value::as_bool),
+            Some(true)
+        );
+        let route = tun.get("route-address").and_then(Value::as_sequence).unwrap();
+        assert_eq!(route[0].as_str(), Some("0.0.0.0/0"));
+        let exclude = tun
+            .get("route-exclude-address")
+            .and_then(Value::as_sequence)
+            .unwrap();
+        assert!(exclude.iter().any(|item| item.as_str() == Some("10.0.0.0/8")));
+
+        let dns = map.get("dns").and_then(Value::as_mapping).unwrap();
+        let nameservers = dns.get("nameserver").and_then(Value::as_sequence).unwrap();
+        assert_eq!(nameservers.last().and_then(Value::as_str), Some("system://"));
+        assert_eq!(
+            dns.get("fake-ip-filter-mode").and_then(Value::as_str),
+            Some("whitelist")
+        );
+        assert_eq!(dns.get("use-hosts").and_then(Value::as_bool), Some(false));
+        assert_eq!(dns.get("cache-algorithm").and_then(Value::as_str), Some("arc"));
+        assert_eq!(dns.get("fake-ip-ttl").and_then(Value::as_i64), Some(120));
+        assert_eq!(dns.get("cache-max-size").and_then(Value::as_i64), Some(2048));
+        assert_eq!(dns.get("ipv6-timeout").and_then(Value::as_i64), Some(250));
+        assert_eq!(
+            dns.get("nameserver-policy")
+                .and_then(Value::as_mapping)
+                .and_then(|policy| policy.get("example.com"))
+                .and_then(Value::as_str),
+            Some("1.1.1.1")
+        );
+        let fallback = dns.get("fallback-filter").and_then(Value::as_mapping).unwrap();
+        assert_eq!(fallback.get("geoip").and_then(Value::as_bool), Some(true));
+        assert_eq!(fallback.get("geoip-code").and_then(Value::as_str), Some("CN"));
+
+        let mut invalid = settings.clone();
+        invalid.hosts = "not-a-host-entry".into();
+        assert!(write_runtime_config(&data, &invalid, None).is_err());
+
         let _ = fs::remove_file(&path);
         let _ = fs::remove_dir(&data);
     }
@@ -1230,5 +2018,282 @@ rules:
         let _ = fs::remove_file(&source);
         let _ = fs::remove_dir(&source_dir);
         let _ = fs::remove_dir(&data);
+    }
+
+    #[test]
+    fn dns_overrides_apply_only_picked_keys() {
+        let data = std::env::temp_dir().join(format!("myhomo-dns-picked-{}", now_millis()));
+        fs::create_dir_all(data.join("profiles")).unwrap();
+        let profile = Profile {
+            id: "p1".into(),
+            name: "测试".into(),
+            kind: ProfileKind::Local,
+            url: String::new(),
+            proxies: 0,
+            proxy_providers: 0,
+            rule_providers: 0,
+            updated_at: 0,
+            auto_update: false,
+            auto_update_interval_hours: 24,
+        };
+        fs::write(
+            profile.yaml_path(&data),
+            "dns:\n  nameserver:\n    - 9.9.9.9\n  use-hosts: false\n  fake-ip-range: 198.20.0.1/16\n  fallback-filter:\n    geoip: true\n    geoip-code: JP\nproxies: []\n",
+        )
+        .unwrap();
+        let settings = Settings {
+            dns_override_keys: [DnsOverrideKey::Nameserver, DnsOverrideKey::UseHosts]
+                .into_iter()
+                .collect(),
+            dns_nameserver: "1.1.1.1".into(),
+            dns_use_hosts: true,
+            dns_fake_ip_range: "198.19.0.1/16".into(),
+            dns_fallback_filter_geoip_code: "CN".into(),
+            dns_cache_max_size: 2048,
+            dns_nameserver_policy: "not-a-policy".into(),
+            ..Default::default()
+        };
+        let path = write_runtime_config(&data, &settings, Some(&profile)).unwrap();
+        let value: Value = yaml_serde::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let dns = value
+            .as_mapping()
+            .unwrap()
+            .get("dns")
+            .and_then(Value::as_mapping)
+            .unwrap();
+        assert_eq!(dns.get("enable").and_then(Value::as_bool), Some(true));
+        let nameservers = dns.get("nameserver").and_then(Value::as_sequence).unwrap();
+        assert_eq!(nameservers.len(), 1);
+        assert_eq!(nameservers[0].as_str(), Some("1.1.1.1"));
+        assert_eq!(dns.get("use-hosts").and_then(Value::as_bool), Some(true));
+        assert_eq!(
+            dns.get("fake-ip-range").and_then(Value::as_str),
+            Some("198.20.0.1/16")
+        );
+        let filter = dns
+            .get("fallback-filter")
+            .and_then(Value::as_mapping)
+            .unwrap();
+        assert_eq!(filter.get("geoip").and_then(Value::as_bool), Some(true));
+        assert_eq!(filter.get("geoip-code").and_then(Value::as_str), Some("JP"));
+        assert!(dns.get("cache-max-size").is_none());
+        assert!(dns.get("nameserver-policy").is_none());
+
+        let _ = fs::remove_file(profile.yaml_path(&data));
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_dir(data.join("profiles"));
+        let _ = fs::remove_dir(&data);
+    }
+
+    #[test]
+    fn empty_dns_override_keys_leave_subscription_dns_untouched() {
+        let data = std::env::temp_dir().join(format!("myhomo-dns-empty-{}", now_millis()));
+        fs::create_dir_all(data.join("profiles")).unwrap();
+        let profile = Profile {
+            id: "p1".into(),
+            name: "测试".into(),
+            kind: ProfileKind::Local,
+            url: String::new(),
+            proxies: 0,
+            proxy_providers: 0,
+            rule_providers: 0,
+            updated_at: 0,
+            auto_update: false,
+            auto_update_interval_hours: 24,
+        };
+        fs::write(
+            profile.yaml_path(&data),
+            "dns:\n  nameserver:\n    - 9.9.9.9\n  use-hosts: false\nproxies: []\n",
+        )
+        .unwrap();
+        let settings = Settings {
+            dns_nameserver: "1.1.1.1".into(),
+            dns_use_hosts: true,
+            ..Default::default()
+        };
+        let path = write_runtime_config(&data, &settings, Some(&profile)).unwrap();
+        let value: Value = yaml_serde::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let dns = value
+            .as_mapping()
+            .unwrap()
+            .get("dns")
+            .and_then(Value::as_mapping)
+            .unwrap();
+        let nameservers = dns.get("nameserver").and_then(Value::as_sequence).unwrap();
+        assert_eq!(nameservers[0].as_str(), Some("9.9.9.9"));
+        assert_eq!(dns.get("use-hosts").and_then(Value::as_bool), Some(false));
+        assert!(dns.get("enable").is_none());
+
+        let path = write_runtime_config(&data, &settings, None).unwrap();
+        let value: Value = yaml_serde::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(value.as_mapping().unwrap().get("dns").is_none());
+
+        let _ = fs::remove_file(profile.yaml_path(&data));
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_dir(data.join("profiles"));
+        let _ = fs::remove_dir(&data);
+    }
+
+    #[test]
+    fn fallback_filter_merges_picked_subkeys_into_subscription() {
+        let data = std::env::temp_dir().join(format!("myhomo-dns-filter-{}", now_millis()));
+        fs::create_dir_all(data.join("profiles")).unwrap();
+        let profile = Profile {
+            id: "p1".into(),
+            name: "测试".into(),
+            kind: ProfileKind::Local,
+            url: String::new(),
+            proxies: 0,
+            proxy_providers: 0,
+            rule_providers: 0,
+            updated_at: 0,
+            auto_update: false,
+            auto_update_interval_hours: 24,
+        };
+        fs::write(
+            profile.yaml_path(&data),
+            "dns:\n  fallback-filter:\n    geoip: true\n    domain:\n      - '+.example.com'\nproxies: []\n",
+        )
+        .unwrap();
+        let settings = Settings {
+            dns_override_keys: [DnsOverrideKey::FallbackFilterGeoipCode]
+                .into_iter()
+                .collect(),
+            dns_fallback_filter_geoip: false,
+            dns_fallback_filter_geoip_code: "CN".into(),
+            dns_fallback_filter_geosite: "geosite:cn".into(),
+            ..Default::default()
+        };
+        let path = write_runtime_config(&data, &settings, Some(&profile)).unwrap();
+        let value: Value = yaml_serde::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let dns = value
+            .as_mapping()
+            .unwrap()
+            .get("dns")
+            .and_then(Value::as_mapping)
+            .unwrap();
+        let filter = dns
+            .get("fallback-filter")
+            .and_then(Value::as_mapping)
+            .unwrap();
+        assert_eq!(filter.get("geoip").and_then(Value::as_bool), Some(true));
+        assert_eq!(filter.get("geoip-code").and_then(Value::as_str), Some("CN"));
+        let domains = filter.get("domain").and_then(Value::as_sequence).unwrap();
+        assert_eq!(domains[0].as_str(), Some("+.example.com"));
+        assert!(filter.get("geosite").is_none());
+
+        let _ = fs::remove_file(profile.yaml_path(&data));
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_dir(data.join("profiles"));
+        let _ = fs::remove_dir(&data);
+    }
+
+    #[test]
+    fn legacy_dns_override_settings_migrate_to_keys() {
+        let data = std::env::temp_dir().join(format!("myhomo-dns-migrate-{}", now_millis()));
+        fs::create_dir_all(&data).unwrap();
+        let path = data.join("settings.json");
+
+        fs::write(&path, r#"{"mixed_port":7891,"dns_override":true}"#).unwrap();
+        let settings = load_settings(&data);
+        assert_eq!(settings.mixed_port, 7891);
+        assert_eq!(
+            settings.dns_override_keys,
+            DnsOverrideKey::ALL.into_iter().collect()
+        );
+
+        fs::write(&path, r#"{"dns_override":false}"#).unwrap();
+        assert!(load_settings(&data).dns_override_keys.is_empty());
+
+        fs::write(
+            &path,
+            r#"{"dns_override_keys":["nameserver","unknown-key"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            load_settings(&data).dns_override_keys,
+            [DnsOverrideKey::Nameserver].into_iter().collect()
+        );
+
+        fs::write(
+            &path,
+            r#"{"dns_override":true,"dns_override_keys":["fallback"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            load_settings(&data).dns_override_keys,
+            [DnsOverrideKey::Fallback].into_iter().collect()
+        );
+
+        let mut settings = Settings::default();
+        settings
+            .dns_override_keys
+            .insert(DnsOverrideKey::UseSystemHosts);
+        save_settings(&data, &settings).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("\"dns_override_keys\""));
+        assert!(!saved.contains("\"dns_override\""));
+        assert_eq!(
+            load_settings(&data).dns_override_keys,
+            [DnsOverrideKey::UseSystemHosts].into_iter().collect()
+        );
+
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_dir(&data);
+    }
+
+    #[test]
+    fn backup_migrates_legacy_dns_override_and_keeps_keys() {
+        let legacy = r#"{
+            "version": 1,
+            "exported_at": 0,
+            "settings": {"dns_override": true},
+            "profiles": [],
+            "files": {}
+        }"#;
+        let parsed = parse_backup(legacy).unwrap();
+        assert_eq!(
+            parsed.settings.dns_override_keys,
+            DnsOverrideKey::ALL.into_iter().collect()
+        );
+
+        let settings = Settings {
+            dns_override_keys: [DnsOverrideKey::Nameserver, DnsOverrideKey::UseHosts]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        let backup = BackupFile {
+            version: 1,
+            exported_at: 0,
+            settings,
+            profiles: Vec::new(),
+            files: HashMap::new(),
+        };
+        let text = serde_json::to_string(&backup).unwrap();
+        let parsed = parse_backup(&text).unwrap();
+        assert_eq!(
+            parsed.settings.dns_override_keys,
+            [DnsOverrideKey::Nameserver, DnsOverrideKey::UseHosts]
+                .into_iter()
+                .collect()
+        );
+    }
+
+    #[test]
+    fn reset_dns_setting_restores_only_its_item_default() {
+        let mut settings = Settings {
+            dns_nameserver: "1.1.1.1".into(),
+            dns_use_hosts: false,
+            dns_fake_ip_ttl: 120,
+            ..Default::default()
+        };
+        reset_dns_setting(&mut settings, DnsOverrideKey::Nameserver);
+        assert_eq!(settings.dns_nameserver, "");
+        assert!(!settings.dns_use_hosts);
+        assert_eq!(settings.dns_fake_ip_ttl, 120);
+
+        reset_dns_setting(&mut settings, DnsOverrideKey::FakeIpTtl);
+        assert_eq!(settings.dns_fake_ip_ttl, 1);
     }
 }

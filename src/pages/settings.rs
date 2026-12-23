@@ -1,16 +1,45 @@
 use gpui_kit::{prelude::*, *};
 use gpui_kit_material::prelude::*;
 
-use crate::app::{APPEARANCES, DNS_MODES, LOG_LEVELS, Myhomo, SettingsPane, THEMES, UpdateState};
+use crate::app::{
+    APPEARANCES, DNS_CACHE_ALGORITHMS, DNS_FILTER_MODES, DNS_MODES, INTERFACE_NAME_MODES,
+    LOG_LEVELS, Myhomo, PROCESS_MATCH_MODES, SettingsPane, THEMES, TUN_CONGESTION_CONTROLLERS,
+    UpdateState,
+};
 use crate::backend::config::{
-    EDITOR_FONT_SIZES, EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION, kernel_platform_label,
+    DnsOverrideKey, EDITOR_FONT_SIZES, EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION,
+    kernel_platform_label,
 };
 use crate::backend::helper;
-use crate::backend::hotkeys::HOTKEY_HELP;
+use crate::backend::hotkeys;
 use crate::backend::update::RELEASES_URL;
 use crate::ui::*;
 
 const MAX_W: f32 = 860.;
+
+fn dns_override_add_button(id: &'static str, cx: &mut Context<Myhomo>) -> AnyElement {
+    material_button(id, ButtonVariant::Tonal)
+        .button_size(ButtonSize::Small)
+        .icon(icon("add", 18., ColorRole::PRIMARY))
+        .label("添加覆写项")
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.open_dns_override_add(cx);
+        }))
+        .into_any_element()
+}
+
+fn dns_override_remove_button(key: DnsOverrideKey, cx: &mut Context<Myhomo>) -> AnyElement {
+    IconButton::new(
+        format!("dns-override-remove-{}", key.as_str()),
+        symbol("close", false),
+        format!("移除{}", key.label()),
+    )
+    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+        this.remove_dns_override_key(key, window, cx);
+    }))
+    .into_any_element()
+}
+
 
 impl Myhomo {
     /// The settings index beside the chosen pane in a wide content area, or
@@ -61,7 +90,7 @@ impl Myhomo {
             match pane {
                 SettingsPane::Kernel => "内核启停、端口与启动项",
                 SettingsPane::System => "系统代理与 TUN 模式",
-                SettingsPane::Dns => "DNS 与 Fake-IP 覆盖",
+                SettingsPane::Dns => "DNS 与 Fake-IP 覆写",
                 SettingsPane::Appearance => "主题、配色与编辑器",
                 SettingsPane::About => "版本、更新与备份",
             }
@@ -78,6 +107,9 @@ impl Myhomo {
                 ))
                 .selected(two_panes && self.settings_pane == pane)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if this.hotkey_capture.is_some() {
+                        this.cancel_hotkey_capture(cx);
+                    }
                     this.settings_pane = pane;
                     this.settings_pane_open = true;
                     cx.notify();
@@ -137,6 +169,9 @@ impl Myhomo {
                 .child(
                     IconButton::new("settings-back", symbol("arrow_back", false), "返回设置")
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            if this.hotkey_capture.is_some() {
+                                this.cancel_hotkey_capture(cx);
+                            }
                             this.settings_pane_open = false;
                             cx.notify();
                         })),
@@ -476,7 +511,7 @@ impl Myhomo {
                 setting_row(
                     "link",
                     "测速链接",
-                    Some("未单独配置测速地址时使用".into()),
+                    None,
                     Some(url_field),
                 ),
                 setting_row(
@@ -529,7 +564,7 @@ impl Myhomo {
                 setting_row(
                     "link",
                     "测速链接",
-                    Some("未单独配置测速地址时使用".into()),
+                    None,
                     Some(
                         div()
                             .flex()
@@ -670,6 +705,22 @@ impl Myhomo {
                 }
                 cx.notify();
             }));
+        let process_match = ConnectedButtonGroup::new("find-process-mode", "进程匹配模式")
+            .options(
+                PROCESS_MATCH_MODES
+                    .iter()
+                    .map(|(id, label)| (id.as_str(), *label)),
+            )
+            .selected(self.settings.find_process_mode.as_str())
+            .on_change(cx.listener(|this, value: &SharedString, _, cx| {
+                if let Some((mode, _)) = PROCESS_MATCH_MODES
+                    .iter()
+                    .find(|(id, _)| id.as_str() == value.as_ref())
+                {
+                    this.set_find_process_mode(*mode);
+                }
+                cx.notify();
+            }));
         let options = group(vec![
             setting_row(
                 "receipt_long",
@@ -695,7 +746,7 @@ impl Myhomo {
             setting_row(
                 "speed",
                 "统一延迟",
-                Some("所有节点共用同一测速地址（unified-delay）".into()),
+                None,
                 Some(
                     MaterialSwitch::new("sw-unified-delay", "统一延迟")
                         .icons(SwitchIcons::Both)
@@ -710,7 +761,7 @@ impl Myhomo {
             setting_row(
                 "conversion_path",
                 "TCP 并发",
-                Some("同一主机并发拨号（tcp-concurrent）".into()),
+                None,
                 Some(
                     MaterialSwitch::new("sw-tcp-concurrent", "TCP 并发")
                         .icons(SwitchIcons::Both)
@@ -724,26 +775,124 @@ impl Myhomo {
             ),
             setting_row(
                 "manage_search",
-                "始终查找进程",
-                Some("find-process-mode: always".into()),
+                "进程匹配模式",
+                None,
+                Some(process_match.into_any_element()),
+            ),
+        ]);
+        let user_agent_field = input_context_menu(
+            "input-menu-user-agent",
+            self.user_agent_input.clone(),
+            TextField::new("user-agent", &self.user_agent_input)
+                .variant(TextFieldVariant::Outlined)
+                .density(TextFieldDensity::Compact)
+                .label("User-Agent")
+                .supporting_text("留空使用 clash.meta；写入内核 global-ua")
+                .w_full(),
+        );
+        let request_section = section("网络请求").child(group(vec![
+            setting_row_stacked(
+                "http",
+                "User-Agent",
+                Some("用于订阅下载与内核发起的请求".into()),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(rem(12.))
+                    .w_full()
+                    .child(user_agent_field)
+                    .child(
+                        div().flex().justify_end().child(
+                            material_button("save-user-agent", ButtonVariant::Filled)
+                                .button_size(ButtonSize::Small)
+                                .icon(icon("save", 18., ColorRole::ON_PRIMARY))
+                                .label("保存")
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.save_user_agent(cx);
+                                })),
+                        ),
+                    ),
+            ),
+            setting_row(
+                "lock",
+                "校验 TLS 证书",
+                Some("仅影响应用发起的订阅下载；关闭后可能遭中间人攻击".into()),
                 Some(
-                    MaterialSwitch::new("sw-find-process", "始终查找进程")
+                    MaterialSwitch::new("sw-check-certificate", "校验 TLS 证书")
                         .icons(SwitchIcons::Both)
-                        .checked(self.settings.find_process_mode_always)
+                        .checked(self.settings.check_certificate)
                         .on_change(cx.listener(|this, on: &bool, _, cx| {
-                            this.set_find_process_always(*on);
+                            this.set_check_certificate(*on, cx);
                             cx.notify();
                         }))
                         .into_any_element(),
                 ),
             ),
-        ]);
+        ]));
+        let hosts_field = input_context_menu(
+            "input-menu-dns-hosts",
+            self.hosts_input.clone(),
+            TextField::new("dns-hosts", &self.hosts_input)
+                .variant(TextFieldVariant::Outlined)
+                .density(TextFieldDensity::Compact)
+                .label("Hosts 覆写")
+                .supporting_text("域名=地址，分号分隔，例如 example.com=1.2.3.4")
+                .w_full(),
+        );
+        let mut hosts_section = section("Hosts 与系统 DNS").child(group(vec![
+            setting_row_stacked(
+                "dns",
+                "Hosts 覆写",
+                Some("合并到运行时 hosts，不改动订阅原文".into()),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(rem(12.))
+                    .w_full()
+                    .child(hosts_field)
+                    .child(
+                        div().flex().justify_end().child(
+                            material_button("save-hosts", ButtonVariant::Filled)
+                                .button_size(ButtonSize::Small)
+                                .icon(icon("save", 18., ColorRole::ON_PRIMARY))
+                                .label("保存 Hosts")
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.save_hosts(cx);
+                                })),
+                        ),
+                    ),
+            ),
+            setting_row(
+                "router",
+                "追加系统 DNS",
+                Some("DNS 启用时把 system:// 追加到 nameserver".into()),
+                Some(
+                    MaterialSwitch::new("sw-append-system-dns", "追加系统 DNS")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.append_system_dns)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_append_system_dns(*on);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
+        ]));
+        if let Some(error) = &self.hosts_error {
+            hosts_section = hosts_section.child(notice_banner(
+                "settings-hosts-error",
+                NoticeKind::Danger,
+                error.clone(),
+            ));
+        }
         vec![
             status_section.into_any_element(),
             ports_section.into_any_element(),
             test_section.into_any_element(),
             section("启动与访问").child(group(access_rows)).into_any_element(),
             section("内核选项").child(options).into_any_element(),
+            request_section.into_any_element(),
+            hosts_section.into_any_element(),
         ]
     }
 
@@ -756,26 +905,15 @@ impl Myhomo {
                 .variant(TextFieldVariant::Outlined)
                 .density(TextFieldDensity::Compact)
                 .label("排除域名")
-                .supporting_text("分号或换行分隔")
                 .error(self.bypass_error.is_some())
                 .w_full(),
         );
-        let proxy_target = if cfg!(target_os = "linux") {
-            format!("桌面系统代理指向 127.0.0.1:{port}（支持 GNOME/KDE）")
-        } else {
-            format!("Windows 系统代理指向 127.0.0.1:{port}")
-        };
-        let bypass_supporting = if cfg!(target_os = "linux") {
-            "写入系统代理忽略列表"
-        } else {
-            "写入 Windows ProxyOverride"
-        };
         let mut proxy_section = section("系统代理")
             .child(group(vec![
                 setting_row(
                     "public",
                     "系统代理",
-                    Some(proxy_target.into()),
+                    Some(format!("127.0.0.1:{port}").into()),
                     Some(
                         MaterialSwitch::new("sw-system-proxy", "系统代理")
                             .icons(SwitchIcons::Both)
@@ -790,7 +928,7 @@ impl Myhomo {
                 setting_row_stacked(
                     "block",
                     "排除域名",
-                    Some(bypass_supporting.into()),
+                    None,
                     div()
                         .flex()
                         .items_center()
@@ -908,8 +1046,8 @@ impl Myhomo {
                         .icons(SwitchIcons::Both)
                         .checked(self.settings.tun)
                         .disabled(tun_switch_disabled)
-                        .on_change(cx.listener(|this, on: &bool, window, cx| {
-                            this.set_tun(*on, cx, window);
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_tun(*on, cx);
                             cx.notify();
                         }))
                         .into_any_element(),
@@ -978,17 +1116,113 @@ impl Myhomo {
                 .supporting_text("逗号分隔的 CIDR，例如 10.0.0.0/8")
                 .w_full(),
         );
+        let tun_route_field = input_context_menu(
+            "input-menu-tun-route",
+            self.tun_route_address_input.clone(),
+            TextField::new("tun-route", &self.tun_route_address_input)
+                .variant(TextFieldVariant::Outlined)
+                .density(TextFieldDensity::Compact)
+                .label("路由地址（route-address）")
+                .supporting_text("逗号分隔的 CIDR，留空使用内核默认路由")
+                .w_full(),
+        );
+        let interface_name_field = input_context_menu(
+            "input-menu-interface-name",
+            self.interface_name_input.clone(),
+            TextField::new("interface-name", &self.interface_name_input)
+                .variant(TextFieldVariant::Outlined)
+                .density(TextFieldDensity::Compact)
+                .label("出站接口名")
+                .supporting_text("出站接口模式选择「自定义」时生效")
+                .w_full(),
+        );
+        let interface_mode_select =
+            ConnectedButtonGroup::new("interface-mode-select", "出站接口模式")
+                .options(
+                    INTERFACE_NAME_MODES
+                        .iter()
+                        .map(|(id, label)| (id.as_str(), *label)),
+                )
+                .selected(self.settings.interface_name_mode.as_str())
+                .on_change(cx.listener(|this, value: &SharedString, _, cx| {
+                    if let Some((mode, _)) = INTERFACE_NAME_MODES
+                        .iter()
+                        .find(|(id, _)| id.as_str() == value.as_ref())
+                    {
+                        this.set_interface_name_mode(*mode);
+                    }
+                    cx.notify();
+                }));
+        let congestion_select =
+            ConnectedButtonGroup::new("tun-congestion-select", "拥塞控制")
+                .options(
+                    TUN_CONGESTION_CONTROLLERS
+                        .iter()
+                        .map(|(id, label)| (id.as_str(), *label)),
+                )
+                .selected(self.settings.tun_congestion_controller.as_str())
+                .on_change(cx.listener(|this, value: &SharedString, _, cx| {
+                    if let Some((controller, _)) = TUN_CONGESTION_CONTROLLERS
+                        .iter()
+                        .find(|(id, _)| id.as_str() == value.as_ref())
+                    {
+                        this.set_tun_congestion_controller(*controller);
+                    }
+                    cx.notify();
+                }));
         let mut tun_advanced_section = section("高级 TUN").child(group(vec![
             setting_row(
                 "route",
                 "严格路由",
-                Some("strict-route：关闭 IPv6 时阻断本机 IPv6 连接".into()),
+                None,
                 Some(
                     MaterialSwitch::new("sw-tun-strict", "严格路由")
                         .icons(SwitchIcons::Both)
                         .checked(self.settings.tun_strict_route)
                         .on_change(cx.listener(|this, on: &bool, _, cx| {
                             this.set_tun_strict_route(*on);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
+            setting_row(
+                "lan",
+                "绕过私有路由",
+                None,
+                Some(
+                    MaterialSwitch::new("sw-tun-private-route", "绕过私有路由")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.tun_bypass_private_route)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_tun_bypass_private_route(*on);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
+            setting_row(
+                "settings_ethernet",
+                "出站接口模式",
+                None,
+                Some(interface_mode_select.into_any_element()),
+            ),
+            setting_row(
+                "speed",
+                "拥塞控制",
+                None,
+                Some(congestion_select.into_any_element()),
+            ),
+            setting_row(
+                "block",
+                "禁用 ICMP 转发",
+                None,
+                Some(
+                    MaterialSwitch::new("sw-tun-disable-icmp", "禁用 ICMP 转发")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.tun_disable_icmp_forwarding)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_tun_disable_icmp_forwarding(*on);
                             cx.notify();
                         }))
                         .into_any_element(),
@@ -1006,7 +1240,9 @@ impl Myhomo {
                     .child(tun_mtu_field)
                     .child(tun_udp_field)
                     .child(tun_hijack_field)
+                    .child(tun_route_field)
                     .child(tun_exclude_field)
+                    .child(interface_name_field)
                     .child(
                         div().flex().justify_end().child(
                             material_button("save-tun-advanced", ButtonVariant::Filled)
@@ -1028,10 +1264,10 @@ impl Myhomo {
             ));
         }
 
-        let hotkeys_section = section("全局快捷键").child(group(vec![setting_row(
+        let mut hotkey_rows = vec![setting_row(
             "keyboard",
             "启用全局快捷键",
-            Some(HOTKEY_HELP.into()),
+            None,
             Some(
                 MaterialSwitch::new("sw-hotkeys", "启用全局快捷键")
                     .icons(SwitchIcons::Both)
@@ -1042,146 +1278,512 @@ impl Myhomo {
                     }))
                     .into_any_element(),
             ),
-        )]));
+        )];
+        for binding in hotkeys::normalize_bindings(&self.settings.hotkey_bindings) {
+            let action = binding.action;
+            let bound = binding.is_bound();
+            let edit = material_button(("edit-hotkey", action.id()), ButtonVariant::Tonal)
+                .button_size(ButtonSize::Small)
+                .icon(icon("edit", 18., ColorRole::PRIMARY))
+                .label(if bound { "修改" } else { "设置" })
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.begin_hotkey_capture(action, cx);
+                }));
+            let mut controls = div().flex().items_center().gap(rem(4.)).child(edit);
+            if bound {
+                controls = controls.child(
+                    material_button(("clear-hotkey", action.id()), ButtonVariant::Text)
+                        .button_size(ButtonSize::Small)
+                        .label("清除")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.clear_hotkey(action, cx);
+                        })),
+                );
+            }
+            hotkey_rows.push(setting_row(
+                "keyboard",
+                action.label(),
+                Some(binding.label().into()),
+                Some(controls.into_any_element()),
+            ));
+        }
+        hotkey_rows.push(setting_row(
+            "restart_alt",
+            "恢复默认快捷键",
+            None,
+            Some(
+                material_button("reset-hotkeys", ButtonVariant::Text)
+                    .button_size(ButtonSize::Small)
+                    .label("恢复默认")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.reset_hotkeys(cx);
+                    }))
+                    .into_any_element(),
+            ),
+        ));
+        let traffic_section = section("流量统计").child(group(vec![
+            setting_row(
+                "bar_chart",
+                "记录流量统计",
+                None,
+                Some(
+                    MaterialSwitch::new("sw-traffic-stats", "记录流量统计")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.traffic_statistics)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_traffic_statistics(*on, cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
+            setting_row(
+                "filter_alt",
+                "仅统计代理流量",
+                None,
+                Some(
+                    MaterialSwitch::new("sw-traffic-proxy-only", "仅统计代理流量")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.traffic_only_proxy)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_traffic_only_proxy(*on, cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
+        ]));
+        let mut hotkeys_section = section("全局快捷键").child(group(hotkey_rows));
+        if let Some(action) = self.hotkey_capture {
+            let capture = div()
+                .id("hotkey-capture-card")
+                .track_focus(&self.hotkey_focus)
+                .flex()
+                .flex_col()
+                .gap(rem(8.))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                    let key = event.keystroke.key.clone();
+                    if key == "escape" {
+                        this.cancel_hotkey_capture(cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    let Some(key) = hotkeys::normalize_key(&key) else {
+                        return;
+                    };
+                    let modifiers = event.keystroke.modifiers;
+                    if !(modifiers.control
+                        || modifiers.alt
+                        || modifiers.shift
+                        || modifiers.platform)
+                    {
+                        this.hotkey_error =
+                            Some("至少按下一个修饰键（Ctrl、Alt、Shift 或 Win/Super）".into());
+                        cx.notify();
+                        cx.stop_propagation();
+                        return;
+                    }
+                    this.capture_hotkey(
+                        action,
+                        modifiers.control,
+                        modifiers.alt,
+                        modifiers.shift,
+                        modifiers.platform,
+                        &key,
+                        cx,
+                    );
+                    cx.stop_propagation();
+                }))
+                .child(notice_banner(
+                    "hotkey-capture-banner",
+                    NoticeKind::Info,
+                    format!(
+                        "正在设置「{}」快捷键：请按下包含修饰键的组合，Esc 取消。",
+                        action.label()
+                    ),
+                ))
+                .when_some(self.hotkey_error.clone(), |d, error| {
+                    d.child(notice_banner("hotkey-error", NoticeKind::Danger, error))
+                });
+            hotkeys_section = hotkeys_section.child(capture);
+        }
         vec![
             proxy_section.into_any_element(),
             tun_section.into_any_element(),
             tun_advanced_section.into_any_element(),
+            traffic_section.into_any_element(),
             hotkeys_section.into_any_element(),
         ]
     }
 
-    fn pane_dns(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mode_index = DNS_MODES
-            .iter()
-            .position(|(id, _)| *id == self.settings.dns_enhanced_mode)
-            .unwrap_or(0);
-        let mode_select = ExposedDropdown::new("dns-mode-select", "DNS 模式")
-            .variant(TextFieldVariant::Outlined)
-            .density(TextFieldDensity::Compact)
-            .width(170.)
-            .options(DNS_MODES.iter().map(|(_, label)| *label))
-            .selected(Some(mode_index))
-            .open(self.dns_mode_open)
-            .disabled(!self.settings.dns_override)
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                this.dns_mode_open = *open;
-                cx.notify();
-            }))
-            .on_select(cx.listener(|this, index: &usize, _, cx| {
-                if let Some((value, _)) = DNS_MODES.get(*index) {
-                    this.set_dns_enhanced_mode(*value);
-                }
-                cx.notify();
-            }));
-        let nameserver_field = input_context_menu(
-            "input-menu-dns-nameserver",
-            self.dns_nameserver_input.clone(),
-            TextField::new("dns-nameserver", &self.dns_nameserver_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("名称服务器（nameserver）")
-                .supporting_text("逗号或换行分隔，例如 https://doh.pub/dns-query")
-                .w_full(),
-        );
-        let fallback_field = input_context_menu(
-            "input-menu-dns-fallback",
-            self.dns_fallback_input.clone(),
-            TextField::new("dns-fallback", &self.dns_fallback_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("回退 DNS（fallback）")
-                .supporting_text("逗号或换行分隔")
-                .w_full(),
-        );
-        let proxy_ns_field = input_context_menu(
-            "input-menu-dns-proxy-ns",
-            self.dns_proxy_ns_input.clone(),
-            TextField::new("dns-proxy-ns", &self.dns_proxy_ns_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("代理节点 DNS（proxy-server-nameserver）")
-                .supporting_text("解析代理节点域名")
-                .w_full(),
-        );
-        let fake_range_field = input_context_menu(
-            "input-menu-dns-fake-range",
-            self.dns_fake_ip_range_input.clone(),
-            TextField::new("dns-fake-range", &self.dns_fake_ip_range_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("Fake-IP 范围")
-                .supporting_text("例如 198.18.0.1/16")
-                .w_full(),
-        );
-        let fake_filter_field = input_context_menu(
-            "input-menu-dns-fake-filter",
-            self.dns_fake_ip_filter_input.clone(),
-            TextField::new("dns-fake-filter", &self.dns_fake_ip_filter_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("Fake-IP 过滤（fake-ip-filter）")
-                .supporting_text("逗号或换行分隔，例如 *.local, localhost")
-                .w_full(),
-        );
-        let save = material_button("save-dns-override", ButtonVariant::Filled)
-            .button_size(ButtonSize::Small)
-            .icon(icon("save", 18., ColorRole::ON_PRIMARY))
-            .label("保存 DNS 覆盖")
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.save_dns_override(cx);
-            }));
-        let mut section_el = section("DNS 覆盖")
-            .child(group(vec![
-                setting_row(
-                    "dns",
-                    "启用 DNS 覆盖",
-                    None,
-                    Some(
-                        MaterialSwitch::new("sw-dns-override", "启用 DNS 覆盖")
-                            .icons(SwitchIcons::Both)
-                            .checked(self.settings.dns_override)
-                            .on_change(cx.listener(|this, on: &bool, _, cx| {
-                                this.set_dns_override(*on);
-                                cx.notify();
-                            }))
-                            .into_any_element(),
-                    ),
-                ),
-                setting_row(
-                    "swap_horiz",
-                    "DNS 模式",
-                    Some("Fake-IP 更快；Redir-Host 兼容性更好".into()),
-                    Some(mode_select.into_any_element()),
-                ),
-                setting_row_stacked(
-                    "dns",
-                    "DNS 服务器与 Fake-IP",
-                    Some("留空的项沿用订阅".into()),
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(rem(12.))
-                        .w_full()
-                        .child(nameserver_field)
-                        .child(fallback_field)
-                        .child(proxy_ns_field)
-                        .child(fake_range_field)
-                        .child(fake_filter_field)
-                        .child(div().flex().justify_end().child(save)),
-                ),
-            ]))
-            .child(footnote(
-                "只写入运行时配置，不改动订阅原文。",
-            ));
-        if let Some(error) = &self.dns_error {
-            section_el = section_el.child(notice_banner(
-                "settings-dns-error",
-                NoticeKind::Danger,
-                error.clone(),
-            ));
+    fn dns_override_item(&self, key: DnsOverrideKey, cx: &mut Context<Self>) -> AnyElement {
+        let control = self.dns_override_control(key, cx);
+        let row = match key {
+            DnsOverrideKey::EnhancedMode
+            | DnsOverrideKey::FakeIpFilterMode
+            | DnsOverrideKey::CacheAlgorithm
+            | DnsOverrideKey::UseHosts
+            | DnsOverrideKey::UseSystemHosts
+            | DnsOverrideKey::RespectRules
+            | DnsOverrideKey::PreferH3
+            | DnsOverrideKey::FallbackFilterGeoip => div()
+                .flex()
+                .items_center()
+                .gap(rem(16.))
+                .min_h(rem(72.))
+                .px(rem(20.))
+                .py(rem(12.))
+                .child(
+                    text(TypeRole::BodyLarge, ColorRole::ON_SURFACE, key.label())
+                        .flex_1()
+                        .min_w_0(),
+                )
+                .child(control),
+            _ => div()
+                .flex()
+                .items_center()
+                .gap(rem(16.))
+                .min_h(rem(72.))
+                .px(rem(20.))
+                .py(rem(12.))
+                .child(div().flex_1().min_w_0().child(control)),
+        };
+        row.child(dns_override_remove_button(key, cx)).into_any_element()
+    }
+
+    fn dns_override_control(&self, key: DnsOverrideKey, cx: &mut Context<Self>) -> AnyElement {
+        match key {
+            DnsOverrideKey::EnhancedMode => ConnectedButtonGroup::new("dns-mode-select", "DNS 模式")
+                .options(DNS_MODES.iter().map(|(id, label)| (id.as_str(), *label)))
+                .selected(self.settings.dns_enhanced_mode.as_str())
+                .on_change(cx.listener(|this, value: &SharedString, _, cx| {
+                    if let Some((mode, _)) = DNS_MODES
+                        .iter()
+                        .find(|(id, _)| id.as_str() == value.as_ref())
+                    {
+                        this.set_dns_enhanced_mode(*mode);
+                    }
+                    cx.notify();
+                }))
+                .into_any_element(),
+            DnsOverrideKey::FakeIpFilterMode => {
+                ConnectedButtonGroup::new("dns-filter-mode-select", "Fake-IP 过滤模式")
+                    .options(
+                        DNS_FILTER_MODES
+                            .iter()
+                            .map(|(id, label)| (id.as_str(), *label)),
+                    )
+                    .selected(self.settings.dns_fake_ip_filter_mode.as_str())
+                    .on_change(cx.listener(|this, value: &SharedString, _, cx| {
+                        if let Some((mode, _)) = DNS_FILTER_MODES
+                            .iter()
+                            .find(|(id, _)| id.as_str() == value.as_ref())
+                            && this.settings.dns_fake_ip_filter_mode != *mode
+                        {
+                            this.settings.dns_fake_ip_filter_mode = *mode;
+                            this.reload_kernel_setting();
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element()
+            }
+            DnsOverrideKey::CacheAlgorithm => {
+                ConnectedButtonGroup::new("dns-cache-algorithm-select", "DNS 缓存算法")
+                    .options(
+                        DNS_CACHE_ALGORITHMS
+                            .iter()
+                            .map(|(id, label)| (id.as_str(), *label)),
+                    )
+                    .selected(self.settings.dns_cache_algorithm.as_str())
+                    .on_change(cx.listener(|this, value: &SharedString, _, cx| {
+                        if let Some((algorithm, _)) = DNS_CACHE_ALGORITHMS
+                            .iter()
+                            .find(|(id, _)| id.as_str() == value.as_ref())
+                            && this.settings.dns_cache_algorithm != *algorithm
+                        {
+                            this.settings.dns_cache_algorithm = *algorithm;
+                            this.reload_kernel_setting();
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element()
+            }
+            DnsOverrideKey::UseHosts => MaterialSwitch::new("sw-dns-use-hosts", "使用 Hosts")
+                .icons(SwitchIcons::Both)
+                .checked(self.settings.dns_use_hosts)
+                .on_change(cx.listener(|this, on: &bool, _, cx| {
+                    this.settings.dns_use_hosts = *on;
+                    this.reload_kernel_setting();
+                    cx.notify();
+                }))
+                .into_any_element(),
+            DnsOverrideKey::UseSystemHosts => {
+                MaterialSwitch::new("sw-dns-use-system-hosts", "使用系统 Hosts")
+                    .icons(SwitchIcons::Both)
+                    .checked(self.settings.dns_use_system_hosts)
+                    .on_change(cx.listener(|this, on: &bool, _, cx| {
+                        this.settings.dns_use_system_hosts = *on;
+                        this.reload_kernel_setting();
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            }
+            DnsOverrideKey::RespectRules => {
+                MaterialSwitch::new("sw-dns-respect-rules", "DNS 连接遵守路由规则")
+                    .icons(SwitchIcons::Both)
+                    .checked(self.settings.dns_respect_rules)
+                    .on_change(cx.listener(|this, on: &bool, _, cx| {
+                        this.settings.dns_respect_rules = *on;
+                        this.reload_kernel_setting();
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            }
+            DnsOverrideKey::PreferH3 => MaterialSwitch::new("sw-dns-prefer-h3", "优先 HTTP/3")
+                .icons(SwitchIcons::Both)
+                .checked(self.settings.dns_prefer_h3)
+                .on_change(cx.listener(|this, on: &bool, _, cx| {
+                    this.settings.dns_prefer_h3 = *on;
+                    this.reload_kernel_setting();
+                    cx.notify();
+                }))
+                .into_any_element(),
+            DnsOverrideKey::FallbackFilterGeoip => {
+                MaterialSwitch::new("sw-dns-fallback-geoip", "Fallback GeoIP 过滤")
+                    .icons(SwitchIcons::Both)
+                    .checked(self.settings.dns_fallback_filter_geoip)
+                    .on_change(cx.listener(|this, on: &bool, _, cx| {
+                        this.settings.dns_fallback_filter_geoip = *on;
+                        this.reload_kernel_setting();
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            }
+            DnsOverrideKey::Nameserver => input_context_menu(
+                "input-menu-dns-nameserver",
+                self.dns_nameserver_input.clone(),
+                TextField::new("dns-nameserver", &self.dns_nameserver_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("名称服务器（nameserver）")
+                    .supporting_text("逗号或换行分隔，例如 https://doh.pub/dns-query")
+                    .w_full(),
+            )
+            .into_any_element(),
+            DnsOverrideKey::Fallback => input_context_menu(
+                "input-menu-dns-fallback",
+                self.dns_fallback_input.clone(),
+                TextField::new("dns-fallback", &self.dns_fallback_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("回退 DNS（fallback）")
+                    .supporting_text("逗号或换行分隔")
+                    .w_full(),
+            )
+            .into_any_element(),
+            DnsOverrideKey::ProxyServerNameserver => input_context_menu(
+                "input-menu-dns-proxy-ns",
+                self.dns_proxy_ns_input.clone(),
+                TextField::new("dns-proxy-ns", &self.dns_proxy_ns_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("代理节点 DNS（proxy-server-nameserver）")
+                    .supporting_text("解析代理节点域名")
+                    .w_full(),
+            )
+            .into_any_element(),
+            DnsOverrideKey::FakeIpRange => input_context_menu(
+                "input-menu-dns-fake-range",
+                self.dns_fake_ip_range_input.clone(),
+                TextField::new("dns-fake-range", &self.dns_fake_ip_range_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("Fake-IP 范围")
+                    .supporting_text("例如 198.18.0.1/16")
+                    .w_full(),
+            )
+            .into_any_element(),
+            DnsOverrideKey::FakeIpRange6 => input_context_menu(
+                "input-menu-dns-fake-range6",
+                self.dns_fake_ip_range6_input.clone(),
+                TextField::new("dns-fake-range6", &self.dns_fake_ip_range6_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("Fake-IP IPv6 范围")
+                    .supporting_text("例如 fdfe:dcba:9876::1/64，留空沿用订阅")
+                    .w_full(),
+            )
+            .into_any_element(),
+            DnsOverrideKey::FakeIpFilter => input_context_menu(
+                "input-menu-dns-fake-filter",
+                self.dns_fake_ip_filter_input.clone(),
+                TextField::new("dns-fake-filter", &self.dns_fake_ip_filter_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("Fake-IP 过滤（fake-ip-filter）")
+                    .supporting_text("逗号或换行分隔，例如 *.local, localhost")
+                    .w_full(),
+            )
+            .into_any_element(),
+            DnsOverrideKey::DefaultNameserver => input_context_menu(
+                "input-menu-dns-default-nameserver",
+                self.dns_default_nameserver_input.clone(),
+                TextField::new("dns-default-nameserver", &self.dns_default_nameserver_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("引导 DNS（default-nameserver）")
+                    .supporting_text("用于解析 DNS 服务器域名，逗号或换行分隔")
+                    .w_full(),
+            )
+            .into_any_element(),
+            DnsOverrideKey::NameserverPolicy => input_context_menu(
+                "input-menu-dns-policy",
+                self.dns_nameserver_policy_input.clone(),
+                TextField::new("dns-nameserver-policy", &self.dns_nameserver_policy_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("域名 DNS 策略（nameserver-policy）")
+                    .supporting_text("域名=服务器，分号分隔，例如 example.com=1.1.1.1")
+                    .w_full(),
+            )
+            .into_any_element(),
+            DnsOverrideKey::FakeIpTtl => input_context_menu(
+                "input-menu-dns-fake-ttl",
+                self.dns_fake_ip_ttl_input.clone(),
+                TextField::new("dns-fake-ttl", &self.dns_fake_ip_ttl_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("Fake-IP TTL（fake-ip-ttl，秒）")
+                    .input_type(TextFieldInputType::Number)
+                    .supporting_text("0–86400，留空沿用默认值")
+                    .w_full(),
+            )
+            .into_any_element(),
+            DnsOverrideKey::CacheMaxSize => input_context_menu(
+                "input-menu-dns-cache-max",
+                self.dns_cache_max_size_input.clone(),
+                TextField::new("dns-cache-max", &self.dns_cache_max_size_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("DNS 缓存上限（cache-max-size）")
+                    .input_type(TextFieldInputType::Number)
+                    .supporting_text("1–1000000 条，留空沿用默认值")
+                    .w_full(),
+            )
+            .into_any_element(),
+            DnsOverrideKey::Ipv6Timeout => input_context_menu(
+                "input-menu-dns-ipv6-timeout",
+                self.dns_ipv6_timeout_input.clone(),
+                TextField::new("dns-ipv6-timeout", &self.dns_ipv6_timeout_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("IPv6 DNS 超时（ipv6-timeout）")
+                    .input_type(TextFieldInputType::Number)
+                    .supporting_text("毫秒，1–60000")
+                    .w_full(),
+            )
+            .into_any_element(),
+            DnsOverrideKey::FallbackFilterGeoipCode => input_context_menu(
+                "input-menu-dns-geoip-code",
+                self.dns_geoip_code_input.clone(),
+                TextField::new("dns-geoip-code", &self.dns_geoip_code_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("Fallback GeoIP 国家代码")
+                    .supporting_text("例如 CN，留空使用内核默认")
+                    .w_full(),
+            )
+            .into_any_element(),
+            DnsOverrideKey::FallbackFilterGeosite => input_context_menu(
+                "input-menu-dns-geosite",
+                self.dns_fallback_geosite_input.clone(),
+                TextField::new("dns-fallback-geosite", &self.dns_fallback_geosite_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("Fallback GeoSite")
+                    .supporting_text("逗号或换行分隔")
+                    .w_full(),
+            )
+            .into_any_element(),
+            DnsOverrideKey::FallbackFilterIpcidr => input_context_menu(
+                "input-menu-dns-ipcidr",
+                self.dns_fallback_ipcidr_input.clone(),
+                TextField::new("dns-fallback-ipcidr", &self.dns_fallback_ipcidr_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("Fallback IP-CIDR")
+                    .supporting_text("逗号或换行分隔，例如 203.0.113.0/24")
+                    .w_full(),
+            )
+            .into_any_element(),
+            DnsOverrideKey::FallbackFilterDomain => input_context_menu(
+                "input-menu-dns-domain",
+                self.dns_fallback_domain_input.clone(),
+                TextField::new("dns-fallback-domain", &self.dns_fallback_domain_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .label("Fallback 域名")
+                    .supporting_text("逗号或换行分隔，例如 +.google.com")
+                    .w_full(),
+            )
+            .into_any_element(),
         }
-        vec![section_el.into_any_element()]
+    }
+
+    fn pane_dns(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let keys = &self.settings.dns_override_keys;
+        let mut sections: Vec<AnyElement> = Vec::new();
+        if keys.is_empty() {
+            sections.push(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(empty(
+                        "dns",
+                        "暂无覆写项",
+                        "添加的项覆写订阅与文件配置的 DNS。",
+                    ))
+                    .child(dns_override_add_button("dns-override-add", cx))
+                    .into_any_element(),
+            );
+        } else {
+            for group_name in DnsOverrideKey::GROUPS {
+                let rows: Vec<AnyElement> = DnsOverrideKey::ALL
+                    .iter()
+                    .copied()
+                    .filter(|key| keys.contains(key) && key.group() == group_name)
+                    .map(|key| self.dns_override_item(key, cx))
+                    .collect();
+                if !rows.is_empty() {
+                    sections.push(section(group_name).child(group(rows)).into_any_element());
+                }
+            }
+            sections.push(
+                footnote("添加的项覆写订阅与文件配置的 DNS，不改动订阅原文；输入留空的项沿用订阅原值。")
+                    .into_any_element(),
+            );
+            sections.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .px(rem(4.))
+                    .child(dns_override_add_button("dns-override-add", cx))
+                    .into_any_element(),
+            );
+        }
+        if let Some(error) = &self.dns_error {
+            sections.push(
+                notice_banner(
+                    "settings-dns-error",
+                    NoticeKind::Danger,
+                    error.clone(),
+                )
+                .into_any_element(),
+            );
+        }
+        sections
     }
 
     fn pane_appearance(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1252,12 +1854,7 @@ impl Myhomo {
         vec![
             section("外观")
                 .child(group(vec![
-                    setting_row_stacked(
-                        "contrast",
-                        "深浅色",
-                        None,
-                        mode,
-                    ),
+                    setting_row_stacked("contrast", "颜色模式", None, mode),
                     setting_row(
                         "dark_mode",
                         "纯黑模式",
@@ -1273,22 +1870,20 @@ impl Myhomo {
                                 .into_any_element(),
                         ),
                     ),
+                    setting_row(
+                        "palette",
+                        "强调色",
+                        None,
+                        Some(picker.into_any_element()),
+                    ),
                 ]))
-                .into_any_element(),
-            section("配色")
-                .child(group(vec![setting_row(
-                    "palette",
-                    "强调色",
-                    Some("Material 3 配色方案".into()),
-                    Some(picker.into_any_element()),
-                )]))
                 .into_any_element(),
             section("编辑器")
                 .child(group(vec![
                     setting_row(
                         "wrap_text",
                         "自动换行",
-                        Some("适用于配置查看与编辑".into()),
+                        None,
                         Some(
                             MaterialSwitch::new("sw-editor-wrap", "自动换行")
                                 .icons(SwitchIcons::Both)
@@ -1303,7 +1898,7 @@ impl Myhomo {
                     setting_row_stacked(
                         "format_size",
                         "编辑器字号",
-                        Some("等宽字体".into()),
+                        None,
                         font_group,
                     ),
                 ]))
@@ -1314,9 +1909,7 @@ impl Myhomo {
     fn pane_about(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let data_dir = self.core.data_dir.display().to_string();
         let platform = kernel_platform_label();
-        let kernel = format!(
-            "Concord {EMBEDDED_KERNEL_VERSION}（官方发布 {EMBEDDED_KERNEL_RELEASE}，{platform}），随安装包提供。"
-        );
+        let kernel = format!("Concord {EMBEDDED_KERNEL_RELEASE}, {platform}");
         let open = material_button("open-data-dir", ButtonVariant::Text)
             .icon(icon("folder_open", 18., ColorRole::PRIMARY))
             .label("打开数据目录")
@@ -1423,8 +2016,8 @@ impl Myhomo {
             group(vec![
                 setting_row(
                     "hub",
-                    format!("myhomo {}", env!("CARGO_PKG_VERSION")),
-                    Some("基于 GPUI 与 Material 3 的 Concord 桌面控制台".into()),
+                    "myhomo",
+                    Some(format!("v{}", env!("CARGO_PKG_VERSION")).into()),
                     None,
                 ),
                 setting_row("memory", "内核版本", Some(kernel.into()), None),
@@ -1432,14 +2025,13 @@ impl Myhomo {
                     "folder_open",
                     "数据目录",
                     Some(
-                        MaterialTooltip::plain("data-dir-tip", data_dir.clone())
-                            .trigger(name_line(
-                                TypeRole::BodyMedium,
-                                ColorRole::ON_SURFACE_VARIANT,
-                                data_dir,
-                            )
-                            .text_ellipsis_middle())
-                            .into_any_element(),
+                        name_line(
+                            TypeRole::BodyMedium,
+                            ColorRole::ON_SURFACE_VARIANT,
+                            data_dir,
+                        )
+                        .text_ellipsis_middle()
+                        .into_any_element(),
                     ),
                     Some(open.into_any_element()),
                 ),

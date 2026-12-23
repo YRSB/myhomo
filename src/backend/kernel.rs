@@ -353,6 +353,21 @@ impl Core {
         });
     }
 
+    /// 在线 patch 运行中的内核。内核会静默忽略不支持的键，
+    /// 新增字段前先用 `/configs` 的 PATCH 验证。
+    pub fn patch_config(self: &Arc<Self>, patch: serde_json::Value, failure: &'static str) {
+        let core = self.clone();
+        std::thread::spawn(move || {
+            let _guard = core.op_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(api) = core.api() else {
+                return;
+            };
+            if let Err(e) = api.patch_configs(patch) {
+                core.emit(CoreEvent::Error(format!("{failure}：{e}")));
+            }
+        });
+    }
+
     fn fail(&self, message: String) {
         self.emit(CoreEvent::KernelFailed { message });
     }

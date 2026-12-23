@@ -19,10 +19,13 @@ use crate::backend::api::{
 };
 use crate::backend::autolaunch;
 use crate::backend::config::{
-    BackupFile, ConnsSort, DEFAULT_DELAY_TIMEOUT_MS, DEFAULT_TEST_URL, DnsEnhancedMode,
-    EDITOR_FONT_SIZES, Profile, Settings, apply_backup, backup_json, data_dir, download_profile,
+    BackupFile, ConnsSort, DEFAULT_DELAY_TIMEOUT_MS, DEFAULT_TEST_URL, DnsCacheAlgorithm,
+    DnsEnhancedMode, DnsFakeIpFilterMode, DnsOverrideKey, EDITOR_FONT_SIZES, InterfaceNameMode,
+    ProcessMatchMode, Profile, Settings, TunCongestionController, apply_backup, backup_json,
+    data_dir, download_profile,
     import_local_profile as import_local_file, load_profiles, load_settings, parse_backup,
-    save_profile_text, save_profiles, save_settings, split_list,
+    parse_hosts_entries, parse_policy_entries, reset_dns_setting, save_profile_text,
+    save_profiles, save_settings, split_list,
 };
 use crate::backend::file_dialog;
 use crate::backend::helper;
@@ -30,6 +33,7 @@ use crate::backend::hotkeys;
 use crate::backend::kernel::{Core, CoreEvent, send_event, validate_config_text};
 use crate::backend::system_proxy;
 use crate::backend::update::{self, UpdateInfo};
+use crate::backend::usage::{self, TrafficUsage, load_usage, save_usage};
 use crate::pages::logs::{LogFilter, LogFilterSpec};
 use crate::ui::*;
 
@@ -58,12 +62,13 @@ pub(crate) struct PageDef {
     pub icon: &'static str,
 }
 
-pub(crate) const PAGES: [PageDef; 7] = [
+pub(crate) const PAGES: [PageDef; 8] = [
     PageDef { id: "home", label: "首页", icon: "home" },
     PageDef { id: "groups", label: "代理组", icon: "hub" },
     PageDef { id: "profiles", label: "订阅", icon: "cloud_download" },
     PageDef { id: "rules", label: "规则", icon: "rule" },
     PageDef { id: "connections", label: "连接", icon: "swap_vert" },
+    PageDef { id: "usage", label: "流量", icon: "monitoring" },
     PageDef { id: "logs", label: "日志", icon: "receipt_long" },
     PageDef { id: "settings", label: "设置", icon: "settings" },
 ];
@@ -158,6 +163,35 @@ pub(crate) const LOG_LEVELS: [(&str, &str); 5] = [
 pub(crate) const DNS_MODES: [(DnsEnhancedMode, &str); 2] = [
     (DnsEnhancedMode::FakeIp, "Fake-IP"),
     (DnsEnhancedMode::RedirHost, "Redir-Host"),
+];
+
+pub(crate) const DNS_FILTER_MODES: [(DnsFakeIpFilterMode, &str); 3] = [
+    (DnsFakeIpFilterMode::Blacklist, "黑名单"),
+    (DnsFakeIpFilterMode::Whitelist, "白名单"),
+    (DnsFakeIpFilterMode::Rule, "规则"),
+];
+
+pub(crate) const DNS_CACHE_ALGORITHMS: [(DnsCacheAlgorithm, &str); 2] = [
+    (DnsCacheAlgorithm::Lru, "LRU"),
+    (DnsCacheAlgorithm::Arc, "ARC"),
+];
+
+pub(crate) const INTERFACE_NAME_MODES: [(InterfaceNameMode, &str); 3] = [
+    (InterfaceNameMode::Follow, "跟随配置"),
+    (InterfaceNameMode::Clear, "清空"),
+    (InterfaceNameMode::Custom, "自定义"),
+];
+
+pub(crate) const TUN_CONGESTION_CONTROLLERS: [(TunCongestionController, &str); 3] = [
+    (TunCongestionController::Cubic, "cubic"),
+    (TunCongestionController::Reno, "reno"),
+    (TunCongestionController::Bbr, "bbr"),
+];
+
+pub(crate) const PROCESS_MATCH_MODES: [(ProcessMatchMode, &str); 3] = [
+    (ProcessMatchMode::Strict, "strict"),
+    (ProcessMatchMode::Always, "always"),
+    (ProcessMatchMode::Off, "off"),
 ];
 
 /// 内核列出的代理组类型。
@@ -284,6 +318,7 @@ pub(crate) struct Scrolls {    pub home: ScrollHandle,
     pub runtime_config: ScrollHandle,
     pub rules: ScrollHandle,
     pub connections: ScrollHandle,
+    pub usage: ScrollHandle,
     pub settings: ScrollHandle,
     pub pane: ScrollHandle,
 }
@@ -379,14 +414,30 @@ pub struct Myhomo {
     pub(crate) tun_udp_timeout_input: Entity<InputState>,
     pub(crate) tun_dns_hijack_input: Entity<InputState>,
     pub(crate) tun_exclude_input: Entity<InputState>,
+    pub(crate) tun_route_address_input: Entity<InputState>,
+    pub(crate) interface_name_input: Entity<InputState>,
     pub(crate) tun_error: Option<String>,
-    pub(crate) dns_mode_open: bool,
     pub(crate) dns_nameserver_input: Entity<InputState>,
     pub(crate) dns_fallback_input: Entity<InputState>,
     pub(crate) dns_proxy_ns_input: Entity<InputState>,
     pub(crate) dns_fake_ip_range_input: Entity<InputState>,
     pub(crate) dns_fake_ip_filter_input: Entity<InputState>,
+    pub(crate) dns_default_nameserver_input: Entity<InputState>,
+    pub(crate) dns_nameserver_policy_input: Entity<InputState>,
+    pub(crate) dns_fake_ip_range6_input: Entity<InputState>,
+    pub(crate) dns_fake_ip_ttl_input: Entity<InputState>,
+    pub(crate) dns_cache_max_size_input: Entity<InputState>,
+    pub(crate) dns_ipv6_timeout_input: Entity<InputState>,
+    pub(crate) dns_geoip_code_input: Entity<InputState>,
+    pub(crate) dns_fallback_geosite_input: Entity<InputState>,
+    pub(crate) dns_fallback_ipcidr_input: Entity<InputState>,
+    pub(crate) dns_fallback_domain_input: Entity<InputState>,
+    pub(crate) hosts_input: Entity<InputState>,
+    pub(crate) hosts_error: Option<String>,
+    pub(crate) user_agent_input: Entity<InputState>,
     pub(crate) dns_error: Option<String>,
+    /// 是否打开“添加覆写项”侧边选择面板。
+    pub(crate) dns_override_add_open: bool,
     /// 订阅自动更新设置对话框：正在编辑的订阅 id、草稿开关与间隔输入框。
     pub(crate) auto_update_dialog: Option<String>,
     pub(crate) auto_update_enabled: bool,
@@ -461,6 +512,11 @@ pub struct Myhomo {
     pub(crate) proxy_provider_updating: Option<String>,
     pub(crate) rule_set_updating: Option<String>,
     pub(crate) conns: Connections,
+    pub(crate) usage: TrafficUsage,
+    /// 每条活动连接上次采样到的累计字节，用于计算流量增量。
+    usage_marks: HashMap<String, (u64, u64)>,
+    usage_dirty: bool,
+    usage_saved_at: Instant,
     /// Per-connection throughput in bytes per second, keyed by connection id.
     pub(crate) conn_speeds: HashMap<String, ConnSpeed>,
     /// Throughput in bytes per second, smoothed over the last polls.
@@ -515,6 +571,10 @@ pub struct Myhomo {
     pub(crate) settings_pane_open: bool,
     /// The pane, if any, whose scroll position the page last showed.
     pub(crate) pane_shown: Option<SettingsPane>,
+    pub(crate) hotkey_capture: Option<hotkeys::HotkeyAction>,
+    pub(crate) hotkey_error: Option<String>,
+    pub(crate) hotkey_focus: FocusHandle,
+    hotkey_focus_pending: bool,
     pub(crate) scrolls: Scrolls,
     /// The floating rail, which holds the focus while it is open.
     rail_focus: FocusHandle,
@@ -540,6 +600,7 @@ impl Myhomo {
             settings.conns_refresh_ms = DEFAULT_CONN_REFRESH_MS;
         }
         let profiles = load_profiles(&data_dir);
+        let usage = load_usage(&data_dir);
 
         let sub_url = cx.new(|cx| InputState::new(window, cx));
         let local_path = cx.new(|cx| {
@@ -612,6 +673,12 @@ impl Myhomo {
             InputState::new(window, cx)
                 .default_value(settings.tun_route_exclude_address.clone())
         });
+        let tun_route_address_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.tun_route_address.clone())
+        });
+        let interface_name_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.interface_name.clone())
+        });
         let dns_nameserver_input = cx.new(|cx| {
             InputState::new(window, cx).default_value(settings.dns_nameserver.clone())
         });
@@ -628,6 +695,44 @@ impl Myhomo {
         let dns_fake_ip_filter_input = cx.new(|cx| {
             InputState::new(window, cx).default_value(settings.dns_fake_ip_filter.clone())
         });
+        let dns_default_nameserver_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.dns_default_nameserver.clone())
+        });
+        let dns_nameserver_policy_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.dns_nameserver_policy.clone())
+        });
+        let dns_fake_ip_range6_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.dns_fake_ip_range6.clone())
+        });
+        let dns_fake_ip_ttl_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.dns_fake_ip_ttl.to_string())
+        });
+        let dns_cache_max_size_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.dns_cache_max_size.to_string())
+        });
+        let dns_ipv6_timeout_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.dns_ipv6_timeout.to_string())
+        });
+        let dns_geoip_code_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(settings.dns_fallback_filter_geoip_code.clone())
+        });
+        let dns_fallback_geosite_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(settings.dns_fallback_filter_geosite.clone())
+        });
+        let dns_fallback_ipcidr_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.dns_fallback_filter_ipcidr.clone())
+        });
+        let dns_fallback_domain_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.dns_fallback_filter_domain.clone())
+        });
+        let hosts_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.hosts.clone())
+        });
+        let user_agent_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.user_agent.clone())
+        });
         let auto_update_hours_input = cx.new(|cx| {
             InputState::new(window, cx).default_value("24")
         });
@@ -635,7 +740,7 @@ impl Myhomo {
         let (tx, rx) = async_channel::unbounded::<CoreEvent>();
         let core = Core::new(data_dir, tx);
         core.set_conns_interval_ms(settings.conns_refresh_ms);
-        let subs = vec![
+        let mut subs = vec![
             cx.observe(&rules_query, |_, _, cx| cx.notify()),
             cx.observe(&proxies_query, |_, _, cx| cx.notify()),
             cx.observe(&logs_query, |this, _, cx| {
@@ -705,6 +810,33 @@ impl Myhomo {
                 }
             }),
         ];
+        for input in [
+            &dns_nameserver_input,
+            &dns_fallback_input,
+            &dns_proxy_ns_input,
+            &dns_fake_ip_range_input,
+            &dns_fake_ip_range6_input,
+            &dns_fake_ip_filter_input,
+            &dns_default_nameserver_input,
+            &dns_nameserver_policy_input,
+            &dns_fake_ip_ttl_input,
+            &dns_cache_max_size_input,
+            &dns_ipv6_timeout_input,
+            &dns_geoip_code_input,
+            &dns_fallback_geosite_input,
+            &dns_fallback_ipcidr_input,
+            &dns_fallback_domain_input,
+        ] {
+            subs.push(cx.subscribe_in(
+                input,
+                window,
+                |this, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.apply_dns_override(cx);
+                    }
+                },
+            ));
+        }
 
         let touch_hook = crate::backend::touch::attach(window, cx);
         let helper_probe = helper::probe();
@@ -757,14 +889,29 @@ impl Myhomo {
             tun_udp_timeout_input,
             tun_dns_hijack_input,
             tun_exclude_input,
+            tun_route_address_input,
+            interface_name_input,
             tun_error: None,
-            dns_mode_open: false,
             dns_nameserver_input,
             dns_fallback_input,
             dns_proxy_ns_input,
             dns_fake_ip_range_input,
             dns_fake_ip_filter_input,
+            dns_default_nameserver_input,
+            dns_nameserver_policy_input,
+            dns_fake_ip_range6_input,
+            dns_fake_ip_ttl_input,
+            dns_cache_max_size_input,
+            dns_ipv6_timeout_input,
+            dns_geoip_code_input,
+            dns_fallback_geosite_input,
+            dns_fallback_ipcidr_input,
+            dns_fallback_domain_input,
+            hosts_input,
+            hosts_error: None,
+            user_agent_input,
             dns_error: None,
+            dns_override_add_open: false,
             auto_update_dialog: None,
             auto_update_enabled: false,
             auto_update_hours_input,
@@ -821,6 +968,10 @@ impl Myhomo {
             proxy_provider_updating: None,
             rule_set_updating: None,
             conns: Connections::default(),
+            usage,
+            usage_marks: HashMap::new(),
+            usage_dirty: false,
+            usage_saved_at: Instant::now(),
             conn_speeds: HashMap::new(),
             rate_down: 0.,
             rate_up: 0.,
@@ -856,6 +1007,10 @@ impl Myhomo {
             settings_pane: SettingsPane::Kernel,
             settings_pane_open: false,
             pane_shown: None,
+            hotkey_capture: None,
+            hotkey_error: None,
+            hotkey_focus: cx.focus_handle(),
+            hotkey_focus_pending: false,
             scrolls: Scrolls::default(),
             rail_focus: cx.focus_handle(),
             window_geom_dirty: false,
@@ -885,6 +1040,7 @@ impl Myhomo {
                             let _ = this.update(app, |this, cx| {
                                 this.remember_window_bounds(window, cx, true);
                                 this.persist_settings();
+                                this.flush_usage();
                             });
                             app.quit();
                         });
@@ -916,7 +1072,10 @@ impl Myhomo {
             crate::backend::tray::hide_window(window);
         }
 
-        let hotkey_events = hotkeys::start(this.settings.hotkeys_enabled);
+        let hotkey_events = hotkeys::start(
+            this.settings.hotkeys_enabled,
+            &this.settings.hotkey_bindings,
+        );
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(action) = hotkey_events.recv().await {
                 match action {
@@ -956,6 +1115,36 @@ impl Myhomo {
                             break;
                         }
                     }
+                    hotkeys::HotkeyAction::RuleMode
+                    | hotkeys::HotkeyAction::GlobalMode
+                    | hotkeys::HotkeyAction::DirectMode => {
+                        if this
+                            .update(cx, |this, cx| {
+                                let mode = match action {
+                                    hotkeys::HotkeyAction::RuleMode => "rule",
+                                    hotkeys::HotkeyAction::GlobalMode => "global",
+                                    _ => "direct",
+                                };
+                                this.set_mode(mode);
+                                this.show_snackbar(format!("已切换到{}模式", mode_label(mode)));
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    hotkeys::HotkeyAction::ToggleTun => {
+                        if this
+                            .update(cx, |this, cx| {
+                                this.set_tun(!this.settings.tun, cx);
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
                     hotkeys::HotkeyAction::TestAll => {
                         if this
                             .update(cx, |this, cx| this.test_all_groups(cx))
@@ -963,6 +1152,46 @@ impl Myhomo {
                         {
                             break;
                         }
+                    }
+                    hotkeys::HotkeyAction::UpdateProfiles => {
+                        if this
+                            .update(cx, |this, cx| {
+                                let index = this
+                                    .settings
+                                    .selected_profile
+                                    .as_deref()
+                                    .and_then(|id| {
+                                        this.profiles.iter().position(|profile| profile.id == id)
+                                    });
+                                let Some(index) = index else {
+                                    this.show_snackbar("未选择订阅");
+                                    cx.notify();
+                                    return;
+                                };
+                                if this.profiles[index].is_local() {
+                                    this.show_snackbar("当前选择的是本地配置，无法更新订阅");
+                                    cx.notify();
+                                    return;
+                                }
+                                this.update_profile(index);
+                                this.show_snackbar("正在更新订阅…");
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    hotkeys::HotkeyAction::Exit => {
+                        let _ = cx.update(|window, app| {
+                            let _ = this.update(app, |this, cx| {
+                                this.remember_window_bounds(window, cx, true);
+                                this.persist_settings();
+                                this.flush_usage();
+                            });
+                            app.quit();
+                        });
+                        break;
                     }
                 }
             }
@@ -1189,6 +1418,9 @@ impl Myhomo {
         if !PAGES.iter().any(|p| p.id == page) {
             return;
         }
+        if self.hotkey_capture.is_some() {
+            self.cancel_hotkey_capture(cx);
+        }
         self.page = page;
         if page != "groups" {
             self.group_options_open = false;
@@ -1252,8 +1484,9 @@ impl Myhomo {
                 self.settings.tun = true;
                 self.persist_settings();
                 if self.kernel_running {
-                    self.start_kernel();
-                    self.show_snackbar(format!("{label}已就绪，TUN 模式已开启，正在重启内核…"));
+                    self.show_snackbar(format!(
+                        "{label}已就绪，TUN 模式已开启，重启内核后生效"
+                    ));
                 } else {
                     self.show_snackbar(format!("{label}已就绪，TUN 模式已开启"));
                 }
@@ -1491,18 +1724,8 @@ impl Myhomo {
         self.settings.mode = mode.to_string();
         self.persist_settings();
         if self.kernel_running {
-            if let Some(api) = self.core.api() {
-                let tx = self.core.events.clone();
-                let mode = mode.to_string();
-                std::thread::spawn(
-                    move || match api.patch_configs(serde_json::json!({ "mode": mode })) {
-                        Ok(()) => {}
-                        Err(e) => {
-                            send_event(&tx, CoreEvent::Error(format!("切换模式失败：{e}")))
-                        }
-                    },
-                );
-            }
+            self.core
+                .patch_config(serde_json::json!({ "mode": mode }), "切换模式失败");
         }
     }
 
@@ -2013,7 +2236,8 @@ impl Myhomo {
         self.import_open = false;
         let tx = self.core.events.clone();
         let dir = self.core.data_dir.clone();
-        std::thread::spawn(move || match download_profile(&dir, &url, None) {
+        let settings = self.settings.clone();
+        std::thread::spawn(move || match download_profile(&dir, &url, None, &settings) {
             Ok(profile) => send_event(
                 &tx,
                 CoreEvent::Imported {
@@ -2056,8 +2280,9 @@ impl Myhomo {
         self.updating_profile = Some(profile.id.clone());
         let tx = self.core.events.clone();
         let dir = self.core.data_dir.clone();
+        let settings = self.settings.clone();
         std::thread::spawn(
-            move || match download_profile(&dir, &profile.url, Some(&profile)) {
+            move || match download_profile(&dir, &profile.url, Some(&profile), &settings) {
                 Ok(updated) => send_event(&tx, CoreEvent::Updated { profile: updated }),
                 Err(e) => send_event(&tx, CoreEvent::Error(format!("更新订阅失败：{e}"))),
             },
@@ -2148,24 +2373,49 @@ impl Myhomo {
                 self.show_snackbar("混合端口与控制端口不能相同");
             }
             (Some(m), Some(c)) => {
+                let mixed_changed = self.settings.mixed_port != m;
+                let control_changed =
+                    self.settings.controller_port != c || self.settings.secret != secret;
                 self.settings.mixed_port = m;
                 self.settings.controller_port = c;
                 self.settings.secret = secret;
                 self.ports_editing = false;
                 self.port_error = None;
                 self.persist_settings();
-                if self.settings.system_proxy {
-                    if let Err(e) = system_proxy::apply(
-                        true,
-                        m,
-                        &self.settings.system_proxy_bypass,
-                    ) {
-                        self.show_snackbar(format!("更新系统代理端口失败：{e}"));
-                    }
-                }
                 if self.kernel_running {
-                    self.start_kernel();
-                    self.show_snackbar("端口与密钥已保存，正在重启内核…");
+                    if mixed_changed {
+                        self.core.patch_config(
+                            serde_json::json!({ "mixed-port": m }),
+                            "更新混合端口失败",
+                        );
+                    }
+                    let mut proxy_error = None;
+                    if self.settings.system_proxy && mixed_changed {
+                        if let Err(e) = system_proxy::apply(
+                            true,
+                            m,
+                            &self.settings.system_proxy_bypass,
+                        ) {
+                            proxy_error = Some(e);
+                        }
+                    }
+                    let message = if control_changed {
+                        if mixed_changed {
+                            "混合端口已生效，控制端口/密钥重启内核后生效"
+                        } else {
+                            "控制端口/密钥已保存，重启内核后生效"
+                        }
+                    } else if mixed_changed {
+                        "混合端口已生效"
+                    } else {
+                        "端口与密钥已保存"
+                    };
+                    match proxy_error {
+                        Some(e) => self.show_snackbar(format!(
+                            "{message}，但更新系统代理端口失败：{e}"
+                        )),
+                        None => self.show_snackbar(message),
+                    }
                 } else {
                     self.show_snackbar("端口与密钥已保存，启动内核后生效");
                 }
@@ -2232,14 +2482,35 @@ impl Myhomo {
         self.show_snackbar("测速设置已保存");
     }
 
-    fn after_kernel_setting_change(&mut self, message: &str) {
+    /// 保存并在线 patch 运行中的内核；未运行时下次启动生效。
+    fn patch_kernel_setting(&mut self, patch: serde_json::Value, failure: &'static str) {
         self.persist_settings();
         if self.kernel_running {
-            self.start_kernel();
-            self.show_snackbar(format!("{message}，正在重启内核…"));
-        } else {
-            self.show_snackbar(format!("{message}，启动内核后生效"));
+            self.core.patch_config(patch, failure);
         }
+    }
+
+    /// 保存并让运行中的内核重载完整配置；未运行时下次启动生效。
+    pub(crate) fn reload_kernel_setting(&mut self) {
+        self.persist_settings();
+        if self.kernel_running {
+            self.core
+                .reload_config(self.settings.clone(), self.selected_profile());
+        }
+    }
+
+    /// TUN 参数只能在 TUN 运行时通过重载应用。
+    fn reload_tun_setting(&mut self) {
+        self.persist_settings();
+        if self.kernel_running && self.settings.tun {
+            self.core
+                .reload_config(self.settings.clone(), self.selected_profile());
+        }
+    }
+
+    /// TUN 开关需要重建内核会话，只能手动重启后生效。
+    fn restart_required_setting(&mut self) {
+        self.persist_settings();
     }
 
     pub(crate) fn set_log_level(&mut self, value: &str) {
@@ -2252,7 +2523,10 @@ impl Myhomo {
             return;
         }
         self.settings.log_level = value.to_string();
-        self.after_kernel_setting_change("日志等级已保存");
+        self.patch_kernel_setting(
+            serde_json::json!({ "log-level": value }),
+            "更新日志等级失败",
+        );
     }
 
     pub(crate) fn set_ipv6(&mut self, on: bool) {
@@ -2260,7 +2534,10 @@ impl Myhomo {
             return;
         }
         self.settings.ipv6 = on;
-        self.after_kernel_setting_change(if on { "IPv6 已开启" } else { "IPv6 已关闭" });
+        self.patch_kernel_setting(
+            serde_json::json!({ "ipv6": on }),
+            "更新 IPv6 设置失败",
+        );
     }
 
     pub(crate) fn set_unified_delay(&mut self, on: bool) {
@@ -2268,7 +2545,7 @@ impl Myhomo {
             return;
         }
         self.settings.unified_delay = on;
-        self.after_kernel_setting_change(if on { "统一延迟已开启" } else { "统一延迟已关闭" });
+        self.reload_kernel_setting();
     }
 
     pub(crate) fn set_tcp_concurrent(&mut self, on: bool) {
@@ -2276,19 +2553,21 @@ impl Myhomo {
             return;
         }
         self.settings.tcp_concurrent = on;
-        self.after_kernel_setting_change(if on { "TCP 并发已开启" } else { "TCP 并发已关闭" });
+        self.patch_kernel_setting(
+            serde_json::json!({ "tcp-concurrent": on }),
+            "更新 TCP 并发设置失败",
+        );
     }
 
-    pub(crate) fn set_find_process_always(&mut self, on: bool) {
-        if self.settings.find_process_mode_always == on {
+    pub(crate) fn set_find_process_mode(&mut self, mode: ProcessMatchMode) {
+        if self.settings.find_process_mode == mode {
             return;
         }
-        self.settings.find_process_mode_always = on;
-        self.after_kernel_setting_change(if on {
-            "始终查找进程已开启"
-        } else {
-            "始终查找进程已关闭"
-        });
+        self.settings.find_process_mode = mode;
+        self.patch_kernel_setting(
+            serde_json::json!({ "find-process-mode": mode.as_str() }),
+            "更新进程匹配设置失败",
+        );
     }
 
     pub(crate) fn set_auto_launch(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -2349,7 +2628,7 @@ impl Myhomo {
         if self.settings.hotkeys_enabled == on {
             return;
         }
-        match hotkeys::set_enabled(on) {
+        match hotkeys::apply(on, &self.settings.hotkey_bindings) {
             Ok(()) => {
                 self.settings.hotkeys_enabled = on;
                 self.persist_settings();
@@ -2431,11 +2710,39 @@ impl Myhomo {
             return;
         }
         self.settings.tun_strict_route = on;
-        self.after_kernel_setting_change(if on {
-            "严格路由已开启"
-        } else {
-            "严格路由已关闭"
-        });
+        self.reload_tun_setting();
+    }
+
+    pub(crate) fn set_interface_name_mode(&mut self, value: InterfaceNameMode) {
+        if self.settings.interface_name_mode == value {
+            return;
+        }
+        self.settings.interface_name_mode = value;
+        self.reload_tun_setting();
+    }
+
+    pub(crate) fn set_tun_congestion_controller(&mut self, value: TunCongestionController) {
+        if self.settings.tun_congestion_controller == value {
+            return;
+        }
+        self.settings.tun_congestion_controller = value;
+        self.reload_tun_setting();
+    }
+
+    pub(crate) fn set_tun_bypass_private_route(&mut self, on: bool) {
+        if self.settings.tun_bypass_private_route == on {
+            return;
+        }
+        self.settings.tun_bypass_private_route = on;
+        self.reload_tun_setting();
+    }
+
+    pub(crate) fn set_tun_disable_icmp_forwarding(&mut self, on: bool) {
+        if self.settings.tun_disable_icmp_forwarding == on {
+            return;
+        }
+        self.settings.tun_disable_icmp_forwarding = on;
+        self.reload_tun_setting();
     }
 
     pub(crate) fn save_tun_advanced(&mut self, cx: &mut Context<Self>) {
@@ -2443,6 +2750,8 @@ impl Myhomo {
         let udp_raw = self.tun_udp_timeout_input.read(cx).value().trim().to_string();
         let hijack_raw = self.tun_dns_hijack_input.read(cx).value().trim().to_string();
         let exclude_raw = self.tun_exclude_input.read(cx).value().trim().to_string();
+        let route_raw = self.tun_route_address_input.read(cx).value().trim().to_string();
+        let interface_name = self.interface_name_input.read(cx).value().trim().to_string();
         let Some(mtu) = mtu_raw.parse::<u32>().ok().filter(|v| (1280..=65535).contains(v)) else {
             self.tun_error = Some("MTU 必须是 1280–65535 之间的整数".into());
             self.show_snackbar("MTU 必须是 1280–65535 之间的整数");
@@ -2469,25 +2778,70 @@ impl Myhomo {
             cx.notify();
             return;
         }
+        let route = split_list(&route_raw);
+        if let Some(bad) = route.iter().find(|item| !valid_cidr(item)) {
+            self.tun_error = Some(format!("路由地址不是有效的 CIDR：{bad}"));
+            self.show_snackbar(format!("路由地址不是有效的 CIDR：{bad}"));
+            cx.notify();
+            return;
+        }
+        if self.settings.interface_name_mode == InterfaceNameMode::Custom && interface_name.is_empty() {
+            self.tun_error = Some("自定义出站接口名不能为空".into());
+            self.show_snackbar("自定义出站接口名不能为空");
+            cx.notify();
+            return;
+        }
         self.settings.tun_mtu = mtu;
         self.settings.tun_udp_timeout = udp;
         self.settings.tun_dns_hijack = hijack.join(",");
         self.settings.tun_route_exclude_address = exclude.join(",");
+        self.settings.tun_route_address = route.join(",");
+        self.settings.interface_name = interface_name;
         self.tun_error = None;
-        self.after_kernel_setting_change("高级 TUN 设置已保存");
+        self.reload_tun_setting();
         cx.notify();
     }
 
-    pub(crate) fn set_dns_override(&mut self, on: bool) {
-        if self.settings.dns_override == on {
+    pub(crate) fn open_dns_override_add(&mut self, cx: &mut Context<Self>) {
+        if self.dns_override_add_open {
             return;
         }
-        self.settings.dns_override = on;
-        self.after_kernel_setting_change(if on {
-            "DNS 覆盖已开启"
-        } else {
-            "DNS 覆盖已关闭"
-        });
+        self.dns_override_add_open = true;
+        cx.notify();
+    }
+
+    /// 添加一项 DNS 覆写：重置该项为默认值，写入运行时配置并保持选择面板打开。
+    pub(crate) fn add_dns_override_key(
+        &mut self,
+        key: DnsOverrideKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.settings.dns_override_keys.insert(key) {
+            return;
+        }
+        reset_dns_setting(&mut self.settings, key);
+        self.sync_setting_inputs(window, cx);
+        self.dns_error = None;
+        self.reload_kernel_setting();
+        cx.notify();
+    }
+
+    /// 移除一项 DNS 覆写：该项设置恢复默认值，不再写入运行时配置。
+    pub(crate) fn remove_dns_override_key(
+        &mut self,
+        key: DnsOverrideKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.settings.dns_override_keys.remove(&key) {
+            return;
+        }
+        reset_dns_setting(&mut self.settings, key);
+        self.sync_setting_inputs(window, cx);
+        self.dns_error = None;
+        self.reload_kernel_setting();
+        cx.notify();
     }
 
     pub(crate) fn set_dns_enhanced_mode(&mut self, value: DnsEnhancedMode) {
@@ -2495,10 +2849,168 @@ impl Myhomo {
             return;
         }
         self.settings.dns_enhanced_mode = value;
-        self.after_kernel_setting_change("DNS 模式已保存");
+        self.reload_kernel_setting();
     }
 
-    pub(crate) fn save_dns_override(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn save_hosts(&mut self, cx: &mut Context<Self>) {
+        let hosts = self.hosts_input.read(cx).value().trim().to_string();
+        if let Err(error) = parse_hosts_entries(&hosts) {
+            self.hosts_error = Some(error.clone());
+            self.show_snackbar(error);
+            cx.notify();
+            return;
+        }
+        self.settings.hosts = hosts;
+        self.hosts_error = None;
+        self.reload_kernel_setting();
+        cx.notify();
+    }
+
+    pub(crate) fn set_append_system_dns(&mut self, on: bool) {
+        if self.settings.append_system_dns == on {
+            return;
+        }
+        self.settings.append_system_dns = on;
+        self.reload_kernel_setting();
+    }
+
+    pub(crate) fn save_user_agent(&mut self, cx: &mut Context<Self>) {
+        let user_agent = self.user_agent_input.read(cx).value().trim().to_string();
+        if self.settings.user_agent == user_agent {
+            return;
+        }
+        self.settings.user_agent = user_agent;
+        self.reload_kernel_setting();
+        cx.notify();
+    }
+
+    pub(crate) fn begin_hotkey_capture(
+        &mut self,
+        action: hotkeys::HotkeyAction,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.hotkeys_enabled {
+            let _ = hotkeys::apply(false, &self.settings.hotkey_bindings);
+        }
+        self.hotkey_capture = Some(action);
+        self.hotkey_error = None;
+        self.hotkey_focus_pending = true;
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_hotkey_capture(&mut self, cx: &mut Context<Self>) {
+        if self.hotkey_capture.is_some()
+            && self.settings.hotkeys_enabled
+        {
+            let _ = hotkeys::apply(true, &self.settings.hotkey_bindings);
+        }
+        self.hotkey_capture = None;
+        self.hotkey_error = None;
+        cx.notify();
+    }
+
+    pub(crate) fn clear_hotkey(
+        &mut self,
+        action: hotkeys::HotkeyAction,
+        cx: &mut Context<Self>,
+    ) {
+        let mut bindings = hotkeys::normalize_bindings(&self.settings.hotkey_bindings);
+        for binding in &mut bindings {
+            if binding.action == action {
+                *binding = hotkeys::HotkeyBinding::unbound(action);
+            }
+        }
+        self.apply_hotkey_bindings(
+            bindings,
+            Some(format!("已清除「{}」的快捷键", action.label())),
+            cx,
+        );
+    }
+
+    pub(crate) fn capture_hotkey(
+        &mut self,
+        action: hotkeys::HotkeyAction,
+        control: bool,
+        alt: bool,
+        shift: bool,
+        platform: bool,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = hotkeys::normalize_key(key) else {
+            self.hotkey_error = Some("不支持的按键；支持 A–Z、0–9、F1–F12".into());
+            cx.notify();
+            return;
+        };
+        let binding = hotkeys::HotkeyBinding {
+            action,
+            control,
+            alt,
+            shift,
+            platform,
+            key,
+        };
+        let mut bindings = hotkeys::normalize_bindings(&self.settings.hotkey_bindings);
+        if let Err(error) = hotkeys::validate_new_binding(&bindings, &binding) {
+            self.hotkey_error = Some(error);
+            cx.notify();
+            return;
+        }
+        for item in &mut bindings {
+            if item.action == action {
+                *item = binding.clone();
+            }
+        }
+        self.apply_hotkey_bindings(
+            bindings,
+            Some(format!("{} 已设置为 {}", action.label(), binding.label())),
+            cx,
+        );
+    }
+
+    pub(crate) fn reset_hotkeys(&mut self, cx: &mut Context<Self>) {
+        self.apply_hotkey_bindings(
+            hotkeys::default_bindings(),
+            Some("快捷键已恢复默认".into()),
+            cx,
+        );
+    }
+
+    fn apply_hotkey_bindings(
+        &mut self,
+        bindings: Vec<hotkeys::HotkeyBinding>,
+        message: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings.hotkey_bindings = hotkeys::normalize_bindings(&bindings);
+        self.hotkey_capture = None;
+        self.hotkey_error = None;
+        self.persist_settings();
+        if self.settings.hotkeys_enabled
+            && let Err(error) = hotkeys::apply(true, &self.settings.hotkey_bindings)
+        {
+            self.show_snackbar(format!("应用快捷键失败：{error}"));
+        } else if let Some(message) = message {
+            self.show_snackbar(message);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_check_certificate(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.settings.check_certificate == on {
+            return;
+        }
+        self.settings.check_certificate = on;
+        self.persist_settings();
+        self.show_snackbar(if on {
+            "订阅下载将校验 TLS 证书"
+        } else {
+            "订阅下载已关闭 TLS 证书校验"
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn apply_dns_override(&mut self, cx: &mut Context<Self>) {
         let nameserver = self.dns_nameserver_input.read(cx).value().trim().to_string();
         let fallback = self.dns_fallback_input.read(cx).value().trim().to_string();
         let proxy_ns = self.dns_proxy_ns_input.read(cx).value().trim().to_string();
@@ -2514,9 +3026,75 @@ impl Myhomo {
             .value()
             .trim()
             .to_string();
+        let default_nameserver = self
+            .dns_default_nameserver_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let nameserver_policy = self
+            .dns_nameserver_policy_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let fake_range6 = self
+            .dns_fake_ip_range6_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let fake_ttl_raw = self.dns_fake_ip_ttl_input.read(cx).value().trim().to_string();
+        let cache_max_raw = self
+            .dns_cache_max_size_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let ipv6_timeout_raw = self
+            .dns_ipv6_timeout_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let geoip_code = self.dns_geoip_code_input.read(cx).value().trim().to_string();
+        let geosite = self.dns_fallback_geosite_input.read(cx).value().trim().to_string();
+        let ipcidr = self.dns_fallback_ipcidr_input.read(cx).value().trim().to_string();
+        let domain = self.dns_fallback_domain_input.read(cx).value().trim().to_string();
+        let mut failure: Option<String> = None;
         if !fake_range.is_empty() && !valid_cidr(&fake_range) {
-            self.dns_error = Some("Fake-IP 范围不是有效的 CIDR，例如 198.18.0.1/16".into());
-            self.show_snackbar("Fake-IP 范围不是有效的 CIDR");
+            failure = Some("Fake-IP 范围不是有效的 CIDR，例如 198.18.0.1/16".into());
+        } else if !fake_range6.is_empty() && !valid_cidr(&fake_range6) {
+            failure = Some("Fake-IP IPv6 范围不是有效的 CIDR，例如 fdfe:dcba:9876::1/64".into());
+        } else if let Err(error) = parse_policy_entries(&nameserver_policy) {
+            failure = Some(format!("nameserver-policy 格式错误：{error}"));
+        } else if !ipcidr.is_empty()
+            && let Some(bad) = split_list(&ipcidr).iter().find(|item| !valid_cidr(item))
+        {
+            failure = Some(format!("fallback-filter.ipcidr 不是有效的 CIDR：{bad}"));
+        }
+        let fake_ttl = fake_ttl_raw
+            .parse::<u32>()
+            .ok()
+            .filter(|value| *value <= 86_400);
+        let cache_max = cache_max_raw
+            .parse::<u32>()
+            .ok()
+            .filter(|value| (1..=1_000_000).contains(value));
+        let ipv6_timeout = ipv6_timeout_raw
+            .parse::<u32>()
+            .ok()
+            .filter(|value| (1..=60_000).contains(value));
+        if failure.is_none() && fake_ttl.is_none() {
+            failure = Some("Fake-IP TTL 必须是 0–86400 之间的整数（秒）".into());
+        } else if failure.is_none() && cache_max.is_none() {
+            failure = Some("DNS 缓存上限必须是 1–1000000 之间的整数".into());
+        } else if failure.is_none() && ipv6_timeout.is_none() {
+            failure = Some("IPv6 DNS 超时必须是 1–60000 之间的整数".into());
+        }
+        if let Some(message) = failure {
+            self.dns_error = Some(message.clone());
+            self.show_snackbar(message);
             cx.notify();
             return;
         }
@@ -2525,8 +3103,18 @@ impl Myhomo {
         self.settings.dns_proxy_server_nameserver = proxy_ns;
         self.settings.dns_fake_ip_range = fake_range;
         self.settings.dns_fake_ip_filter = fake_filter;
+        self.settings.dns_default_nameserver = default_nameserver;
+        self.settings.dns_nameserver_policy = nameserver_policy;
+        self.settings.dns_fake_ip_range6 = fake_range6;
+        self.settings.dns_fake_ip_ttl = fake_ttl.unwrap_or(1);
+        self.settings.dns_cache_max_size = cache_max.unwrap_or(4096);
+        self.settings.dns_ipv6_timeout = ipv6_timeout.unwrap_or(100);
+        self.settings.dns_fallback_filter_geoip_code = geoip_code;
+        self.settings.dns_fallback_filter_geosite = geosite;
+        self.settings.dns_fallback_filter_ipcidr = ipcidr;
+        self.settings.dns_fallback_filter_domain = domain;
         self.dns_error = None;
-        self.after_kernel_setting_change("DNS 覆盖设置已保存");
+        self.reload_kernel_setting();
         cx.notify();
     }
 
@@ -2562,6 +3150,14 @@ impl Myhomo {
                 self.settings.tun_route_exclude_address.clone(),
             ),
             (
+                &self.tun_route_address_input,
+                self.settings.tun_route_address.clone(),
+            ),
+            (
+                &self.interface_name_input,
+                self.settings.interface_name.clone(),
+            ),
+            (
                 &self.dns_nameserver_input,
                 self.settings.dns_nameserver.clone(),
             ),
@@ -2578,6 +3174,48 @@ impl Myhomo {
                 &self.dns_fake_ip_filter_input,
                 self.settings.dns_fake_ip_filter.clone(),
             ),
+            (
+                &self.dns_default_nameserver_input,
+                self.settings.dns_default_nameserver.clone(),
+            ),
+            (
+                &self.dns_nameserver_policy_input,
+                self.settings.dns_nameserver_policy.clone(),
+            ),
+            (
+                &self.dns_fake_ip_range6_input,
+                self.settings.dns_fake_ip_range6.clone(),
+            ),
+            (
+                &self.dns_fake_ip_ttl_input,
+                self.settings.dns_fake_ip_ttl.to_string(),
+            ),
+            (
+                &self.dns_cache_max_size_input,
+                self.settings.dns_cache_max_size.to_string(),
+            ),
+            (
+                &self.dns_ipv6_timeout_input,
+                self.settings.dns_ipv6_timeout.to_string(),
+            ),
+            (
+                &self.dns_geoip_code_input,
+                self.settings.dns_fallback_filter_geoip_code.clone(),
+            ),
+            (
+                &self.dns_fallback_geosite_input,
+                self.settings.dns_fallback_filter_geosite.clone(),
+            ),
+            (
+                &self.dns_fallback_ipcidr_input,
+                self.settings.dns_fallback_filter_ipcidr.clone(),
+            ),
+            (
+                &self.dns_fallback_domain_input,
+                self.settings.dns_fallback_filter_domain.clone(),
+            ),
+            (&self.hosts_input, self.settings.hosts.clone()),
+            (&self.user_agent_input, self.settings.user_agent.clone()),
             (
                 &self.logs_hide_query,
                 self.settings.log_hide_regex.clone(),
@@ -2611,14 +3249,17 @@ impl Myhomo {
             return;
         }
         self.settings.allow_lan = on;
-        self.persist_settings();
-        if self.kernel_running {
-            self.start_kernel();
-            self.show_snackbar("已保存，正在重启内核…");
-        }
+        let bind_address = if on { "*" } else { "127.0.0.1" };
+        self.patch_kernel_setting(
+            serde_json::json!({
+                "allow-lan": on,
+                "bind-address": bind_address,
+            }),
+            "更新局域网访问设置失败",
+        );
     }
 
-    pub(crate) fn set_tun(&mut self, on: bool, cx: &mut Context<Self>, _window: &mut Window) {
+    pub(crate) fn set_tun(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.settings.tun == on {
             return;
         }
@@ -2646,15 +3287,7 @@ impl Myhomo {
             }
         }
         self.settings.tun = on;
-        self.persist_settings();
-        if self.kernel_running {
-            self.start_kernel();
-            self.show_snackbar(if on {
-                "TUN 已开启，正在重启内核…"
-            } else {
-                "TUN 已关闭，正在重启内核…"
-            });
-        }
+        self.restart_required_setting();
     }
 
     pub(crate) fn set_system_proxy(&mut self, on: bool) {
@@ -2695,6 +3328,93 @@ impl Myhomo {
                     send_event(&tx, CoreEvent::Error(format!("关闭全部连接失败：{e}")));
                 }
             });
+        }
+    }
+
+    pub(crate) fn set_traffic_statistics(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.settings.traffic_statistics == on {
+            return;
+        }
+        self.settings.traffic_statistics = on;
+        self.persist_settings();
+        if !on {
+            self.flush_usage();
+        }
+        self.show_snackbar(if on {
+            "流量统计已开启"
+        } else {
+            "流量统计已关闭"
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn set_traffic_only_proxy(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.settings.traffic_only_proxy == on {
+            return;
+        }
+        self.settings.traffic_only_proxy = on;
+        self.persist_settings();
+        self.show_snackbar(if on {
+            "仅统计代理流量已开启"
+        } else {
+            "仅统计代理流量已关闭"
+        });
+        cx.notify();
+    }
+
+    fn record_traffic_usage(&mut self, conns: &Connections) {
+        let mut marks = HashMap::with_capacity(conns.connections.len());
+        let day = self.settings.traffic_statistics.then(usage::today_key);
+        let mut changed = false;
+        for conn in &conns.connections {
+            let previous = self.usage_marks.get(&conn.id).copied();
+            let (download, upload) = match previous {
+                Some((last_download, last_upload))
+                    if conn.download >= last_download && conn.upload >= last_upload =>
+                {
+                    (
+                        conn.download.saturating_sub(last_download),
+                        conn.upload.saturating_sub(last_upload),
+                    )
+                }
+                _ => (conn.download, conn.upload),
+            };
+            marks.insert(conn.id.clone(), (conn.download, conn.upload));
+            let Some(day) = day.as_deref() else {
+                continue;
+            };
+            if download == 0 && upload == 0 {
+                continue;
+            }
+            let node = usage::connection_node(conn);
+            if self.settings.traffic_only_proxy && usage::is_direct_node(&node) {
+                continue;
+            }
+            let app = usage::connection_app(&conn.metadata);
+            let domain = usage::connection_domain(&conn.metadata);
+            self.usage
+                .record(day, &node, &app, &domain, download, upload);
+            changed = true;
+        }
+        self.usage_marks = marks;
+        if changed {
+            self.usage_dirty = true;
+        }
+        if self.usage_dirty && self.usage_saved_at.elapsed() >= std::time::Duration::from_secs(5) {
+            self.flush_usage();
+        }
+    }
+
+    pub(crate) fn flush_usage(&mut self) {
+        if !self.usage_dirty {
+            return;
+        }
+        self.usage
+            .prune(usage::MAX_USAGE_DAYS, usage::MAX_USAGE_ENTRIES);
+        self.usage_saved_at = Instant::now();
+        match save_usage(&self.core.data_dir, &self.usage) {
+            Ok(()) => self.usage_dirty = false,
+            Err(error) => self.show_snackbar(format!("保存流量统计失败：{error}")),
         }
     }
 
@@ -2843,6 +3563,7 @@ impl Myhomo {
         }
         let previous_system_proxy = self.settings.system_proxy;
         self.settings = backup.settings.clone();
+        self.dns_error = None;
         self.profiles = backup.profiles.clone();
         if self
             .settings
@@ -2876,7 +3597,12 @@ impl Myhomo {
                 self.show_snackbar(format!("备份已恢复，但关闭系统代理失败：{error}"));
             }
         }
-        let _ = hotkeys::set_enabled(self.settings.hotkeys_enabled);
+        self.settings.hotkey_bindings =
+            hotkeys::normalize_bindings(&self.settings.hotkey_bindings);
+        let _ = hotkeys::apply(
+            self.settings.hotkeys_enabled,
+            &self.settings.hotkey_bindings,
+        );
         self.prepare_theme(window, cx);
         self.proxies.clear();
         self.proxies_loaded = false;
@@ -3204,6 +3930,7 @@ impl Myhomo {
                 self.rate_down = 0.;
                 self.rate_up = 0.;
                 self.conn_speeds.clear();
+                self.usage_marks.clear();
                 self.delays.clear();
                 self.testing.clear();
                 self.testing_nodes.clear();
@@ -3232,6 +3959,8 @@ impl Myhomo {
                 self.proxy_providers_loaded = false;
                 self.proxy_provider_updating = None;
                 self.conns = Connections::default();
+                self.usage_marks.clear();
+                self.flush_usage();
                 self.conn_speeds.clear();
                 self.delays.clear();
                 self.testing.clear();
@@ -3252,6 +3981,8 @@ impl Myhomo {
                 self.proxy_providers_loaded = false;
                 self.proxy_provider_updating = None;
                 self.conns = Connections::default();
+                self.usage_marks.clear();
+                self.flush_usage();
                 self.conn_speeds.clear();
                 self.delays.clear();
                 self.testing.clear();
@@ -3281,17 +4012,15 @@ impl Myhomo {
                     if enable_tun {
                         self.settings.tun = true;
                         self.persist_settings();
-                        if self.kernel_running {
-                            self.start_kernel();
-                            self.show_snackbar(format!(
-                                "{label}已就绪，TUN 模式已开启，正在重启内核…"
-                            ));
+                        let message = if updated {
+                            format!("{label}已更新，TUN 模式已开启")
                         } else {
-                            self.show_snackbar(if updated {
-                                format!("{label}已更新，TUN 模式已开启")
-                            } else {
-                                format!("{label}已就绪，TUN 模式已开启")
-                            });
+                            format!("{label}已就绪，TUN 模式已开启")
+                        };
+                        if self.kernel_running {
+                            self.show_snackbar(format!("{message}，重启内核后生效"));
+                        } else {
+                            self.show_snackbar(message);
                         }
                     } else {
                         self.show_snackbar(if updated {
@@ -3420,6 +4149,7 @@ impl Myhomo {
                 }
             }
             CoreEvent::Connections(mut conns) => {
+                self.record_traffic_usage(&conns);
                 self.measure_traffic(&conns);
                 self.measure_conn_speeds(&conns);
                 conns.connections.sort_by(|a, b| b.start.cmp(&a.start));
@@ -4109,6 +4839,79 @@ impl Myhomo {
         )
     }
 
+    fn render_dns_override_sheet(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.dns_override_add_open {
+            return None;
+        }
+        let keys = &self.settings.dns_override_keys;
+        let dismiss = {
+            let view = cx.weak_entity();
+            move |_: &mut Window, cx: &mut App| {
+                let _ = view.update(cx, |this, cx| {
+                    this.dns_override_add_open = false;
+                    cx.notify();
+                });
+            }
+        };
+        let mut sections: Vec<AnyElement> = Vec::new();
+        for group_name in DnsOverrideKey::GROUPS {
+            let rows: Vec<ListItem> = DnsOverrideKey::ALL
+                .iter()
+                .copied()
+                .filter(|key| !keys.contains(key) && key.group() == group_name)
+                .map(|key| {
+                    ListItem::new(
+                        format!("dns-override-add-{}", key.as_str()),
+                        key.label(),
+                    )
+                    .container(ColorRole::SURFACE_CONTAINER_HIGH)
+                    .density(ListDensity::Compact)
+                    .expressive(true)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.add_dns_override_key(key, window, cx);
+                    }))
+                })
+                .collect();
+            if !rows.is_empty() {
+                sections.push(
+                    section(group_name).child(segmented_list(rows)).into_any_element(),
+                );
+            }
+        }
+        let body = if sections.is_empty() {
+            div().px(rem(24.)).py(rem(16.)).child(text(
+                TypeRole::BodyMedium,
+                ColorRole::ON_SURFACE_VARIANT,
+                "已添加全部 DNS 覆写项",
+            ))
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(rem(16.))
+                .px(rem(16.))
+                .py(rem(16.))
+                .children(sections)
+        };
+        let content = div()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .child(body);
+        Some(
+            MaterialSideSheet::new("dns-override-add-sheet")
+                .open(true)
+                .modal(true)
+                .contained(true)
+                .headline("添加覆写项")
+                .close_button("关闭")
+                .width(rem(380.))
+                .on_dismiss(dismiss)
+                .child(content)
+                .into_any_element(),
+        )
+    }
+
     fn render_dialogs(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let view = cx.weak_entity();
         let framed = |dialog: MaterialDialog| {
@@ -4469,6 +5272,7 @@ impl Myhomo {
             "profiles" => self.page_profiles(cx),
             "rules" => self.page_rules(cx),
             "connections" => self.page_connections(cx),
+            "usage" => self.page_usage(cx),
             "logs" => self.page_logs(cx),
             "settings" => self.page_settings(cx),
             _ => self.page_home(cx),
@@ -4583,6 +5387,7 @@ fn close_request(view: &WeakEntity<Myhomo>, window: &mut Window, cx: &mut App) -
         .update(cx, |this, cx| {
             this.remember_window_bounds(window, cx, true);
             this.persist_settings();
+            this.flush_usage();
             this.settings.close_to_tray && crate::backend::tray::can_hide_to_tray()
         })
         .unwrap_or(false);
@@ -4603,6 +5408,13 @@ impl Render for Myhomo {
             - self.rail_extra(f32::from(viewport.width))
             - PANE_MARGIN;
         self.height = f32::from(viewport.height) - TITLE_BAR_HEIGHT - PANE_MARGIN;
+        if self.hotkey_focus_pending {
+            self.hotkey_focus_pending = false;
+            let focus = self.hotkey_focus.clone();
+            window.on_next_frame(move |window, cx| {
+                window.focus(&focus, cx);
+            });
+        }
         if self.import_focus {
             // The dialog moves the focus to its own surface on the frame it
             // opens; the field takes it back on the next one.
@@ -4653,7 +5465,8 @@ impl Render for Myhomo {
         let dialog = self.render_dialogs(cx);
         let sheet = self
             .render_log_sheet(cx)
-            .or_else(|| self.render_conns_sheet(cx));
+            .or_else(|| self.render_conns_sheet(cx))
+            .or_else(|| self.render_dns_override_sheet(cx));
         let sheet_open = sheet.is_some();
         let over_dialog = dialog.is_some();
         let close_view = cx.weak_entity();

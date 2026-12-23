@@ -182,7 +182,7 @@ impl QueryMatcher {
 
     /// The search box: plain terms unless regex mode is on, with `-term`
     /// meaning that a line must not contain it.
-    fn search(query: &str, regex_mode: bool) -> Self {
+    pub(crate) fn search(query: &str, regex_mode: bool) -> Self {
         Self::build(search_tokens(query), regex_mode)
     }
 
@@ -212,7 +212,7 @@ impl QueryMatcher {
     /// Collects the byte ranges included terms match inside `field`, shifted
     /// by `offset` into the row's displayed text. Excluded terms are not
     /// highlighted because no visible line matches them.
-    fn highlight(&self, field: &str, offset: usize, out: &mut Vec<Range<usize>>) {
+    pub(crate) fn highlight(&self, field: &str, offset: usize, out: &mut Vec<Range<usize>>) {
         for term in &self.terms {
             if term.excluded {
                 continue;
@@ -321,7 +321,7 @@ fn log_text_style(ink: ColorRole) -> TextStyleRefinement {
 /// Combines fixed row styling (muted timestamp, colored level) with search
 /// matches, splitting at every boundary so the ranges stay sorted and
 /// non-overlapping as `SelectableText` requires.
-fn combined_highlights(
+pub(crate) fn combined_highlights(
     text_len: usize,
     base: &[(Range<usize>, HighlightStyle)],
     matches: &[Range<usize>],

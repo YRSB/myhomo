@@ -1,6 +1,10 @@
 //! Presentation helpers shared by the pages: type, icons, surfaces, the page
 //! frame, hero cards, tables and settings rows.
-use std::{cell::RefCell, collections::HashMap};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    ops::Range,
+};
 
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle, ScrollbarMode};
 use gpui_kit::{prelude::*, *};
@@ -88,13 +92,33 @@ pub fn text(role: TypeRole, ink: ColorRole, content: impl Into<SharedString>) ->
         .child(content.into())
 }
 
-/// One line that ends in an ellipsis when it does not fit.
-pub fn line(role: TypeRole, ink: ColorRole, content: impl Into<SharedString>) -> Div {
-    text(role, ink, content)
+fn line_frame(role: TypeRole, ink: ColorRole) -> Div {
+    type_role(div(), role)
+        .text_color(color(ink))
         .min_w_0()
         .whitespace_nowrap()
         .overflow_hidden()
         .text_ellipsis()
+}
+
+/// One line that ends in an ellipsis when it does not fit.
+pub fn line(role: TypeRole, ink: ColorRole, content: impl Into<SharedString>) -> Div {
+    line_frame(role, ink).child(content.into())
+}
+
+/// [`line`] whose matching runs carry highlight styling, as search hits do.
+pub fn highlighted_line(
+    role: TypeRole,
+    ink: ColorRole,
+    content: impl Into<SharedString>,
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
+) -> Div {
+    let content = content.into();
+    if highlights.is_empty() {
+        line_frame(role, ink).child(content)
+    } else {
+        line_frame(role, ink).child(StyledText::new(content).with_highlights(highlights))
+    }
 }
 
 /// [`line`] for user content, in the [`latin`] face.
@@ -846,9 +870,7 @@ pub fn monogram(figure: impl Into<SharedString>) -> Div {
         .child(figure.into())
 }
 
-/// A quiet label beside a name, as what kind of thing it is: small text in
-/// a hairline box, taking no colour from the theme.
-pub fn tag(label: impl Into<SharedString>) -> Div {
+fn tag_frame() -> Div {
     type_role(div(), TypeRole::LabelMedium)
         .flex_none()
         .px(rem(6.))
@@ -857,7 +879,25 @@ pub fn tag(label: impl Into<SharedString>) -> Div {
         .border_1()
         .border_color(color(ColorRole::OUTLINE_VARIANT))
         .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-        .child(label.into())
+}
+
+/// A quiet label beside a name, as what kind of thing it is: small text in
+/// a hairline box, taking no colour from the theme.
+pub fn tag(label: impl Into<SharedString>) -> Div {
+    tag_frame().child(label.into())
+}
+
+/// [`tag`] whose matching runs carry highlight styling, as search hits do.
+pub fn highlighted_tag(
+    label: impl Into<SharedString>,
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
+) -> Div {
+    let label = label.into();
+    if highlights.is_empty() {
+        tag_frame().child(label)
+    } else {
+        tag_frame().child(StyledText::new(label).with_highlights(highlights))
+    }
 }
 
 /// A count with its thousands set off: `68,312`.

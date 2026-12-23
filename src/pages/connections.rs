@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::ops::Range;
 
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{prelude::*, *};
@@ -10,7 +11,7 @@ use crate::app::{
 };
 use crate::backend::api::{ConnMetadata, Connection};
 use crate::backend::config::{split_bytes, split_speed};
-use crate::pages::logs::{QueryMatcher, hide_rule_error};
+use crate::pages::logs::{QueryMatcher, combined_highlights, hide_rule_error};
 use crate::ui::*;
 
 /// The most connections the list draws.
@@ -178,58 +179,9 @@ fn sort_connections(
     });
 }
 
-/// Whitespace-separated search over a connection: terms match anywhere in
-/// its target, process, rule, chains or addresses; a leading `-` excludes.
-fn connection_matches(conn: &Connection, query: &str) -> bool {
-    let tokens: Vec<(String, bool)> = query
-        .split_whitespace()
-        .filter_map(|raw| {
-            let (excluded, term) = match raw.strip_prefix('-') {
-                Some(rest) if !rest.is_empty() => (true, rest),
-                _ => (false, raw),
-            };
-            (!term.is_empty()).then(|| (term.to_lowercase(), excluded))
-        })
-        .collect();
-    if tokens.is_empty() {
-        return true;
-    }
-    let meta = &conn.metadata;
-    let haystack = [
-        target(meta),
-        meta.host.clone(),
-        meta.destination_ip.clone(),
-        meta.destination_port.clone(),
-        meta.source_ip.clone(),
-        meta.source_port.clone(),
-        meta.process.clone(),
-        process_name(&meta.process).to_string(),
-        meta.network.clone(),
-        meta.kind.clone(),
-        conn.rule.clone(),
-        conn.rule_payload.clone(),
-        conn.chains.join(" "),
-    ]
-    .join("
-")
-    .to_lowercase();
-    tokens
-        .iter()
-        .all(|(term, excluded)| haystack.contains(term) != *excluded)
-}
-
-/// The exclusion matcher when the rule is enabled and its regex is valid;
-/// blank rules and invalid regexes do not filter.
-fn connections_exclude_matcher(enabled: bool, query: &str) -> Option<QueryMatcher> {
-    if !enabled {
-        return None;
-    }
-    let matcher = QueryMatcher::exclude(query);
-    matcher.active().then_some(matcher)
-}
-
-/// Whether the connection's displayed fields hit every term of the rule.
-fn connection_excluded(conn: &Connection, matcher: &QueryMatcher) -> bool {
+/// Whether every term of `matcher` hits one of the connection's searchable
+/// fields: its target, process, rule, chains or addresses.
+fn connection_matches(conn: &Connection, matcher: &QueryMatcher) -> bool {
     let meta = &conn.metadata;
     let target_text = target(meta);
     let chain = chain_text(conn);
@@ -250,9 +202,34 @@ fn connection_excluded(conn: &Connection, matcher: &QueryMatcher) -> bool {
     ])
 }
 
+/// Search highlights for one displayed connection field, matching the shared
+/// search matcher and highlight style the log page uses.
+fn match_highlights(
+    text: &str,
+    matcher: &QueryMatcher,
+    active: bool,
+    match_style: HighlightStyle,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut matches = Vec::new();
+    if active {
+        matcher.highlight(text, 0, &mut matches);
+    }
+    combined_highlights(text.len(), &[], &matches, match_style)
+}
+
+/// The exclusion matcher when the rule is enabled and its regex is valid;
+/// blank rules and invalid regexes do not filter.
+fn connections_exclude_matcher(enabled: bool, query: &str) -> Option<QueryMatcher> {
+    if !enabled {
+        return None;
+    }
+    let matcher = QueryMatcher::exclude(query);
+    matcher.active().then_some(matcher)
+}
+
 /// Whether the exclude rule hides this connection.
 fn excluded_by(exclude: Option<&QueryMatcher>, conn: &Connection) -> bool {
-    exclude.is_some_and(|matcher| connection_excluded(conn, matcher))
+    exclude.is_some_and(|matcher| connection_matches(conn, matcher))
 }
 
 /// Active connections the exclude rule leaves visible.
@@ -628,13 +605,15 @@ impl Myhomo {
         let (rate_down, rate_down_unit) = split_speed(self.rate_down);
         let (rate_up, rate_up_unit) = split_speed(self.rate_up);
         let query = self.conns_query.read(cx).value().trim().to_string();
+        let include = QueryMatcher::search(&query, false);
+        let include_active = include.active();
         let exclude = self.connections_exclude();
         let filtering = !query.is_empty() || exclude.is_some();
         let mut matching: Vec<&Connection> = self
             .conns
             .connections
             .iter()
-            .filter(|conn| connection_matches(conn, &query) && !excluded_by(exclude.as_ref(), conn))
+            .filter(|conn| connection_matches(conn, &include) && !excluded_by(exclude.as_ref(), conn))
             .collect();
         sort_connections(
             &mut matching,
@@ -712,6 +691,10 @@ impl Myhomo {
         // traffic at the trailing edge, and a way to close it.
         let count = matched.min(SHOWN);
         let muted = ColorRole::ON_SURFACE_VARIANT;
+        let match_style = HighlightStyle {
+            background_color: Some(color(ColorRole::TERTIARY_CONTAINER).into()),
+            ..Default::default()
+        };
         let rows = matching
             .iter()
             .take(SHOWN)
@@ -719,19 +702,39 @@ impl Myhomo {
             .map(|(i, conn)| {
                 let meta = &conn.metadata;
                 let network = meta.network.to_uppercase();
+                let target_text = target(meta);
+                let path_text = path_line(conn, meta);
+                let target_highlights =
+                    match_highlights(&target_text, &include, include_active, match_style);
+                let path_highlights =
+                    match_highlights(&path_text, &include, include_active, match_style);
+                let network_highlights =
+                    match_highlights(&network, &include, include_active, match_style);
                 let title = div()
                     .flex()
                     .items_center()
                     .gap(rem(8.))
                     .min_w_0()
-                    .child(name_line(TypeRole::BodyLarge, ColorRole::ON_SURFACE, target(meta)))
-                    .when(!network.is_empty(), |d| d.child(tag(network)));
+                    .child(latin(highlighted_line(
+                        TypeRole::BodyLarge,
+                        ColorRole::ON_SURFACE,
+                        target_text,
+                        target_highlights,
+                    )))
+                    .when(!network.is_empty(), move |d| {
+                        d.child(highlighted_tag(network, network_highlights))
+                    });
                 let content = div()
                     .flex()
                     .flex_col()
                     .gap(rem(2.))
                     .child(title)
-                    .child(latin(line(TypeRole::BodyMedium, muted, path_line(conn, meta))))
+                    .child(latin(highlighted_line(
+                        TypeRole::BodyMedium,
+                        muted,
+                        path_text,
+                        path_highlights,
+                    )))
                     .into_any_element();
                 let speed = self.conn_speeds.get(&conn.id).copied().unwrap_or_default();
                 let (down_rate, down_rate_unit) = split_speed(speed.down);
@@ -841,20 +844,74 @@ mod tests {
         proxied.rule = "Proxy".into();
 
         let direct_rule = connections_exclude_matcher(true, "DIRECT").expect("DIRECT rule");
-        assert!(connection_excluded(&direct, &direct_rule));
-        assert!(!connection_excluded(&proxied, &direct_rule));
+        assert!(connection_matches(&direct, &direct_rule));
+        assert!(!connection_matches(&proxied, &direct_rule));
 
         let lower = connections_exclude_matcher(true, "direct").expect("case-insensitive");
-        assert!(connection_excluded(&direct, &lower));
+        assert!(connection_matches(&direct, &lower));
 
         let combined =
             connections_exclude_matcher(true, "DIRECT alpha").expect("all terms must hit");
-        assert!(connection_excluded(&direct, &combined));
-        assert!(!connection_excluded(&proxied, &combined));
+        assert!(connection_matches(&direct, &combined));
+        assert!(!connection_matches(&proxied, &combined));
 
         assert!(connections_exclude_matcher(false, "DIRECT").is_none());
         assert!(connections_exclude_matcher(true, "[").is_none());
         assert!(connections_exclude_matcher(true, "   ").is_none());
+    }
+
+    #[test]
+    fn matches_connections_by_include_terms() {
+        let mut conn = conn("c", "alpha.example.com", "2026-01-01T00:00:00Z", 0, 0);
+        conn.metadata.process = "C:\\Program Files\\Browser\\chrome.exe".into();
+        conn.rule = "Proxy".into();
+        conn.chains = vec!["HK".into(), "Proxy".into()];
+
+        assert!(connection_matches(
+            &conn,
+            &QueryMatcher::search("alpha", false)
+        ));
+        assert!(connection_matches(
+            &conn,
+            &QueryMatcher::search("chrome", false)
+        ));
+        assert!(connection_matches(
+            &conn,
+            &QueryMatcher::search("alpha -direct", false)
+        ));
+        assert!(!connection_matches(
+            &conn,
+            &QueryMatcher::search("alpha -proxy", false)
+        ));
+    }
+
+    #[test]
+    fn highlights_matching_terms_in_displayed_text() {
+        let style = HighlightStyle {
+            background_color: Some(gpui_kit::transparent_black().into()),
+            ..Default::default()
+        };
+        let matcher = QueryMatcher::search("ALPHA -beta", false);
+        let highlighted = match_highlights("Alpha.example.com", &matcher, matcher.active(), style);
+        let ranges: Vec<Range<usize>> = highlighted.iter().map(|(range, _)| range.clone()).collect();
+        assert_eq!(ranges, vec![0..5]);
+        assert_eq!(highlighted[0].1.background_color, style.background_color);
+        assert_eq!(highlighted[0].1.font_weight, Some(FontWeight::SEMIBOLD));
+
+        let excluded = match_highlights("beta.example.com", &matcher, matcher.active(), style);
+        assert!(excluded.is_empty());
+
+        let overlapping = QueryMatcher::search("alpha pha", false);
+        let merged = match_highlights(
+            "alpha.com",
+            &overlapping,
+            overlapping.active(),
+            style,
+        );
+        let ranges: Vec<Range<usize>> = merged.iter().map(|(range, _)| range.clone()).collect();
+        assert!(ranges.windows(2).all(|pair| pair[0].end <= pair[1].start));
+        assert_eq!(ranges.first().map(|range| range.start), Some(0));
+        assert_eq!(ranges.last().map(|range| range.end), Some(5));
     }
 
     #[test]

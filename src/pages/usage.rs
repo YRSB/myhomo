@@ -10,6 +10,8 @@ use crate::backend::usage::{
 use crate::ui::*;
 
 const TOP_ROWS: usize = 12;
+/// Visual gap between chart bars; each bar's hover target absorbs half of it.
+const BAR_GAP: f32 = 3.;
 const DOWNLOAD_ROLE: ColorRole = ColorRole::PRIMARY;
 const UPLOAD_ROLE_CANDIDATES: [ColorRole; 3] = [
     ColorRole::TERTIARY,
@@ -280,17 +282,13 @@ fn bar_chart(
             let focus_index = hovered_index.or(selected_index);
             let dimmed = focus_index.is_some_and(|focus| focus != index);
             let selected = selected_index == Some(index);
+            let hovered = hovered_index == Some(index);
             let hover_key = UsageBarHover { chart, index };
-            let mut hit = column
+            let mut hit = div()
                 .id((column_id, index))
-                .rounded_t(rem(4.))
-                .opacity(if dimmed { 0.28 } else { 1.0 })
-                .when(selected, |column| {
-                    column.bg(color(ColorRole::SECONDARY_CONTAINER).opacity(0.45))
-                })
-                .hover(|style| {
-                    style.bg(color(ColorRole::SURFACE_CONTAINER_HIGHEST))
-                })
+                .w_full()
+                .h(rem(height))
+                .px(rem(BAR_GAP / 2.))
                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                     let next = (*hovered).then_some(hover_key);
                     let changed = match next {
@@ -301,7 +299,18 @@ fn bar_chart(
                         this.usage_bar_hover = next;
                         cx.notify();
                     }
-                }));
+                }))
+                .child(
+                    column
+                        .rounded_t(rem(4.))
+                        .opacity(if dimmed { 0.28 } else { 1.0 })
+                        .when(selected, |column| {
+                            column.bg(color(ColorRole::SECONDARY_CONTAINER).opacity(0.45))
+                        })
+                        .when(hovered, |column| {
+                            column.bg(color(ColorRole::SURFACE_CONTAINER_HIGHEST))
+                        }),
+                );
             if allow_select && amount.total() > 0 {
                 if let Some(focus_key) = focus_keys.get(index).cloned() {
                     hit = hit.cursor_pointer().on_click(cx.listener(
@@ -333,7 +342,6 @@ fn bar_chart(
     div()
         .flex()
         .items_end()
-        .gap(rem(3.))
         .w_full()
         .h(rem(height))
         .children(bars)

@@ -576,9 +576,13 @@ impl Myhomo {
             .filter(|hovered| hovered.chart == UsageChart::Main)
             .map(|hovered| hovered.index);
 
+        let filter_part = if filter == UsageFilter::ProxyOnly {
+            format!("{} · ", filter.label())
+        } else {
+            String::new()
+        };
         let mut lede_text = format!(
-            "{today} · {} · 下载 {} · 上传 {}",
-            filter.label(),
+            "{today} · {filter_part}下载 {} · 上传 {}",
             bytes_text(range_total.amount.download),
             bytes_text(range_total.amount.upload)
         );

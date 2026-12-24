@@ -19,7 +19,8 @@ startup behavior.
 - `settings-kernel-startup` toggles 启动应用时自动启动内核, 允许局域网连接,
   开机自启动, 静默启动, 关闭按钮最小化到托盘, and kernel options.
 - `settings-system` shows 系统代理 with 排除域名/保存, TUN mode with Helper
-  status/更新/卸载, advanced TUN fields, and 启用全局快捷键.
+  status/更新/卸载, advanced TUN fields, 流量统计 switches (`记录流量统计`,
+  `仅统计代理流量`), and 启用全局快捷键.
 - `settings-dns` shows 启用 DNS 覆盖, DNS 模式, nameserver/fallback/proxy DNS
   fields, Fake-IP range/filter and 保存 DNS 覆盖.
 - `settings-about` shows app/kernel versions, 打开数据目录, 检查更新,

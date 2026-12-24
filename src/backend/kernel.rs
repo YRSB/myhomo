@@ -215,6 +215,11 @@ pub enum CoreEvent {
         ok: bool,
         message: String,
     },
+    /// 流量统计导出结束；`message` 为空且 `ok` 为假表示用户取消。
+    UsageExported {
+        ok: bool,
+        message: String,
+    },
     /// 检查更新结束；失败时携带原因。
     UpdateChecked {
         result: Result<UpdateInfo, String>,

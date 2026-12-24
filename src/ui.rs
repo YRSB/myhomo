@@ -600,14 +600,22 @@ pub fn table(header: Vec<AnyElement>, rows: Vec<AnyElement>) -> Div {
 }
 
 /// A row of a [`table`]: `cells` between the insets, at least `height` tall,
-/// tinted when it is the one in use.
-pub fn table_row(cells: Vec<AnyElement>, height: f32, tint: Option<Rgba>) -> Div {
+/// tinted when it is the one in use. The last row's bottom corners follow
+/// the table container's radius so its tint does not square off the curve.
+pub fn table_row(
+    cells: Vec<AnyElement>,
+    height: f32,
+    tint: Option<Rgba>,
+    place: (usize, usize),
+) -> Div {
+    let (index, count) = place;
     div()
         .flex()
         .items_center()
         .w_full()
         .min_h(rem(height))
         .px(rem(16.))
+        .when(index + 1 == count, |d| d.rounded_bl(rem(16.)).rounded_br(rem(16.)))
         .when_some(tint, |d, tint| d.bg(tint))
         .children(cells)
 }

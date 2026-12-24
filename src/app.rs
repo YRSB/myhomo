@@ -255,7 +255,6 @@ impl SettingsPane {
 pub(crate) enum ProfilesView {
     List,
     Config(String),
-    Providers,
     Runtime,
 }
 
@@ -314,7 +313,6 @@ pub(crate) struct Scrolls {    pub home: ScrollHandle,
     pub groups_tabs: ScrollHandle,
     pub profiles: ScrollHandle,
     pub profile_config: ScrollHandle,
-    pub providers: ScrollHandle,
     pub runtime_config: ScrollHandle,
     pub rules: ScrollHandle,
     pub rules_providers: ScrollHandle,
@@ -2174,17 +2172,6 @@ impl Myhomo {
             self.profiles_view = ProfilesView::List;
             self.config_editing = false;
             self.config_error = None;
-        }
-        cx.notify();
-    }
-
-    /// 打开配置提供者视图，并刷新代理与规则提供者。
-    pub(crate) fn open_providers(&mut self, cx: &mut Context<Self>) {
-        self.profiles_view = ProfilesView::Providers;
-        self.scrolls.providers.set_offset(Point::default());
-        if self.kernel_running {
-            self.refresh_proxy_providers();
-            self.refresh_rule_providers();
         }
         cx.notify();
     }

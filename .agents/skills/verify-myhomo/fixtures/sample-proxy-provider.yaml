@@ -1,0 +1,12 @@
+name: "sample-proxy-provider"
+proxy-providers:
+  verify-proxy:
+    type: http
+    url: "http://127.0.0.1:38912/verify-proxy.yaml"
+    interval: 3600
+proxy-groups:
+  - name: "VERIFY"
+    type: select
+    use: ["verify-proxy"]
+rules:
+  - "MATCH,VERIFY"

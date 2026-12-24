@@ -18,18 +18,25 @@ the generated runtime config.
 - `subs-update` refreshes a remote subscription (`更新订阅`).
 - `subs-delete` removes a profile after confirmation (`删除本地配置` /
   `删除订阅`).
-- `subs-providers` opens `配置提供者` listing proxy providers only.
-  Rule providers moved to the `提供者` sub-page of the rules page
-  (`rules-providers-tab` in `rules.md`); they no longer appear here.
-- `subs-runtime` opens `运行时配置` showing the generated runtime YAML.
+- `subs-providers` shows the proxy-provider section (label `代理提供者`)
+  inline on the subscriptions page itself, below the profile table, only
+  when a profile exists, the kernel is running, and the current config has
+  proxy-providers (or is still loading them); otherwise the whole section,
+  including the `代理提供者` heading text, is absent. No `配置提供者`
+  sub-page or list row remains. Rule providers live on the rules page
+  (`rules-providers-tab` in `rules.md`); they are not shown here.
+- `subs-runtime` opens `运行时配置` showing the generated runtime YAML,
+  from the standalone `运行时配置` icon at the far end of the subscriptions
+  title bar.
 
 ## How to get to it (user POV)
 
 - Choose `订阅` in the main navigation rail.
-- Top-right buttons: `导入订阅`, `导入本地配置`.
+- Top-right buttons: `导入订阅`, `导入本地配置`, then the `运行时配置`
+  icon button at the far end of the title bar.
 - Row actions: `查看与编辑配置`, `自动更新设置`, `更新订阅` (remote only),
   `删除本地配置`/`删除订阅`, and `应用` when the row is not active.
-- Bottom list entries under `配置与提供者`: `配置提供者`, `运行时配置`.
+- Below the profile table, the inline `代理提供者` section.
 
 ## Driving it with winapp ui
 
@@ -42,11 +49,16 @@ Preconditions:
   (`verify-block`, loopback URL served from `fixtures/verify-block.yaml` on
   port 38912) for the rules-page providers tab journey; see `rules.md` for
   the server and proxy-env caveats.
+  `fixtures/sample-proxy-provider.yaml` adds an http `proxy-providers`
+  entry (`verify-proxy`, loopback URL `http://127.0.0.1:38912/verify-proxy.yaml`
+  served from `fixtures/verify-proxy.yaml`) plus a `select` group using it
+  and one `MATCH` rule, for the inline proxy-providers journey below.
 
 - **Open Subscriptions.** Run `winapp ui invoke "订阅" -a $AppPid`; then
   `winapp ui wait-for "导入本地配置" -a $AppPid --timeout 5000`.
   `winapp ui inspect -a $AppPid --interactive` shows `导入订阅`,
-  `导入本地配置`, `配置提供者` and `运行时配置`.
+  `导入本地配置` and `运行时配置`, and no `代理提供者`
+  section at all: with no profiles the text `代理提供者` itself is absent.
 - **Import a local config.** Run `winapp ui invoke "导入本地配置" -a $AppPid`,
   `winapp ui wait-for "配置文件路径" -a $AppPid --timeout 5000`, and
   `winapp ui set-value "配置文件路径" "<repo>\\.agents\\skills\\verify-myhomo\\fixtures\\sample-local.yaml" -a $AppPid`.
@@ -68,14 +80,26 @@ Preconditions:
   `删除`. Click `取消` to back out; click `删除` only in a journey that intends
   deletion, then verify the row is gone and the matching YAML file was removed
   from `profiles/`.
-- **Open 配置提供者.** Run `winapp ui click "配置提供者" -a $AppPid`; the view is
-  headed `配置提供者`, subtitled `proxy-providers`, and lists only the
-  proxy-provider section (`代理提供者 · N 个` with `更新` buttons, or the
-  empty state `没有配置提供者` / the footnote
-  `当前配置没有代理提供者（proxy-providers）。`). No rule-provider section
-  and no `规则提供者` heading appear here anymore; rule providers live on
-  the rules page. Return with `winapp ui click "返回订阅" -a $AppPid`.
-- **Open 运行时配置.** Run `winapp ui click "运行时配置" -a $AppPid`; the view is
+- **Proxy providers inline.** The section under the profile table is absent
+  entirely, heading text included, when there is no profile, when the kernel
+  is stopped, or when the loaded current config has no proxy-providers:
+  `代理提供者` does not appear on the page. While the running kernel is
+  still loading providers it shows the `代理提供者` label with the footnote
+  `正在加载提供者…`. No `配置提供者` row or
+  sub-page exists, and no `规则提供者` heading appears here; rule providers
+  live on the rules page. With a kernel already
+  running, import `fixtures/sample-proxy-provider.yaml` (serve `fixtures/`
+  on port 38912 first, same server caveat as `rules.md`), apply it, and wait
+  on the subscriptions page: the section reads `代理提供者` with a
+  `verify-proxy` row and an `更新` button. If the kernel's loopback fetch
+  is routed through a proxy from the environment and fails, the provider
+  still registers and lists here with `0 个节点`, and an `更新` click then
+  ends in a failure toast. Set `NO_PROXY` to include `127.0.0.1` before
+  launching the app so the fetch stays direct; `更新` then succeeds and the
+  row reads `1 个节点 · 更新于 刚刚`.
+- **Open 运行时配置.** Run `winapp ui invoke "运行时配置" -a $AppPid` (fall
+  back to `click`); the icon sits at the far end of the subscriptions title
+  bar and its UIA name is `运行时配置`. The view is
   headed `运行时配置`, has `重新读取运行时配置`, and shows `runtime.yaml` when
   it exists. Immediately after import no runtime file exists, so expect
   `尚未生成运行时配置：启动内核或切换订阅后会自动生成 runtime.yaml。` until

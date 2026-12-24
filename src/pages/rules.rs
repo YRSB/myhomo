@@ -118,6 +118,13 @@ fn rule_line(rule: &RuleItem) -> String {
 }
 
 impl Myhomo {
+    fn rules_providers_tab(&self) -> bool {
+        self.kernel_running
+            && self.rules_loaded
+            && self.rules_providers_open
+            && !self.rule_providers.is_empty()
+    }
+
     pub(crate) fn page_rules(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let body = self.rules_body(cx);
         let query = self.rules_query.read(cx).value();
@@ -135,35 +142,49 @@ impl Myhomo {
                 )
             });
         let running = self.kernel_running;
-        let actions = vec![
-            div()
-                .w(rem(300.))
-                .max_w_full()
-                .child(input_context_menu(
-                    "input-menu-rules-search",
-                    self.rules_query.clone(),
-                    search,
-                ))
-                .into_any_element(),
-            MaterialTooltip::plain("refresh-rules-tip", "刷新规则")
-                .trigger(
-                    IconButton::new("refresh-rules", symbol("refresh", false), "刷新规则")
-                        .disabled(!running)
-                        .on_click(click_action(cx, |this| this.refresh_rules())),
-                )
-                .into_any_element(),
-        ];
+        let providers_tab = self.rules_providers_tab();
+        let handle = if providers_tab {
+            &self.scrolls.rules_providers
+        } else {
+            &self.scrolls.rules
+        };
+        let mut actions = vec![MaterialTooltip::plain("refresh-rules-tip", "刷新规则")
+            .trigger(
+                IconButton::new("refresh-rules", symbol("refresh", false), "刷新规则")
+                    .disabled(!running)
+                    .on_click(click_action(cx, move |this| {
+                        this.refresh_rules();
+                        if providers_tab {
+                            this.refresh_rule_providers();
+                        }
+                    })),
+            )
+            .into_any_element()];
+        if !providers_tab {
+            actions.insert(
+                0,
+                div()
+                    .w(rem(300.))
+                    .max_w_full()
+                    .child(input_context_menu(
+                        "input-menu-rules-search",
+                        self.rules_query.clone(),
+                        search,
+                    ))
+                    .into_any_element(),
+            );
+        }
         div()
             .size_full()
             .flex()
             .flex_col()
-            .child(page_header("规则", is_scrolled(&self.scrolls.rules), actions))
-            .child(page_body(&self.scrolls.rules, body))
+            .child(page_header("规则", is_scrolled(handle), actions))
+            .child(page_body(handle, body))
             .into_any_element()
     }
 
     fn rules_body(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut els = vec![lede("开关停用仅在重载前有效。").into_any_element()];
+        let mut els: Vec<AnyElement> = Vec::new();
         if !self.kernel_running {
             els.push(
                 empty("rule", "规则尚未加载", "启动内核后可用。")
@@ -191,12 +212,43 @@ impl Myhomo {
             })
             .collect();
 
-        let heading = if query.is_empty() {
-            format!("规则 · 共 {total} 条")
+        if !self.rule_providers.is_empty() {
+            let providers_tab = self.rules_providers_tab();
+            let selector = ConnectedButtonGroup::new("rules-view", "规则视图")
+                .options([
+                    ("rules", format!("规则（{total}）")),
+                    ("providers", "提供者".to_string()),
+                ])
+                .button_size(ButtonSize::Small)
+                .selected(if providers_tab { "providers" } else { "rules" })
+                .on_change(cx.listener(|this, value: &SharedString, _, cx| {
+                    this.rules_providers_open = value.as_ref() == "providers";
+                    cx.notify();
+                }));
+            let row = div()
+                .flex()
+                .items_center()
+                .gap(rem(8.))
+                .child(selector)
+                .when(!query.is_empty() && !providers_tab, |row| {
+                    row.child(footnote(format!(
+                        "匹配 {} / {total} 条",
+                        filtered.len()
+                    )))
+                });
+            els.push(row.into_any_element());
+            if providers_tab {
+                els.push(self.rule_providers_section(cx));
+                return els;
+            }
         } else {
-            format!("规则 · 匹配 {} / {total} 条", filtered.len())
-        };
-        els.push(list_subheader("rules-heading", heading).into_any_element());
+            let heading = if query.is_empty() {
+                format!("规则 · 共 {total} 条")
+            } else {
+                format!("规则 · 匹配 {} / {total} 条", filtered.len())
+            };
+            els.push(list_subheader("rules-heading", heading).into_any_element());
+        }
         if filtered.is_empty() {
             els.push(
                 empty("search_off", "没有匹配的规则", "")

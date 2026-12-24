@@ -1,4 +1,5 @@
 use gpui_kit::{prelude::*, *};
+use gpui_kit_material::color::{Color, Scheme};
 use gpui_kit_material::prelude::*;
 
 use crate::app::{Myhomo, SettingsPane};
@@ -9,8 +10,12 @@ use crate::backend::usage::{
 use crate::ui::*;
 
 const TOP_ROWS: usize = 12;
-const DOWNLOAD_COLOR: ColorRole = ColorRole::PRIMARY;
-const UPLOAD_COLOR: ColorRole = ColorRole::SUCCESS;
+const DOWNLOAD_ROLE: ColorRole = ColorRole::PRIMARY;
+const UPLOAD_ROLE_CANDIDATES: [ColorRole; 3] = [
+    ColorRole::TERTIARY,
+    ColorRole::WARNING,
+    ColorRole::INFO,
+];
 const RANGES: [UsageRange; 3] = [UsageRange::Today, UsageRange::Last7, UsageRange::Last30];
 const DIMENSIONS: [UsageDimension; 3] = [
     UsageDimension::Nodes,
@@ -34,6 +39,33 @@ pub(crate) enum UsageChart {
 pub(crate) struct UsageBarHover {
     pub chart: UsageChart,
     pub index: usize,
+}
+
+/// Download stays on the theme's primary; upload takes the theme role farthest
+/// in hue among the candidates so green or teal accents cannot merge the two.
+#[derive(Clone, Copy)]
+struct UsageChartColors {
+    download: ColorRole,
+    upload: ColorRole,
+}
+
+impl UsageChartColors {
+    fn for_scheme(scheme: &Scheme) -> Self {
+        let download_hue = hue_degrees(scheme.get(DOWNLOAD_ROLE));
+        let mut upload = UPLOAD_ROLE_CANDIDATES[0];
+        let mut best_delta = f32::MIN;
+        for role in UPLOAD_ROLE_CANDIDATES {
+            let delta = hue_distance(download_hue, hue_degrees(scheme.get(role)));
+            if delta > best_delta {
+                best_delta = delta;
+                upload = role;
+            }
+        }
+        Self {
+            download: DOWNLOAD_ROLE,
+            upload,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,6 +129,33 @@ fn short_point_label(label: &str) -> String {
     }
 }
 
+fn hue_degrees(color: Color) -> f32 {
+    let (r, g, b) = (color.r, color.g, color.b);
+    let high = r.max(g).max(b);
+    let low = r.min(g).min(b);
+    let span = high - low;
+    if span < f32::EPSILON {
+        return 0.0;
+    }
+    let mut hue = if high == r {
+        (g - b) / span + if g < b { 6.0 } else { 0.0 }
+    } else if high == g {
+        (b - r) / span + 2.0
+    } else {
+        (r - g) / span + 4.0
+    };
+    hue *= 60.0;
+    if hue < 0.0 {
+        hue += 360.0;
+    }
+    hue
+}
+
+fn hue_distance(a: f32, b: f32) -> f32 {
+    let delta = (a - b).abs();
+    delta.min(360.0 - delta)
+}
+
 fn traffic_stat(
     icon_name: &'static str,
     label: &'static str,
@@ -158,6 +217,7 @@ fn bar_chart(
     tip_id: &'static str,
     column_id: &'static str,
     points: &[(String, TrafficAmount)],
+    colors: UsageChartColors,
     focus_keys: &[UsageBarFocus],
     hovered_index: Option<usize>,
     selected_index: Option<usize>,
@@ -195,7 +255,7 @@ fn bar_chart(
                         div()
                             .w_full()
                             .h(rem(upload))
-                            .bg(color(UPLOAD_COLOR)),
+                            .bg(color(colors.upload)),
                     );
                 }
                 if amount.download > 0 {
@@ -203,7 +263,7 @@ fn bar_chart(
                         div()
                             .w_full()
                             .h(rem(download))
-                            .bg(color(DOWNLOAD_COLOR)),
+                            .bg(color(colors.download)),
                     );
                 }
             }
@@ -380,6 +440,7 @@ impl Myhomo {
     pub(crate) fn page_usage(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let (today, now_hour) = usage::now_day_hour();
         let range = self.usage_range;
+        let chart_colors = UsageChartColors::for_scheme(&self.target_scheme(cx));
         let dim = self.usage_dimension;
         let sort = self.usage_sort;
         let show_all = self.usage_show_all;
@@ -567,8 +628,8 @@ impl Myhomo {
                 subline,
             ))
             .child(div().flex_1())
-            .child(legend_item("下载", DOWNLOAD_COLOR))
-            .child(legend_item("上传", UPLOAD_COLOR));
+            .child(legend_item("下载", chart_colors.download))
+            .child(legend_item("上传", chart_colors.upload));
         let mut trend_card = div()
             .rounded(rem(20.))
             .bg(color(ColorRole::SURFACE_CONTAINER_LOW))
@@ -609,6 +670,7 @@ impl Myhomo {
                     "usage-range-tip",
                     "usage-range-bar",
                     &points,
+                    chart_colors,
                     &main_focus_keys,
                     main_hovered,
                     main_selected,
@@ -973,6 +1035,7 @@ impl Myhomo {
                         "usage-drilldown-tip",
                         "usage-drilldown-bar",
                         &series,
+                        chart_colors,
                         &drill_focus_keys,
                         drill_hovered,
                         drill_selected,
@@ -1090,5 +1153,31 @@ mod tests {
         assert_eq!(percent_text(share_percent(0, 0)), "0.0%");
         assert!((share_percent(25, 100) - 25.0).abs() < f64::EPSILON);
         assert_eq!(format!("{:.1}%", share_percent(1, 3)), "33.3%");
+    }
+
+    #[test]
+    fn chart_series_stay_distinct_in_every_theme() {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            for (theme, name) in crate::app::THEMES {
+                let scheme = theme.scheme(mode, Contrast::Standard);
+                let colors = UsageChartColors::for_scheme(&scheme);
+                let background = scheme.get(ColorRole::SURFACE_CONTAINER_LOW);
+                let download = scheme.get(colors.download);
+                let upload = scheme.get(colors.upload);
+                let hue_delta = hue_distance(hue_degrees(download), hue_degrees(upload));
+                assert!(
+                    download.contrast(background) >= 4.5,
+                    "{name} {mode:?} download contrast"
+                );
+                assert!(
+                    upload.contrast(background) >= 4.5,
+                    "{name} {mode:?} upload contrast"
+                );
+                assert!(
+                    hue_delta >= 45.0,
+                    "{name} {mode:?} download/upload hue delta {hue_delta:.1}"
+                );
+            }
+        }
     }
 }

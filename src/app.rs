@@ -1286,7 +1286,7 @@ impl Myhomo {
         }
     }
 
-    fn target_scheme(&self, cx: &App) -> Scheme {
+    pub(crate) fn target_scheme(&self, cx: &App) -> Scheme {
         let scheme = THEMES[self.theme_place()]
             .0
             .scheme(self.theme_mode(cx), Contrast::Standard);

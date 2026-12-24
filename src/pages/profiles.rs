@@ -161,7 +161,6 @@ impl Myhomo {
         match self.profiles_view.clone() {
             ProfilesView::List => self.profiles_list(cx),
             ProfilesView::Config(id) => self.profile_config_page(&id, cx),
-            ProfilesView::Providers => self.providers_page(cx),
             ProfilesView::Runtime => self.runtime_config_page(cx),
         }
     }
@@ -180,6 +179,16 @@ impl Myhomo {
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.open_local_import(window, cx)
             }));
+        let runtime = MaterialTooltip::plain("runtime-config-entry-tip", "运行时配置").trigger(
+            IconButton::new(
+                "runtime-config-entry",
+                symbol("article", false),
+                "运行时配置",
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.open_runtime_config(cx);
+            })),
+        );
         div()
             .size_full()
             .flex()
@@ -187,7 +196,11 @@ impl Myhomo {
             .child(page_header(
                 "订阅",
                 is_scrolled(&self.scrolls.profiles),
-                vec![import.into_any_element(), local.into_any_element()],
+                vec![
+                    import.into_any_element(),
+                    local.into_any_element(),
+                    runtime.into_any_element(),
+                ],
             ))
             .child(page_body(&self.scrolls.profiles, body))
             .into_any_element()
@@ -208,7 +221,19 @@ impl Myhomo {
             let header: Vec<AnyElement> = vec![
                 head("名称", Col::Rest(260.)).into_any_element(),
                 head("更新时间", Col::Fixed(120.)).into_any_element(),
-                head("状态", Col::Fixed(124.)).into_any_element(),
+                cell(
+                    Col::Fixed(124.),
+                    div()
+                        .w_full()
+                        .flex()
+                        .justify_center()
+                        .child(line(
+                            TypeRole::TitleSmall,
+                            ColorRole::ON_SURFACE_VARIANT,
+                            "状态",
+                        )),
+                )
+                .into_any_element(),
                 cell(Col::Fixed(184.), div()).into_any_element(),
             ];
             let rows = self
@@ -271,7 +296,7 @@ impl Myhomo {
                     let updated = ago_text(profile.updated_at);
                     let state = cell(
                         Col::Fixed(124.),
-                        div().flex().items_center().child(if selected {
+                        div().flex().w_full().items_center().justify_center().child(if selected {
                             pill("使用中", ColorRole::PRIMARY, ColorRole::ON_PRIMARY)
                                 .into_any_element()
                         } else {
@@ -293,7 +318,13 @@ impl Myhomo {
                     }));
                     let edit = MaterialTooltip::plain(("edit-profile-tip", i), "查看与编辑配置")
                         .trigger(edit);
-                    let mut actions_row = div().flex().items_center().gap(rem(4.)).child(edit);
+                    let mut actions_row = div()
+                        .flex()
+                        .w_full()
+                        .items_center()
+                        .justify_end()
+                        .gap(rem(4.))
+                        .child(edit);
                     if !local {
                         let auto_id = profile.id.clone();
                         let auto = IconButton::new(
@@ -359,38 +390,17 @@ impl Myhomo {
                         ],
                         72.,
                         tint,
+                        (i, self.profiles.len()),
                     )
                     .into_any_element()
                 })
                 .collect();
-            els.push(
-                section_label(format!("{} 个订阅与配置", self.profiles.len())).into_any_element(),
-            );
             els.push(table(header, rows).into_any_element());
-            els.push(
-                footnote("切换后热重载内核。")
-                    .into_any_element(),
-            );
         }
 
-        els.push(section_label("配置与提供者").into_any_element());
-        let tools = segmented_list(vec![
-            ListItem::new("profiles-providers", "配置提供者")
-                .container(card_role())
-                .leading(ListLeading::Tinted(symbol("dns", true), Tint::Blue, 40.))
-                .trailing(ListTrailing::Icon(symbol("chevron_right", false)))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.open_providers(cx);
-                })),
-            ListItem::new("profiles-runtime", "运行时配置")
-                .container(card_role())
-                .leading(ListLeading::Tinted(symbol("article", true), Tint::Teal, 40.))
-                .trailing(ListTrailing::Icon(symbol("chevron_right", false)))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.open_runtime_config(cx);
-                })),
-        ]);
-        els.push(tools.into_any_element());
+        if let Some(section) = self.proxy_providers_section(cx) {
+            els.push(section);
+        }
         els
     }
 
@@ -604,34 +614,6 @@ impl Myhomo {
             .into_any_element()
     }
 
-    fn providers_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let running = self.kernel_running;
-        let body = self.providers_body(cx);
-        let refresh = MaterialTooltip::plain("refresh-providers-tip", "刷新提供者").trigger(
-            IconButton::new("refresh-providers", symbol("refresh", false), "刷新提供者")
-                .disabled(!running)
-                .on_click(click_action(cx, |this| {
-                    this.refresh_proxy_providers();
-                })),
-        );
-        let header = self.subview_header(
-            "配置提供者",
-            Some("proxy-providers".into()),
-            is_scrolled(&self.scrolls.providers),
-            "返回订阅",
-            false,
-            vec![refresh.into_any_element()],
-            cx,
-        );
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(header)
-            .child(page_body(&self.scrolls.providers, body))
-            .into_any_element()
-    }
-
     pub(crate) fn rule_providers_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut els: Vec<AnyElement> = Vec::new();
         let rule_count = self.rule_providers.len();
@@ -700,55 +682,19 @@ impl Myhomo {
             .into_any_element()
     }
 
-    fn providers_body(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut els: Vec<AnyElement> = Vec::new();
-        if !self.kernel_running {
-            els.push(
-                empty(
-                    "dns",
-                    "内核未运行",
-                    "启动内核后可用。",
-                )
-                .into_any_element(),
-            );
-            return els;
+    pub(crate) fn proxy_providers_section(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.profiles.is_empty()
+            || !self.kernel_running
+            || (self.proxy_providers_loaded && self.proxy_providers.is_empty())
+        {
+            return None;
         }
-        if !self.proxy_providers_loaded {
-            els.push(
-                empty(
-                    "progress_activity",
-                    "正在加载提供者",
-                    "正在读取…",
-                )
-                .into_any_element(),
-            );
-            return els;
-        }
-        if self.proxy_providers.is_empty() {
-            els.push(
-                empty(
-                    "dns",
-                    "没有配置提供者",
-                    "",
-                )
-                .into_any_element(),
-            );
-            return els;
-        }
-
         let proxy_count = self.proxy_providers.len();
-        els.push(
-            list_subheader(
-                "proxy-providers-heading",
-                format!("代理提供者 · {proxy_count} 个"),
-            )
-            .into_any_element(),
-        );
-        if self.proxy_providers.is_empty() {
-            els.push(footnote("当前配置没有代理提供者（proxy-providers）。").into_any_element());
+        let mut section = section("代理提供者");
+        if !self.proxy_providers_loaded {
+            section = section.child(footnote("正在加载提供者…"));
         } else {
             let updating = self.proxy_provider_updating.as_deref();
-            let running = self.kernel_running;
             let rows = self
                 .proxy_providers
                 .iter()
@@ -768,7 +714,7 @@ impl Myhomo {
                             busy,
                             cx,
                         )
-                        .disabled(!running || updating.is_some())
+                        .disabled(updating.is_some())
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.update_proxy_provider(&name, cx);
                         }))
@@ -784,13 +730,9 @@ impl Myhomo {
                     .into_any_element()
                 })
                 .collect();
-            els.push(segment_rows(rows).into_any_element());
+            section = section.child(segment_rows(rows));
         }
-        els.push(
-            footnote("更新会重新拉取远程资源或重读本地文件。")
-                .into_any_element(),
-        );
-        els
+        Some(section.into_any_element())
     }
 
     fn runtime_config_page(&mut self, cx: &mut Context<Self>) -> AnyElement {

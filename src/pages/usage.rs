@@ -965,19 +965,21 @@ impl Myhomo {
         } else {
             breakdown = breakdown.child(segment_rows(rows));
         }
-        if !query_lower.is_empty() && !search_empty {
-            breakdown = breakdown.child(footnote(format!(
-                "匹配 {matched_count} 项 · 合计 {}",
-                bytes_text(matched_bytes)
-            )));
-        }
-        breakdown = breakdown.child(footnote(
-            "「其他」包含未采样到的短连接与已归并的小项。",
-        ));
-        if filter == UsageFilter::ProxyOnly && view.other.total() > 0 {
+        if !hour_details_missing && !search_empty {
+            if !query_lower.is_empty() && !search_empty {
+                breakdown = breakdown.child(footnote(format!(
+                    "匹配 {matched_count} 项 · 合计 {}",
+                    bytes_text(matched_bytes)
+                )));
+            }
             breakdown = breakdown.child(footnote(
-                "仅代理视图下，「其他」中的流量无法判断是否直连，仍保留在总量中。",
+                "「其他」包含未采样到的短连接与已归并的小项。",
             ));
+            if filter == UsageFilter::ProxyOnly && view.other.total() > 0 {
+                breakdown = breakdown.child(footnote(
+                    "仅代理视图下，「其他」中的流量无法判断是否直连，仍保留在总量中。",
+                ));
+            }
         }
 
         let mut body: Vec<AnyElement> = vec![

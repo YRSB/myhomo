@@ -48,14 +48,14 @@ after the statistic was turned off, and while recording.
 
 - Choose `流量` in the main navigation rail.
 - Top of the page: `导出 CSV`, `清除数据` and the icon-only `设置` button
-  (opens Settings at the `系统设置` pane; its tooltip reads `设置`).
+  (opens Settings at the `流量统计` pane; its tooltip reads `设置`).
 - Page body: summary hero and status line (`正在记录` / `统计已关闭`), range
   selector `统计范围` (`今日` default, `近 7 天`, `近 30 天`), trend card, and
   `流量明细` breakdown with `统计维度`, `搜索名称`, `排序`.
 - Each named breakdown row has a `趋势` button; the drilldown shows
   `「{name}」近 7 天` with `近 7 天走势`, a 7-bar chart, total, peak and
   `取消选择`.
-- Settings → `系统设置` → `流量统计` contains `记录流量统计` and
+- Settings → `流量统计` contains `记录流量统计` and
   `仅统计代理流量` switches.
 
 ## Driving it with winapp ui
@@ -132,7 +132,7 @@ Preconditions:
   disabled and `导出 CSV` is disabled. Recording stays enabled, so new traffic
   can still be recorded afterwards. Check `<runDir>\appdata\myhomo\usage.json`
   only through the isolated run directory.
-- **Proxy-only view and disabled banner.** In Settings → `系统设置` toggle
+- **Proxy-only view and disabled banner.** In Settings → `流量统计` toggle
   `仅统计代理流量` on with `winapp ui invoke "仅统计代理流量" -a $AppPid`; wait
   for `"traffic_only_proxy": true` in `settings.json`. Return to `流量`: the
   hero lede shows `· 仅代理`; if all traffic in range was direct or
@@ -145,7 +145,7 @@ Preconditions:
   days remain visible. Toggle back on before leaving the journey.
 - **Disabled empty state.** With recording off and no recorded traffic, the
   page shows `今日暂无流量记录` with detail
-  `可在设置 → 系统设置中开启流量统计。` plus the disabled banner.
+  `可在设置 → 流量统计中开启流量统计。` plus the disabled banner.
 - **Legacy notice.** With a legacy day (schema v1 migrated data) in the
   selected range, the page shows the info banner
   `所选范围包含旧版数据：旧版按当时开关记录，未记录小时分布，也无法重新区分直连与代理。`

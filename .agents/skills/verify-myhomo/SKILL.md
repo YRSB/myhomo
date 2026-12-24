@@ -120,7 +120,7 @@ Commands:
   (TabItems and radios use SelectionItemPattern; switches use TogglePattern;
   some buttons use InvokePattern). Use `winapp ui click <selector> -a $AppPid`
   when a custom GPUI button exposes no invoke pattern (the settings pane
-  buttons `内核`/`系统设置`/`DNS`/`外观`/`关于` are like this).
+  buttons `内核`/`系统集成`/`DNS`/`网络与测速`/`外观与编辑`/`启动与窗口`/`流量统计`/`快捷键`/`关于更新与备份` are like this).
 - Text entry: `winapp ui set-value "<accessible name>" "<text>" -a $AppPid` for
   labeled edits; re-inspect if an edit has no name (port and delay dialogs).
 - `winapp ui wait-for <selector> -a $AppPid --timeout 5000` after switching a

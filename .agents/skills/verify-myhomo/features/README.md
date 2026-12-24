@@ -29,7 +29,7 @@ feature file as the recipe.
 - Use `winapp ui invoke` for controls that expose a UIA pattern (top-level
   navigation TabItems, radio buttons, switches, labeled primary buttons) and
   `winapp ui click` for custom GPUI buttons that report no invoke pattern
-  (settings pane rows such as `外观`, and some toolbars).
+  (settings pane rows such as `外观与编辑`, and some toolbars).
 - Use `winapp ui wait-for` after a tab or pane change before the next action;
   GPUI redraws asynchronously.
 - Run terminal/file checks through the recorded `<runDir>` and isolated
@@ -71,8 +71,10 @@ handles, required state, commands, and observable proof.
 
 ## Features
 
-- [Settings and appearance](./settings.md) covers the settings panes, theme
-  switching, kernel settings, system settings, DNS and about controls.
+- [Settings and appearance](./settings.md) covers the nine settings panes
+  (kernel, system integration, DNS, network & speed test, appearance &
+  editor, startup & window, traffic statistics, hotkeys, about/update/backup)
+  and theme switching.
 - [Subscriptions](./subscriptions.md) covers importing remote/local configs,
   applying, viewing/editing, deleting, providers and runtime config.
 - [Rules](./rules.md) covers the rules list, search, refresh and per-rule

@@ -443,7 +443,7 @@ impl Core {
         };
         if cfg!(windows) && settings.tun && !via_helper {
             let message = if helper::is_ready() {
-                "Helper 服务与当前内核或应用不匹配：请在“设置 → 系统设置”更新 Helper 服务后重试。".into()
+                "Helper 服务与当前内核或应用不匹配：请在“设置 → 系统集成”更新 Helper 服务后重试。".into()
             } else {
                 "TUN 模式需要 Helper 服务：请在“设置”页点击“安装并授权 Helper”，或先关闭 TUN 模式。".into()
             };
@@ -453,7 +453,7 @@ impl Core {
         #[cfg(target_os = "linux")]
         if settings.tun && !helper::is_ready() {
             self.fail(
-                "TUN 模式需要内核权限：请在“设置 → 系统设置”点击“授权 TUN 权限”，或先关闭 TUN 模式。".into(),
+                "TUN 模式需要内核权限：请在“设置 → 系统集成”点击“授权 TUN 权限”，或先关闭 TUN 模式。".into(),
             );
             return;
         }

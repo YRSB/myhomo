@@ -214,9 +214,13 @@ pub(crate) fn unprobeable_kind(kind: &str) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsPane {
     Kernel,
-    System,
+    SystemIntegration,
     Dns,
+    Network,
     Appearance,
+    Startup,
+    Traffic,
+    Hotkeys,
     About,
 }
 
@@ -224,19 +228,27 @@ impl SettingsPane {
     pub(crate) fn title(self) -> &'static str {
         match self {
             Self::Kernel => "内核",
-            Self::System => "系统设置",
+            Self::SystemIntegration => "系统集成",
             Self::Dns => "DNS",
-            Self::Appearance => "外观",
-            Self::About => "关于",
+            Self::Network => "网络与测速",
+            Self::Appearance => "外观与编辑",
+            Self::Startup => "启动与窗口",
+            Self::Traffic => "流量统计",
+            Self::Hotkeys => "快捷键",
+            Self::About => "关于更新与备份",
         }
     }
 
     pub(crate) fn icon(self) -> &'static str {
         match self {
             Self::Kernel => "memory",
-            Self::System => "public",
+            Self::SystemIntegration => "public",
             Self::Dns => "dns",
+            Self::Network => "speed",
             Self::Appearance => "palette",
+            Self::Startup => "power_settings_new",
+            Self::Traffic => "monitoring",
+            Self::Hotkeys => "keyboard",
             Self::About => "info",
         }
     }
@@ -244,9 +256,13 @@ impl SettingsPane {
     pub(crate) fn tint(self) -> Tint {
         match self {
             Self::Kernel => Tint::Blue,
-            Self::System => Tint::Teal,
+            Self::SystemIntegration => Tint::Teal,
             Self::Dns => Tint::Purple,
+            Self::Network => Tint::Green,
             Self::Appearance => Tint::Orange,
+            Self::Startup => Tint::Pink,
+            Self::Traffic => Tint::Blue,
+            Self::Hotkeys => Tint::Purple,
             Self::About => Tint::Amber,
         }
     }
@@ -2767,10 +2783,8 @@ impl Myhomo {
     pub(crate) fn save_tun_advanced(&mut self, cx: &mut Context<Self>) {
         let mtu_raw = self.tun_mtu_input.read(cx).value().trim().to_string();
         let udp_raw = self.tun_udp_timeout_input.read(cx).value().trim().to_string();
-        let hijack_raw = self.tun_dns_hijack_input.read(cx).value().trim().to_string();
         let exclude_raw = self.tun_exclude_input.read(cx).value().trim().to_string();
         let route_raw = self.tun_route_address_input.read(cx).value().trim().to_string();
-        let interface_name = self.interface_name_input.read(cx).value().trim().to_string();
         let Some(mtu) = mtu_raw.parse::<u32>().ok().filter(|v| (1280..=65535).contains(v)) else {
             self.tun_error = Some("MTU 必须是 1280–65535 之间的整数".into());
             self.show_snackbar("MTU 必须是 1280–65535 之间的整数");
@@ -2783,13 +2797,6 @@ impl Myhomo {
             cx.notify();
             return;
         };
-        let hijack = split_list(&hijack_raw);
-        if hijack.is_empty() {
-            self.tun_error = Some("DNS 劫持不能为空，例如 any:53".into());
-            self.show_snackbar("DNS 劫持不能为空，例如 any:53");
-            cx.notify();
-            return;
-        }
         let exclude = split_list(&exclude_raw);
         if let Some(bad) = exclude.iter().find(|item| !valid_cidr(item)) {
             self.tun_error = Some(format!("排除路由地址不是有效的 CIDR：{bad}"));
@@ -2804,17 +2811,38 @@ impl Myhomo {
             cx.notify();
             return;
         }
+        self.settings.tun_mtu = mtu;
+        self.settings.tun_udp_timeout = udp;
+        self.settings.tun_route_exclude_address = exclude.join(",");
+        self.settings.tun_route_address = route.join(",");
+        self.tun_error = None;
+        self.reload_tun_setting();
+        cx.notify();
+    }
+
+    pub(crate) fn save_dns_hijack(&mut self, cx: &mut Context<Self>) {
+        let hijack_raw = self.tun_dns_hijack_input.read(cx).value().trim().to_string();
+        let hijack = split_list(&hijack_raw);
+        if hijack.is_empty() {
+            self.tun_error = Some("DNS 劫持不能为空，例如 any:53".into());
+            self.show_snackbar("DNS 劫持不能为空，例如 any:53");
+            cx.notify();
+            return;
+        }
+        self.settings.tun_dns_hijack = hijack.join(",");
+        self.tun_error = None;
+        self.reload_tun_setting();
+        cx.notify();
+    }
+
+    pub(crate) fn save_interface_name(&mut self, cx: &mut Context<Self>) {
+        let interface_name = self.interface_name_input.read(cx).value().trim().to_string();
         if self.settings.interface_name_mode == InterfaceNameMode::Custom && interface_name.is_empty() {
             self.tun_error = Some("自定义出站接口名不能为空".into());
             self.show_snackbar("自定义出站接口名不能为空");
             cx.notify();
             return;
         }
-        self.settings.tun_mtu = mtu;
-        self.settings.tun_udp_timeout = udp;
-        self.settings.tun_dns_hijack = hijack.join(",");
-        self.settings.tun_route_exclude_address = exclude.join(",");
-        self.settings.tun_route_address = route.join(",");
         self.settings.interface_name = interface_name;
         self.tun_error = None;
         self.reload_tun_setting();

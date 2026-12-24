@@ -13,7 +13,7 @@ search, exclusion matching, retention size and export. It is useful both empty
 - `logs-search` filters by the `搜索日志` field; multiple words all match and a
   leading `-` excludes.
 - `logs-level` filters by `全部` / `信息` / `警告` / `错误` / `调试`.
-- `logs-source` filters by the `来源` dropdown (`全部来源` initially).
+- `logs-source` filters by the `来源` dropdown (`全部` initially).
 - `logs-pause` toggles `暂停日志` to stop/resume incoming lines.
 - `logs-clear` clears the visible log list with `清空日志`.
 - `logs-settings` opens the `日志设置` side sheet with `正则搜索`,
@@ -24,7 +24,7 @@ search, exclusion matching, retention size and export. It is useful both empty
 ## How to get to it (user POV)
 
 - Choose `日志` in the main navigation rail.
-- Top bar: `搜索日志`, `来源`, level radios, `暂停日志`, `日志设置`.
+- Top bar: `来源`, `搜索日志`, level radios, `暂停日志`, `日志设置`.
 - Side sheet opened by `日志设置`: switches and fields listed above plus
   `导出日志`.
 
@@ -38,8 +38,8 @@ Preconditions:
 
 - **Open Logs.** Run `winapp ui invoke "日志" -a $AppPid` and
   `winapp ui wait-for "日志设置" -a $AppPid --timeout 5000`. Inspect with
-  `winapp ui inspect -a $AppPid --interactive`: the page shows the `搜索日志`
-  edit, `来源` combo with value `全部来源`, level radios `全部/信息/警告/错误/调试`,
+  `winapp ui inspect -a $AppPid --interactive`: the page shows the `来源`
+  combo with value `全部`, the `搜索日志` edit, level radios `全部/信息/警告/错误/调试`,
   `暂停日志` `[off]`, `日志设置` `[off]` and `清空日志` `[disabled]`.
 - **Change level filter.** Run `winapp ui invoke "错误" -a $AppPid` (and back to
   `winapp ui invoke "全部" -a $AppPid`). With live logs the visible lines/count

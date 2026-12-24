@@ -669,11 +669,11 @@ impl Myhomo {
                 })
                 .collect();
             els.push(segment_rows(rows).into_any_element());
+            els.push(
+                footnote("更新会重新拉取远程资源或重读本地文件。")
+                    .into_any_element(),
+            );
         }
-        els.push(
-            footnote("更新会重新拉取远程资源或重读本地文件。")
-                .into_any_element(),
-        );
         div()
             .flex()
             .flex_col()

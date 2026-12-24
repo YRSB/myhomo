@@ -35,6 +35,7 @@ use crate::backend::system_proxy;
 use crate::backend::update::{self, UpdateInfo};
 use crate::backend::usage::{self, TrafficUsage, load_usage, save_usage};
 use crate::pages::logs::{LogFilter, LogFilterSpec};
+use crate::pages::usage::{UsageBarFocus, UsageBarHover};
 use crate::ui::*;
 
 /// Keeps the component code editor's ground and gutter colours in step with
@@ -513,10 +514,21 @@ pub struct Myhomo {
     pub(crate) rule_set_updating: Option<String>,
     pub(crate) conns: Connections,
     pub(crate) usage: TrafficUsage,
-    /// 每条活动连接上次采样到的累计字节，用于计算流量增量。
-    usage_marks: HashMap<String, (u64, u64)>,
+    /// 跟踪连接与内核累计流量，用于计算每次采样的流量增量。
+    usage_tracker: usage::TrafficTracker,
     usage_dirty: bool,
     usage_saved_at: Instant,
+    pub(crate) usage_query: Entity<InputState>,
+    pub(crate) usage_range: usage::UsageRange,
+    pub(crate) usage_dimension: usage::UsageDimension,
+    pub(crate) usage_sort: usage::UsageSort,
+    pub(crate) usage_sort_open: bool,
+    pub(crate) usage_show_all: bool,
+    pub(crate) usage_selected: Option<String>,
+    pub(crate) usage_bar_focus: Option<UsageBarFocus>,
+    pub(crate) usage_bar_hover: Option<UsageBarHover>,
+    pub(crate) usage_export_busy: bool,
+    pub(crate) confirm_clear_usage: bool,
     /// Per-connection throughput in bytes per second, keyed by connection id.
     pub(crate) conn_speeds: HashMap<String, ConnSpeed>,
     /// Throughput in bytes per second, smoothed over the last polls.
@@ -623,6 +635,7 @@ impl Myhomo {
         });
         let rules_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索域名、类型或策略"));
         let proxies_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索代理组或节点"));
+        let usage_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索名称"));
         let logs_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索日志"));
         let logs_hide_query = cx.new(|cx| {
             InputState::new(window, cx)
@@ -743,6 +756,7 @@ impl Myhomo {
         let mut subs = vec![
             cx.observe(&rules_query, |_, _, cx| cx.notify()),
             cx.observe(&proxies_query, |_, _, cx| cx.notify()),
+            cx.observe(&usage_query, |_, _, cx| cx.notify()),
             cx.observe(&logs_query, |this, _, cx| {
                 if this.log_follow {
                     this.log_scroll_to_top();
@@ -970,9 +984,20 @@ impl Myhomo {
             rule_set_updating: None,
             conns: Connections::default(),
             usage,
-            usage_marks: HashMap::new(),
+            usage_tracker: usage::TrafficTracker::default(),
             usage_dirty: false,
             usage_saved_at: Instant::now(),
+            usage_query,
+            usage_range: usage::UsageRange::Today,
+            usage_dimension: usage::UsageDimension::Nodes,
+            usage_sort: usage::UsageSort::Total,
+            usage_sort_open: false,
+            usage_show_all: false,
+            usage_selected: None,
+            usage_bar_focus: None,
+            usage_bar_hover: None,
+            usage_export_busy: false,
+            confirm_clear_usage: false,
             conn_speeds: HashMap::new(),
             rate_down: 0.,
             rate_up: 0.,
@@ -1261,7 +1286,7 @@ impl Myhomo {
         }
     }
 
-    fn target_scheme(&self, cx: &App) -> Scheme {
+    pub(crate) fn target_scheme(&self, cx: &App) -> Scheme {
         let scheme = THEMES[self.theme_place()]
             .0
             .scheme(self.theme_mode(cx), Contrast::Standard);
@@ -1434,6 +1459,10 @@ impl Myhomo {
             self.conns_refresh_open = false;
             self.conns_settings_open = false;
             self.conns_sort_open = false;
+        }
+        if page != "usage" {
+            self.usage_sort_open = false;
+            self.usage_bar_hover = None;
         }
         if page == "profiles" {
             self.profiles_view = ProfilesView::List;
@@ -3352,50 +3381,24 @@ impl Myhomo {
         cx.notify();
     }
 
-    fn record_traffic_usage(&mut self, conns: &Connections) {
-        let mut marks = HashMap::with_capacity(conns.connections.len());
-        let day = self.settings.traffic_statistics.then(usage::today_key);
-        let mut changed = false;
-        for conn in &conns.connections {
-            let previous = self.usage_marks.get(&conn.id).copied();
-            let (download, upload) = match previous {
-                Some((last_download, last_upload))
-                    if conn.download >= last_download && conn.upload >= last_upload =>
-                {
-                    (
-                        conn.download.saturating_sub(last_download),
-                        conn.upload.saturating_sub(last_upload),
-                    )
-                }
-                _ => (conn.download, conn.upload),
-            };
-            marks.insert(conn.id.clone(), (conn.download, conn.upload));
-            let Some(day) = day.as_deref() else {
-                continue;
-            };
-            if download == 0 && upload == 0 {
-                continue;
-            }
-            let node = usage::connection_node(conn);
-            if self.settings.traffic_only_proxy && usage::is_direct_node(&node) {
-                continue;
-            }
-            let app = usage::connection_app(&conn.metadata);
-            let domain = usage::connection_domain(&conn.metadata);
-            self.usage
-                .record(day, &node, &app, &domain, download, upload);
-            changed = true;
-        }
-        self.usage_marks = marks;
+    fn record_traffic_usage(&mut self, conns: &Connections) -> bool {
+        let delta = self.usage_tracker.sample(conns);
+        let changed = self.settings.traffic_statistics
+            && (delta.total.total() > 0 || !delta.samples.is_empty());
         if changed {
+            let (day, hour) = usage::now_day_hour();
+            self.usage.observe(&day, hour, &delta);
             self.usage_dirty = true;
         }
         if self.usage_dirty && self.usage_saved_at.elapsed() >= std::time::Duration::from_secs(5) {
             self.flush_usage();
         }
+        changed
     }
 
     pub(crate) fn flush_usage(&mut self) {
+        let (today, _) = usage::now_day_hour();
+        self.usage.retain_hour_breakdowns(&today);
         if !self.usage_dirty {
             return;
         }
@@ -3406,6 +3409,73 @@ impl Myhomo {
             Ok(()) => self.usage_dirty = false,
             Err(error) => self.show_snackbar(format!("保存流量统计失败：{error}")),
         }
+    }
+
+    pub(crate) fn clear_usage(&mut self, cx: &mut Context<Self>) {
+        let old = std::mem::take(&mut self.usage);
+        match save_usage(&self.core.data_dir, &self.usage) {
+            Ok(()) => {
+                self.usage_dirty = false;
+                self.usage_saved_at = Instant::now();
+                self.usage_show_all = false;
+                self.usage_selected = None;
+                self.usage_bar_focus = None;
+                self.usage_bar_hover = None;
+                self.show_snackbar("流量统计已清空");
+            }
+            Err(error) => {
+                self.usage = old;
+                self.show_snackbar(format!("清空流量统计失败：{error}"));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn export_usage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.usage_export_busy {
+            return;
+        }
+        let (today, _) = usage::now_day_hour();
+        let dates = usage::recent_dates(&today, self.usage_range);
+        let filter = if self.settings.traffic_only_proxy {
+            usage::UsageFilter::ProxyOnly
+        } else {
+            usage::UsageFilter::All
+        };
+        let text = usage::export_csv(&self.usage, &dates, filter);
+        self.usage_export_busy = true;
+        let owner = window_hwnd(window);
+        let tx = self.core.events.clone();
+        std::thread::spawn(move || {
+            let name = format!("myhomo-usage-{today}.csv");
+            let Some(path) = file_dialog::save_usage_file(owner, &name) else {
+                send_event(
+                    &tx,
+                    CoreEvent::UsageExported {
+                        ok: false,
+                        message: String::new(),
+                    },
+                );
+                return;
+            };
+            match fs::write(&path, text) {
+                Ok(()) => send_event(
+                    &tx,
+                    CoreEvent::UsageExported {
+                        ok: true,
+                        message: format!("已导出流量统计：{}", path.display()),
+                    },
+                ),
+                Err(error) => send_event(
+                    &tx,
+                    CoreEvent::UsageExported {
+                        ok: false,
+                        message: format!("写入流量统计失败：{error}"),
+                    },
+                ),
+            }
+        });
+        cx.notify();
     }
 
     pub(crate) fn clear_dns_cache(&mut self, cx: &mut Context<Self>) {
@@ -3920,7 +3990,7 @@ impl Myhomo {
                 self.rate_down = 0.;
                 self.rate_up = 0.;
                 self.conn_speeds.clear();
-                self.usage_marks.clear();
+                self.usage_tracker.reset();
                 self.delays.clear();
                 self.testing.clear();
                 self.testing_nodes.clear();
@@ -3949,7 +4019,7 @@ impl Myhomo {
                 self.proxy_providers_loaded = false;
                 self.proxy_provider_updating = None;
                 self.conns = Connections::default();
-                self.usage_marks.clear();
+                self.usage_tracker.reset();
                 self.flush_usage();
                 self.conn_speeds.clear();
                 self.delays.clear();
@@ -3971,7 +4041,7 @@ impl Myhomo {
                 self.proxy_providers_loaded = false;
                 self.proxy_provider_updating = None;
                 self.conns = Connections::default();
-                self.usage_marks.clear();
+                self.usage_tracker.reset();
                 self.flush_usage();
                 self.conn_speeds.clear();
                 self.delays.clear();
@@ -4139,12 +4209,13 @@ impl Myhomo {
                 }
             }
             CoreEvent::Connections(mut conns) => {
-                self.record_traffic_usage(&conns);
+                let usage_changed = self.record_traffic_usage(&conns);
                 self.measure_traffic(&conns);
                 self.measure_conn_speeds(&conns);
                 conns.connections.sort_by(|a, b| b.start.cmp(&a.start));
                 self.conns = conns;
-                notify = matches!(self.page, "home" | "connections");
+                notify = matches!(self.page, "home" | "connections")
+                    || (self.page == "usage" && usage_changed);
             }
             CoreEvent::Log(entry) => {
                 if self.log_paused {
@@ -4313,6 +4384,12 @@ impl Myhomo {
             }
             CoreEvent::LogExported { ok, message } => {
                 self.log_export_busy = false;
+                if ok || !message.is_empty() {
+                    self.show_snackbar(message);
+                }
+            }
+            CoreEvent::UsageExported { ok, message } => {
+                self.usage_export_busy = false;
                 if ok || !message.is_empty() {
                     self.show_snackbar(message);
                 }
@@ -4920,6 +4997,8 @@ impl Myhomo {
                         this.auto_update_dialog = None;
                         this.auto_update_error = None;
                         this.confirm_restore = None;
+                        this.confirm_clear_usage = false;
+                        this.usage_selected = None;
                         this.profile_error = None;
                         this.local_error = None;
                         cx.notify();
@@ -5250,6 +5329,39 @@ impl Myhomo {
                     ),
             )
             .into_any_element()
+        } else if self.confirm_clear_usage {
+            let detail = if self.settings.traffic_statistics {
+                "将永久删除本机 usage.json 中的全部流量统计，此操作不可撤销；流量统计仍保持开启，之后的流量会继续记录。"
+            } else {
+                "将永久删除本机 usage.json 中的全部流量统计，此操作不可撤销；流量统计当前已关闭。"
+            };
+            framed(
+                MaterialDialog::new("clear-usage-dialog")
+                    .icon(icon("delete", 24., ColorRole::ERROR))
+                    .headline("清除流量统计？")
+                    .supporting_text(detail)
+                    .width(440.)
+                    .action(
+                        material_button("clear-usage-cancel", ButtonVariant::Text)
+                            .label("取消")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.confirm_clear_usage = false;
+                                cx.notify();
+                            })),
+                    )
+                    .action(
+                        material_button("clear-usage-confirm", ButtonVariant::Filled)
+                            .tone(ButtonTone::Danger)
+                            .label("清除")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.confirm_clear_usage = false;
+                                this.clear_usage(cx);
+                            })),
+                    ),
+            )
+            .into_any_element()
+        } else if let Some(dialog) = self.usage_trend_dialog(cx) {
+            framed(dialog).into_any_element()
         } else {
             return None;
         };

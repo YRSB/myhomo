@@ -81,3 +81,5 @@ handles, required state, commands, and observable proof.
   settings and export.
 - [Connections](./connections.md) covers the connection list, search, sorting,
   closing connections and connection settings.
+- [Traffic usage](./usage.md) covers the traffic dashboard, range and dimension
+  switches, search/sort, drilldown, CSV export, clearing and traffic settings.

@@ -1325,7 +1325,7 @@ impl Myhomo {
             setting_row(
                 "bar_chart",
                 "记录流量统计",
-                None,
+                Some("记录本机流量，仅写入 usage.json。".into()),
                 Some(
                     MaterialSwitch::new("sw-traffic-stats", "记录流量统计")
                         .icons(SwitchIcons::Both)
@@ -1340,7 +1340,7 @@ impl Myhomo {
             setting_row(
                 "filter_alt",
                 "仅统计代理流量",
-                None,
+                Some("直连与拒绝连接不计入；历史数据按当前口径重新筛选。".into()),
                 Some(
                     MaterialSwitch::new("sw-traffic-proxy-only", "仅统计代理流量")
                         .icons(SwitchIcons::Both)

@@ -329,3 +329,27 @@ pub fn save_log_file(owner: isize, default_name: &str) -> Option<PathBuf> {
         None
     }
 }
+
+/// 选择流量统计导出的保存位置；取消时返回 `None`。
+pub fn save_usage_file(owner: isize, default_name: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        save_file(
+            owner,
+            "导出流量统计",
+            "CSV 文件 (*.csv)\0*.csv\0所有文件 (*.*)\0*.*\0\0",
+            default_name,
+            "csv",
+        )
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = owner;
+        linux_save_file("导出流量统计", &["*.csv"], default_name)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (owner, default_name);
+        None
+    }
+}

@@ -539,7 +539,7 @@ pub struct Myhomo {
     pub(crate) log_filter: &'static str,
     pub(crate) log_settings_open: bool,
     pub(crate) log_source_open: bool,
-    /// 日志页来源类型筛选；`None` 为全部来源。
+    /// 日志页来源类型筛选；`None` 为全部。
     pub(crate) log_source: Option<String>,
     pub(crate) log_paused: bool,
     /// 最近一次在日志区右键时选中的文本，供右键菜单复制。

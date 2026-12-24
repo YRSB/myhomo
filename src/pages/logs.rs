@@ -693,7 +693,7 @@ impl Myhomo {
             .and_then(|current| sources.iter().position(|source| source == current))
             .map(|index| index + 1)
             .unwrap_or(0);
-        let source_options: Vec<SharedString> = std::iter::once(SharedString::from("全部来源"))
+        let source_options: Vec<SharedString> = std::iter::once(SharedString::from("全部"))
             .chain(sources.iter().cloned().map(SharedString::from))
             .collect();
         let source_choices = sources.clone();
@@ -739,6 +739,7 @@ impl Myhomo {
             base_count
         };
         let actions = vec![
+            source_select.into_any_element(),
             div()
                 .w(rem(240.))
                 .max_w_full()
@@ -748,7 +749,6 @@ impl Myhomo {
                     search,
                 ))
                 .into_any_element(),
-            source_select.into_any_element(),
             filter.into_any_element(),
             text(TypeRole::BodyMedium, ColorRole::ON_SURFACE_VARIANT, count).into_any_element(),
             MaterialTooltip::plain("log-pause-tip", pause_tip)

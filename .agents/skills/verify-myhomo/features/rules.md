@@ -9,13 +9,22 @@ with the switch at the end of each row.
 - `rules-empty` shows `规则尚未加载` / `启动内核后可用。` when no kernel is
   running.
 - `rules-list` renders `规则 · 共 N 条` with each rule's type/content, policy
-  and hit count.
+  and hit count when the running config has no rule-providers. When it has
+  rule-providers, the count text is replaced by a connected button group:
+  `规则（N）` plus `提供者`.
+- `rules-providers-tab` switches the page body to the rule-provider list
+  (`规则提供者 · M 个`, each provider's name/behavior/format/rule count and an
+  `更新` button for non-inline providers); `规则（N）` switches back. The
+  group and the `提供者` sub-page exist only while the kernel reports loaded
+  rule-providers for the running config.
 - `rules-search` filters by 域名、类型或策略 and shows `规则 · 匹配 N / M 条`
-  or `没有匹配的规则`.
+  (without rule-providers) or a `匹配 N / M 条` caption next to the button
+  group (with rule-providers), or `没有匹配的规则`.
 - `rules-clear-search` restores the full list with `清除搜索`.
 - `rules-refresh` reloads rules from the running kernel (`刷新规则`).
 - `rules-toggle` switches one rule between active and disabled; the disabled
-  row shows `已停用` and the page notes `开关停用仅在重载前有效。`.
+  row shows `已停用`. The page carries no note about the toggle; changes
+  last only until the kernel reloads its config.
 - `rules-limit` shows `仅显示前 200 条（共 N 条匹配）。` when filtered rows
   exceed the visible cap.
 
@@ -36,6 +45,16 @@ Preconditions:
   `settings.md` first (no `MyHomoHelperService`, ports 38910/38911 free), import
   a local profile via `subscriptions.md` (the fixture contains
   `- "MATCH,VERIFY"`), start the kernel, and wait for `内核运行中`.
+  For the providers tab, import `fixtures/sample-rule-provider.yaml` instead
+  (http `verify-block` provider plus `RULE-SET,verify-block,REJECT` and
+  `MATCH,VERIFY` rules). The provider URL is loopback
+  `http://127.0.0.1:38912/verify-block.yaml`: serve the `fixtures/` directory
+  on port 38912 before starting the kernel (confirm the port is free first),
+  apply the fixture, start the kernel, and wait for `内核运行中` and the
+  `提供者` option. An inline provider does not register in this kernel, so do
+  not use one. If the kernel's provider fetch is routed through a proxy from
+  the environment and fails, the provider still registers and lists here
+  with `0 条`; the tab behavior under test is unaffected.
 - Without a running kernel only the empty and control states below are
   meaningful; do not count the populated-list steps as verified then.
 
@@ -56,6 +75,17 @@ Preconditions:
 - **Refresh.** Click `winapp ui click "刷新规则" -a $AppPid`; wait for the list
   to reload (the count settles; any `已停用` marks return to active after the
   reload). With no kernel the button is `[disabled]`.
+- **Switch to rule providers.** With the rule-provider fixture running, the
+  heading area shows the connected group `规则（2）` / `提供者` and no
+  `规则 · 共` text and no `开关停用仅在重载前有效。` text anywhere. Run
+  `winapp ui invoke "提供者" -a $AppPid` (fall back to `click`); wait until the
+  tree shows `规则提供者 · 1 个` and a row with `verify-block` and an `更新`
+  button (clicking it runs the kernel update for that provider; under the
+  proxy-env caveat above it ends in a failure toast). Run
+  `winapp ui invoke "规则（2）" -a $AppPid`;
+  the rule rows (`RULE-SET,verify-block` / `MATCH,VERIFY`) return. With the
+  plain fixture (`sample-local.yaml`, no rule-providers) running instead, the
+  page shows `规则 · 共 1 条` and no `提供者` option.
 - **Disable one rule.** Inspect the row's trailing switch with
   `winapp ui inspect -a $AppPid --interactive`; its accessible name is the rule
   text (for the fixture `MATCH,VERIFY`). Toggle it with
@@ -75,8 +105,12 @@ Preconditions:
 - The row body is text, not a button. Only the trailing switch acts; a click
   on the row text does nothing. The switch's accessible name is the rule text,
   so disambiguate with the fresh slug when two rules share text.
-- Rule switches are temporary: `开关停用仅在重载前有效。` A kernel reload or
-  restart re-enables rules; verify state before reload if that is the claim.
+- Rule switches are temporary. A kernel reload or restart re-enables rules;
+  verify state before reload if that is the claim. The page no longer states
+  this; do not search the tree for the old note text.
+- The connected group replaces the count heading only while the kernel has
+  loaded rule-providers. The search field hides on the `提供者` sub-page (it
+  filters rules only); the refresh button there also refreshes the providers.
 - The list displays at most 200 matching rows and adds the footnote
   `仅显示前 200 条（共 N 条匹配）。`; searching narrows it, scrolling does not
   reveal more rows.

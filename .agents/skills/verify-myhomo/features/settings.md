@@ -89,10 +89,11 @@ Preconditions:
   fallback, proxy nameserver, Fake-IP range/filter edits and 保存 DNS 覆盖.
   `winapp ui click "关于" -a $AppPid` shows 打开数据目录, 检查更新,
   启动时检查更新 `[off]`, 导出备份 and 导入备份.
-- **Start/stop the kernel (only after preconditions).** Confirm
-  `Get-Service MyHomoHelperService -ErrorAction SilentlyContinue` finds no
-  service and ports `38910`/`38911` are free
-  (`Get-NetTCPConnection -LocalPort 38910,38911 -State Listen` is empty). On
+- **Start/stop the kernel (only after preconditions).** Confirm ports
+  `38910`/`38911` are free
+  (`Get-NetTCPConnection -LocalPort 38910,38911 -State Listen` is empty) and
+  that a Helper service, if present, is not current (see Gotchas): the
+  `系统设置` pane must show `需更新`, not `已就绪`. On
   the `内核` pane click `winapp ui click "启动" -a $AppPid`; wait for the status
   text `内核运行中`. Verify with `Get-CimInstance Win32_Process` that a
   `concord*` child exists under `$AppPid` and that
@@ -126,7 +127,11 @@ Preconditions:
   kernel. The helper's seed file is restored only on a fresh run.
 - Starting a kernel writes `runtime.yaml` and may extract the debug fallback
   kernel to `<runDir>\appdata\myhomo\bin`; the seed ports keep it away from the
-  user's real kernel on 7890/19090. Never start it if a Helper service exists:
-  that path uses the real system service instead of the isolated child.
+  user's real kernel on 7890/19090. Never start it while the Helper is
+  current (`系统设置` shows `已就绪`): `run_start` then routes the kernel
+  through the real service. When the pane shows `需更新` instead, the probe
+  is ready-but-not-current and the kernel starts as a direct child in the
+  isolated data dir; confirm the seeded ports are free, TUN stays off, and
+  the `concord` child's parent is the isolated PID before driving further.
 - Window geometry fields in `settings.json` change on close and during runs;
   diff only the fields owned by the journey.

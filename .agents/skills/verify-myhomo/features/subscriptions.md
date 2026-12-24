@@ -18,7 +18,9 @@ the generated runtime config.
 - `subs-update` refreshes a remote subscription (`更新订阅`).
 - `subs-delete` removes a profile after confirmation (`删除本地配置` /
   `删除订阅`).
-- `subs-providers` opens `配置提供者` listing proxy/rule providers.
+- `subs-providers` opens `配置提供者` listing proxy providers only.
+  Rule providers moved to the `提供者` sub-page of the rules page
+  (`rules-providers-tab` in `rules.md`); they no longer appear here.
 - `subs-runtime` opens `运行时配置` showing the generated runtime YAML.
 
 ## How to get to it (user POV)
@@ -36,6 +38,10 @@ Preconditions:
 - Baseline instance launched and doctor passed; no profiles exist.
 - The fixture `.agents/skills/verify-myhomo/fixtures/sample-local.yaml` is a
   valid single-proxy config with one proxy group and one `MATCH` rule.
+  `fixtures/sample-rule-provider.yaml` adds an http `rule-providers` entry
+  (`verify-block`, loopback URL served from `fixtures/verify-block.yaml` on
+  port 38912) for the rules-page providers tab journey; see `rules.md` for
+  the server and proxy-env caveats.
 
 - **Open Subscriptions.** Run `winapp ui invoke "订阅" -a $AppPid`; then
   `winapp ui wait-for "导入本地配置" -a $AppPid --timeout 5000`.
@@ -63,9 +69,12 @@ Preconditions:
   deletion, then verify the row is gone and the matching YAML file was removed
   from `profiles/`.
 - **Open 配置提供者.** Run `winapp ui click "配置提供者" -a $AppPid`; the view is
-  headed `配置提供者` and lists proxy-provider and rule-provider sections, or
-  the empty-state text `当前配置没有代理提供者（proxy-providers）。`/similar
-  rule-provider note. Return with `winapp ui click "返回订阅" -a $AppPid`.
+  headed `配置提供者`, subtitled `proxy-providers`, and lists only the
+  proxy-provider section (`代理提供者 · N 个` with `更新` buttons, or the
+  empty state `没有配置提供者` / the footnote
+  `当前配置没有代理提供者（proxy-providers）。`). No rule-provider section
+  and no `规则提供者` heading appear here anymore; rule providers live on
+  the rules page. Return with `winapp ui click "返回订阅" -a $AppPid`.
 - **Open 运行时配置.** Run `winapp ui click "运行时配置" -a $AppPid`; the view is
   headed `运行时配置`, has `重新读取运行时配置`, and shows `runtime.yaml` when
   it exists. Immediately after import no runtime file exists, so expect

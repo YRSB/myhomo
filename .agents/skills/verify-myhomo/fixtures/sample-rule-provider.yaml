@@ -1,0 +1,22 @@
+name: "sample-rule-provider"
+proxies:
+  - name: "verify-node"
+    type: ss
+    server: 127.0.0.1
+    port: 443
+    cipher: aes-128-gcm
+    password: verify
+proxy-groups:
+  - name: "VERIFY"
+    type: select
+    proxies: ["verify-node"]
+rule-providers:
+  verify-block:
+    type: http
+    behavior: domain
+    format: yaml
+    url: "http://127.0.0.1:38912/verify-block.yaml"
+    interval: 3600
+rules:
+  - "RULE-SET,verify-block,REJECT"
+  - "MATCH,VERIFY"

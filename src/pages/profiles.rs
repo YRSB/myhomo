@@ -612,12 +612,11 @@ impl Myhomo {
                 .disabled(!running)
                 .on_click(click_action(cx, |this| {
                     this.refresh_proxy_providers();
-                    this.refresh_rule_providers();
                 })),
         );
         let header = self.subview_header(
             "配置提供者",
-            Some("proxy-providers 与 rule-providers".into()),
+            Some("proxy-providers".into()),
             is_scrolled(&self.scrolls.providers),
             "返回订阅",
             false,
@@ -630,6 +629,74 @@ impl Myhomo {
             .flex_col()
             .child(header)
             .child(page_body(&self.scrolls.providers, body))
+            .into_any_element()
+    }
+
+    pub(crate) fn rule_providers_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut els: Vec<AnyElement> = Vec::new();
+        let rule_count = self.rule_providers.len();
+        els.push(
+            list_subheader(
+                "rule-providers-heading",
+                format!("规则提供者 · {rule_count} 个"),
+            )
+            .into_any_element(),
+        );
+        if self.rule_providers.is_empty() {
+            els.push(footnote("当前配置没有规则提供者（rule-providers）。").into_any_element());
+        } else {
+            let updating = self.rule_set_updating.as_deref();
+            let running = self.kernel_running;
+            let rows = self
+                .rule_providers
+                .iter()
+                .enumerate()
+                .map(|(i, provider)| {
+                    let remote = provider.is_remote();
+                    let (icon_name, tint) = provider_look(remote);
+                    let leading = tinted_icon(symbol(icon_name, false), tint, rem(40.))
+                        .into_any_element();
+                    let name = provider.name.clone();
+                    let busy = updating == Some(provider.name.as_str());
+                    let mut trailing = Vec::new();
+                    if !provider.vehicle_type.eq_ignore_ascii_case("inline") {
+                        trailing.push(
+                            busy_button(
+                                ("update-rule-provider", i),
+                                ButtonVariant::Tonal,
+                                icon("sync", 16., ColorRole::PRIMARY),
+                                "更新",
+                                busy,
+                                cx,
+                            )
+                            .disabled(!running || updating.is_some())
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.update_rule_set(&name, cx);
+                            }))
+                                .into_any_element(),
+                        );
+                    }
+                    list_row(
+                        (i, rule_count),
+                        Some(leading),
+                        list_text(provider.name.clone(), Some(provider_line(provider).into()))
+                            .into_any_element(),
+                        trailing,
+                    )
+                    .into_any_element()
+                })
+                .collect();
+            els.push(segment_rows(rows).into_any_element());
+        }
+        els.push(
+            footnote("更新会重新拉取远程资源或重读本地文件。")
+                .into_any_element(),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap(rem(16.))
+            .children(els)
             .into_any_element()
     }
 
@@ -646,7 +713,7 @@ impl Myhomo {
             );
             return els;
         }
-        if !self.proxy_providers_loaded && !self.rule_providers_loaded {
+        if !self.proxy_providers_loaded {
             els.push(
                 empty(
                     "progress_activity",
@@ -657,7 +724,7 @@ impl Myhomo {
             );
             return els;
         }
-        if self.proxy_providers.is_empty() && self.rule_providers.is_empty() {
+        if self.proxy_providers.is_empty() {
             els.push(
                 empty(
                     "dns",
@@ -711,61 +778,6 @@ impl Myhomo {
                         (i, proxy_count),
                         Some(leading),
                         list_text(provider.name.clone(), Some(proxy_provider_line(provider).into()))
-                            .into_any_element(),
-                        trailing,
-                    )
-                    .into_any_element()
-                })
-                .collect();
-            els.push(segment_rows(rows).into_any_element());
-        }
-
-        let rule_count = self.rule_providers.len();
-        els.push(
-            list_subheader(
-                "rule-providers-heading",
-                format!("规则提供者 · {rule_count} 个"),
-            )
-            .into_any_element(),
-        );
-        if self.rule_providers.is_empty() {
-            els.push(footnote("当前配置没有规则提供者（rule-providers）。").into_any_element());
-        } else {
-            let updating = self.rule_set_updating.as_deref();
-            let running = self.kernel_running;
-            let rows = self
-                .rule_providers
-                .iter()
-                .enumerate()
-                .map(|(i, provider)| {
-                    let remote = provider.is_remote();
-                    let (icon_name, tint) = provider_look(remote);
-                    let leading = tinted_icon(symbol(icon_name, false), tint, rem(40.))
-                        .into_any_element();
-                    let name = provider.name.clone();
-                    let busy = updating == Some(provider.name.as_str());
-                    let mut trailing = Vec::new();
-                    if !provider.vehicle_type.eq_ignore_ascii_case("inline") {
-                        trailing.push(
-                            busy_button(
-                                ("update-rule-provider", i),
-                                ButtonVariant::Tonal,
-                                icon("sync", 16., ColorRole::PRIMARY),
-                                "更新",
-                                busy,
-                                cx,
-                            )
-                            .disabled(!running || updating.is_some())
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.update_rule_set(&name, cx);
-                            }))
-                                .into_any_element(),
-                        );
-                    }
-                    list_row(
-                        (i, rule_count),
-                        Some(leading),
-                        list_text(provider.name.clone(), Some(provider_line(provider).into()))
                             .into_any_element(),
                         trailing,
                     )

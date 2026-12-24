@@ -518,7 +518,7 @@ impl Myhomo {
             IconButton::new("usage-settings", symbol("settings", false), "设置")
                 .variant(IconButtonVariant::Tonal)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.settings_pane = SettingsPane::System;
+                    this.settings_pane = SettingsPane::Traffic;
                     this.settings_pane_open = true;
                     this.go("settings", cx);
                 })),
@@ -1013,7 +1013,7 @@ impl Myhomo {
         }
         if total_bytes == 0 {
             let detail = if !enabled {
-                "可在设置 → 系统设置中开启流量统计。"
+                "可在设置 → 流量统计中开启流量统计。"
             } else if filter == UsageFilter::ProxyOnly && all_range_total.amount.total() > 0 {
                 "当前范围内流量均来自直连或未识别连接；可在设置中关闭「仅统计代理流量」查看全部。"
             } else {

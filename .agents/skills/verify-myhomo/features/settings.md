@@ -1,36 +1,50 @@
 # Settings and appearance
 
 The Settings page owns app-wide preferences. Its sidebar switches between
-kernel and system configuration, DNS, appearance, and about/update/backup
-panes. The appearance pane changes the live theme and persists the choice to
-`settings.json`; kernel controls configure ports, secrets, delay tests and
-startup behavior.
+nine panes: kernel, system integration, DNS, network & speed test,
+appearance & editor, startup & window, traffic statistics, hotkeys, and
+about/update/backup. The appearance pane changes the live theme and persists
+the choice to `settings.json`; kernel controls configure ports, secrets and
+outbound interface, while delay tests, request settings and startup behavior
+live on their own panes.
 
 ## Sub-features
 
-- `settings-open` opens the Settings page and its five panes.
+- `settings-open` opens the Settings page and its nine panes.
 - `settings-appearance-mode` switches 深浅色 between 跟随系统, 浅色 and 深色.
 - `settings-appearance-pure-black` toggles 纯黑模式 for dark mode.
 - `settings-theme-accent` picks a Material accent theme from the 强调色 menu.
 - `settings-editor` toggles 自动换行 and picks 编辑器字号 (小/标准/大/超大).
 - `settings-kernel-status` shows 运行状态 and exposes 启动/重启/停止.
 - `settings-kernel-ports` edits 端口与密钥 (mixed port, controller port, secret).
-- `settings-kernel-delay` edits 测速设置 (test URL and timeout).
-- `settings-kernel-startup` toggles 启动应用时自动启动内核, 允许局域网连接,
-  开机自启动, 静默启动, 关闭按钮最小化到托盘, and kernel options.
+- `settings-kernel-delay` edits 测速设置 (test URL and timeout) on the
+  网络与测速 pane.
+- `settings-kernel-startup` toggles 允许局域网连接 and the kernel options
+  (日志等级, IPv6, 统一延迟, TCP 并发, 进程匹配模式) on the 内核 pane; the
+  出站接口模式/出站接口名 row with its own 保存 also lives there.
+- `settings-startup` toggles 启动应用时自动启动内核, 开机自启动, 静默启动
+  and 关闭按钮最小化到托盘 on the 启动与窗口 pane.
+- `settings-network` shows 测速 (测速链接, 延迟测试超时) and 订阅与请求
+  (User-Agent, 校验 TLS 证书) on the 网络与测速 pane.
+- `settings-traffic` toggles 记录流量统计 and 仅统计代理流量 on the
+  流量统计 pane.
+- `settings-hotkeys` shows 启用全局快捷键, the ten action bindings, the
+  capture card and 恢复默认 on the 快捷键 pane.
 - `settings-system` shows 系统代理 with 排除域名/保存, TUN mode with Helper
-  status/更新/卸载, advanced TUN fields, 流量统计 switches (`记录流量统计`,
-  `仅统计代理流量`), and 启用全局快捷键.
-- `settings-dns` shows 启用 DNS 覆盖, DNS 模式, nameserver/fallback/proxy DNS
-  fields, Fake-IP range/filter and 保存 DNS 覆盖.
+  status/更新/卸载, and advanced TUN fields (MTU, UDP 超时, 路由地址,
+  排除路由地址) with their single 保存 on the 系统集成 pane. DNS 劫持 moved
+  to the DNS pane and 出站接口名 to the 内核 pane, each with its own 保存.
+- `settings-dns` shows the DNS overrides, Hosts 覆写 with 保存 Hosts,
+  追加系统 DNS, and DNS 劫持 with its own 保存 on the DNS pane.
 - `settings-about` shows app/kernel versions, 打开数据目录, 检查更新,
   启动时检查更新, 导出备份 and 导入备份.
 
 ## How to get to it (user POV)
 
 - Choose `设置` in the main navigation rail.
-- Choose a pane from the Settings sidebar: `内核`, `系统设置`, `DNS`, `外观`,
-  `关于`.
+- Choose a pane from the Settings sidebar: `内核`, `系统集成`, `DNS`,
+  `网络与测速`, `外观与编辑`, `启动与窗口`, `流量统计`, `快捷键`,
+  `关于更新与备份`.
 - When the Settings page is open, hover the rail's power button for
   `启动内核`/`停止内核`.
 
@@ -44,9 +58,9 @@ Preconditions:
   `pure_black=false`, `editor_line_wrap=true`, `editor_font_size="standard"`.
 - For any journey that starts a kernel, first read the kernel-start gotchas.
 
-- **Open Settings and 外观.** Run `winapp ui invoke "设置" -a $AppPid`, then
-  `winapp ui wait-for "外观" -a $AppPid --timeout 5000`. Click the pane with
-  `winapp ui click "外观" -a $AppPid`; `winapp ui inspect -a $AppPid --interactive`
+- **Open Settings and 外观与编辑.** Run `winapp ui invoke "设置" -a $AppPid`, then
+  `winapp ui wait-for "外观与编辑" -a $AppPid --timeout 5000`. Click the pane with
+  `winapp ui click "外观与编辑" -a $AppPid`; `winapp ui inspect -a $AppPid --interactive`
   shows 跟随系统/浅色/深色, 纯黑模式, the 强调色 trigger (default `Baseline`),
   自动换行 and 小/标准/大/超大.
 - **Choose 深色.** Snapshot `<runDir>\appdata\myhomo\settings.json` to
@@ -75,26 +89,34 @@ Preconditions:
   changes and the trigger label updates. Press `esc` to close the menu without
   choosing if it stays open.
 - **Open kernel dialogs.** Click `winapp ui click "内核" -a $AppPid`; verify the
-  UIA tree shows `运行状态`, `启动`, `重启`, `端口与密钥`, `测速` and startup
-  switches. Click `winapp ui click "编辑端口与密钥" -a $AppPid`: the dialog shows
+  UIA tree shows `运行状态`, `启动`, `重启`, `端口与密钥`, 允许局域网连接,
+  the kernel options and 出站接口模式/出站接口名 with 保存. Click
+  `winapp ui click "编辑端口与密钥" -a $AppPid`: the dialog shows
   three value-only `Edit` controls carrying the current mixed port, controller
   port and secret (seed values `38910`, `38911`, `verify-secret`) plus `取消`
-  and `保存`. Click `取消` to close without writing. `编辑测速设置` opens a
-  dialog with two value-only edits (test URL and timeout milliseconds) and the
-  same buttons.
-- **Open the other panes.** `winapp ui click "系统设置" -a $AppPid` shows 系统代理
+  and `保存`. Click `取消` to close without writing. On the `网络与测速`
+  pane, `编辑测速设置` opens a dialog with two value-only edits (test URL and
+  timeout milliseconds) and the same buttons.
+- **Open the other panes.** `winapp ui click "系统集成" -a $AppPid` shows 系统代理
   `[off]`, 排除域名 edit, 保存, TUN 模式 `[off]` with Helper status buttons
-  (`更新`/`卸载` when installed), MTU, UDP 超时（秒）, DNS 劫持, 排除路由地址,
-  保存 and 启用全局快捷键 `[off]`. `winapp ui click "DNS" -a $AppPid` shows
+  (`更新`/`卸载` when installed), 严格路由, 拥塞控制, MTU, UDP 超时（秒）,
+  路由地址， 排除路由地址 and 保存. `winapp ui click "DNS" -a $AppPid` shows
   启用 DNS 覆盖 `[off]`, DNS 模式 (`Fake-IP` initially), the nameserver,
-  fallback, proxy nameserver, Fake-IP range/filter edits and 保存 DNS 覆盖.
-  `winapp ui click "关于" -a $AppPid` shows 打开数据目录, 检查更新,
+  fallback, proxy nameserver, Fake-IP range/filter edits, 保存 DNS 覆盖,
+  Hosts 覆写 edit with 保存 Hosts, 追加系统 DNS, and DNS 劫持 edit with 保存.
+  `winapp ui click "网络与测速" -a $AppPid` shows 测速链接, 延迟测试超时,
+  User-Agent edit with 保存 and 校验 TLS 证书. `winapp ui click "启动与窗口" -a $AppPid`
+  shows 启动应用时自动启动内核 `[off]`, 开机自启动, 静默启动 and
+  关闭按钮最小化到托盘 `[off]`. `winapp ui click "流量统计" -a $AppPid` shows
+  记录流量统计 and 仅统计代理流量. `winapp ui click "快捷键" -a $AppPid` shows
+  启用全局快捷键 `[off]`, the action bindings and 恢复默认快捷键.
+  `winapp ui click "关于更新与备份" -a $AppPid` shows 打开数据目录, 检查更新,
   启动时检查更新 `[off]`, 导出备份 and 导入备份.
 - **Start/stop the kernel (only after preconditions).** Confirm ports
   `38910`/`38911` are free
   (`Get-NetTCPConnection -LocalPort 38910,38911 -State Listen` is empty) and
   that a Helper service, if present, is not current (see Gotchas): the
-  `系统设置` pane must show `需更新`, not `已就绪`. On
+  `系统集成` pane must show `需更新`, not `已就绪`. On
   the `内核` pane click `winapp ui click "启动" -a $AppPid`; wait for the status
   text `内核运行中`. Verify with `Get-CimInstance Win32_Process` that a
   `concord*` child exists under `$AppPid` and that
@@ -104,8 +126,9 @@ Preconditions:
 
 ## Gotchas
 
-- `winapp ui invoke` fails on the Settings sidebar rows (`内核`, `系统设置`,
-  `DNS`, `外观`, `关于`) with "does not support any invoke pattern"; use
+- `winapp ui invoke` fails on the Settings sidebar rows (`内核`, `系统集成`,
+  `DNS`, `网络与测速`, `外观与编辑`, `启动与窗口`, `流量统计`, `快捷键`,
+  `关于更新与备份`) with "does not support any invoke pattern"; use
   `winapp ui click` for them. Top-level tab `设置`, the appearance radios and
   the switches use `SelectionItemPattern`/`TogglePattern` and accept `invoke`.
 - GPUI redraws asynchronously. Run `winapp ui wait-for` for a control that only
@@ -129,7 +152,7 @@ Preconditions:
 - Starting a kernel writes `runtime.yaml` and may extract the debug fallback
   kernel to `<runDir>\appdata\myhomo\bin`; the seed ports keep it away from the
   user's real kernel on 7890/19090. Never start it while the Helper is
-  current (`系统设置` shows `已就绪`): `run_start` then routes the kernel
+  current (`系统集成` shows `已就绪`): `run_start` then routes the kernel
   through the real service. When the pane shows `需更新` instead, the probe
   is ready-but-not-current and the kernel starts as a direct child in the
   isolated data dir; confirm the seeded ports are free, TUN stays off, and

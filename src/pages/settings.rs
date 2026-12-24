@@ -88,10 +88,14 @@ impl Myhomo {
     fn settings_index(&self, two_panes: bool, list_w: f32, cx: &mut Context<Self>) -> AnyElement {
         let subtitle = |pane: SettingsPane| -> &'static str {
             match pane {
-                SettingsPane::Kernel => "内核启停、端口与启动项",
-                SettingsPane::System => "系统代理与 TUN 模式",
-                SettingsPane::Dns => "DNS 与 Fake-IP 覆写",
-                SettingsPane::Appearance => "主题、配色与编辑器",
+                SettingsPane::Kernel => "启停、端口与运行选项",
+                SettingsPane::SystemIntegration => "系统代理与 TUN 模式",
+                SettingsPane::Dns => "DNS、Fake-IP 与 Hosts",
+                SettingsPane::Network => "测速与订阅下载网络请求",
+                SettingsPane::Appearance => "颜色模式、强调色与编辑器",
+                SettingsPane::Startup => "开机启动与关窗行为",
+                SettingsPane::Traffic => "流量记录开关",
+                SettingsPane::Hotkeys => "全局快捷键与动作绑定",
                 SettingsPane::About => "版本、更新与备份",
             }
         };
@@ -131,12 +135,16 @@ impl Myhomo {
             .child(list_subheader("settings-group-proxy", "代理"))
             .child(segmented_list(vec![
                 item(SettingsPane::Kernel),
-                item(SettingsPane::System),
+                item(SettingsPane::SystemIntegration),
                 item(SettingsPane::Dns),
+                item(SettingsPane::Network),
             ]))
             .child(list_subheader("settings-group-general", "通用"))
             .child(segmented_list(vec![
                 item(SettingsPane::Appearance),
+                item(SettingsPane::Startup),
+                item(SettingsPane::Traffic),
+                item(SettingsPane::Hotkeys),
                 item(SettingsPane::About),
             ]));
         div()
@@ -193,9 +201,13 @@ impl Myhomo {
             .child(heading);
         let content = match pane {
             SettingsPane::Kernel => self.pane_kernel(cx),
-            SettingsPane::System => self.pane_system(cx),
+            SettingsPane::SystemIntegration => self.pane_system(cx),
             SettingsPane::Dns => self.pane_dns(cx),
+            SettingsPane::Network => self.pane_network(cx),
             SettingsPane::Appearance => self.pane_appearance(cx),
+            SettingsPane::Startup => self.pane_startup(cx),
+            SettingsPane::Traffic => self.pane_traffic(cx),
+            SettingsPane::Hotkeys => self.pane_hotkeys(cx),
             SettingsPane::About => self.pane_about(cx),
         };
         div()
@@ -485,141 +497,7 @@ impl Myhomo {
             ));
         }
 
-        let test_section = if self.test_editing {
-            let url_field = input_context_menu(
-                "input-menu-test-url",
-                self.test_url_input.clone(),
-                TextField::new("test-url", &self.test_url_input)
-                    .variant(TextFieldVariant::Outlined)
-                    .density(TextFieldDensity::Compact)
-                    .placeholder("https://www.gstatic.com/generate_204")
-                    .w(rem(260.)),
-            )
-            .into_any_element();
-            let timeout_field = input_context_menu(
-                "input-menu-test-timeout",
-                self.test_timeout_input.clone(),
-                TextField::new("test-timeout", &self.test_timeout_input)
-                    .variant(TextFieldVariant::Outlined)
-                    .density(TextFieldDensity::Compact)
-                    .input_type(TextFieldInputType::Number)
-                    .placeholder("500–60000")
-                    .w(rem(140.)),
-            )
-            .into_any_element();
-            section("测速").child(group(vec![
-                setting_row(
-                    "link",
-                    "测速链接",
-                    None,
-                    Some(url_field),
-                ),
-                setting_row(
-                    "timer",
-                    "延迟测试超时",
-                    Some("单位毫秒，范围 500–60000".into()),
-                    Some(timeout_field),
-                ),
-                setting_row(
-                    "save",
-                    "保存测速设置",
-                    None,
-                    Some(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(rem(8.))
-                            .child(
-                                material_button("cancel-test", ButtonVariant::Text)
-                                    .button_size(ButtonSize::Small)
-                                    .label("取消")
-                                    .on_click(cx.listener(
-                                        |this, _: &ClickEvent, window, cx| {
-                                            this.cancel_test_edit(window, cx);
-                                        },
-                                    )),
-                            )
-                            .child(
-                                material_button("apply-test", ButtonVariant::Filled)
-                                    .button_size(ButtonSize::Small)
-                                    .icon(icon("check", 18., ColorRole::ON_PRIMARY))
-                                    .label("保存")
-                                    .on_click(cx.listener(
-                                        |this, _: &ClickEvent, _, cx| {
-                                            this.apply_test_settings(cx);
-                                            cx.notify();
-                                        },
-                                    )),
-                            )
-                            .into_any_element(),
-                    ),
-                ),
-            ]))
-        } else {
-            let edit_test = IconButton::new("edit-test", symbol("edit", false), "编辑测速设置")
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.begin_test_edit(window, cx);
-                }));
-            section("测速").child(group(vec![
-                setting_row(
-                    "link",
-                    "测速链接",
-                    None,
-                    Some(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(rem(4.))
-                            .child(
-                                mono(self.settings.test_url.clone())
-                                    .flex_none()
-                                    .max_w(rem(200.))
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .text_color(color(ColorRole::ON_SURFACE_VARIANT)),
-                            )
-                            .child(edit_test)
-                            .into_any_element(),
-                    ),
-                ),
-                setting_row(
-                    "timer",
-                    "延迟测试超时",
-                    None,
-                    Some(
-                        mono(format!("{} ms", self.settings.delay_timeout_ms))
-                            .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                            .into_any_element(),
-                    ),
-                ),
-            ]))
-        };
-        let mut test_section = test_section;
-        if let Some(error) = &self.test_error {
-            test_section = test_section.child(notice_banner(
-                "settings-test-error",
-                NoticeKind::Danger,
-                error.clone(),
-            ));
-        }
-
         let access_rows = vec![
-            setting_row(
-                "power",
-                "启动应用时自动启动内核",
-                None,
-                Some(
-                    MaterialSwitch::new("sw-auto-start", "启动应用时自动启动内核")
-                        .icons(SwitchIcons::Both)
-                        .checked(self.settings.auto_start)
-                        .on_change(cx.listener(|this, on: &bool, _, cx| {
-                            this.settings.auto_start = *on;
-                            this.persist_settings();
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                ),
-            ),
             setting_row(
                 "lan",
                 "允许局域网连接",
@@ -630,53 +508,6 @@ impl Myhomo {
                         .checked(self.settings.allow_lan)
                         .on_change(cx.listener(|this, on: &bool, _, cx| {
                             this.set_allow_lan(*on);
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                ),
-            ),
-            setting_row(
-                "rocket_launch",
-                "开机自启动",
-                None,
-                Some(
-                    MaterialSwitch::new("sw-auto-launch", "开机自启动")
-                        .icons(SwitchIcons::Both)
-                        .checked(self.settings.auto_launch)
-                        .on_change(cx.listener(|this, on: &bool, _, cx| {
-                            this.set_auto_launch(*on, cx);
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                ),
-            ),
-            setting_row(
-                "visibility_off",
-                "静默启动",
-                None,
-                Some(
-                    MaterialSwitch::new("sw-silent-launch", "静默启动")
-                        .icons(SwitchIcons::Both)
-                        .checked(self.settings.silent_launch)
-                        .disabled(!self.settings.auto_launch)
-                        .on_change(cx.listener(|this, on: &bool, _, cx| {
-                            this.set_silent_launch(*on, cx);
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                ),
-            ),
-            setting_row(
-                "close",
-                "关闭按钮最小化到托盘",
-                crate::backend::tray::hide_blocked_hint().map(Into::into),
-                Some(
-                    MaterialSwitch::new("sw-close-to-tray", "关闭按钮最小化到托盘")
-                        .icons(SwitchIcons::Both)
-                        .checked(self.settings.close_to_tray)
-                        .disabled(!crate::backend::tray::can_hide_to_tray())
-                        .on_change(cx.listener(|this, on: &bool, _, cx| {
-                            this.set_close_to_tray(*on, cx);
                             cx.notify();
                         }))
                         .into_any_element(),
@@ -780,107 +611,66 @@ impl Myhomo {
                 Some(process_match.into_any_element()),
             ),
         ]);
-        let user_agent_field = input_context_menu(
-            "input-menu-user-agent",
-            self.user_agent_input.clone(),
-            TextField::new("user-agent", &self.user_agent_input)
+        let interface_name_field = input_context_menu(
+            "input-menu-interface-name",
+            self.interface_name_input.clone(),
+            TextField::new("interface-name", &self.interface_name_input)
                 .variant(TextFieldVariant::Outlined)
                 .density(TextFieldDensity::Compact)
-                .label("User-Agent")
-                .supporting_text("留空使用 clash.meta；写入内核 global-ua")
+                .label("出站接口名")
+                .supporting_text("出站接口模式选择「自定义」时生效")
                 .w_full(),
         );
-        let request_section = section("网络请求").child(group(vec![
+        let interface_mode_select =
+            ConnectedButtonGroup::new("interface-mode-select", "出站接口模式")
+                .options(
+                    INTERFACE_NAME_MODES
+                        .iter()
+                        .map(|(id, label)| (id.as_str(), *label)),
+                )
+                .selected(self.settings.interface_name_mode.as_str())
+                .on_change(cx.listener(|this, value: &SharedString, _, cx| {
+                    if let Some((mode, _)) = INTERFACE_NAME_MODES
+                        .iter()
+                        .find(|(id, _)| id.as_str() == value.as_ref())
+                    {
+                        this.set_interface_name_mode(*mode);
+                    }
+                    cx.notify();
+                }));
+        let mut outbound_section = section("出站接口").child(group(vec![
+            setting_row(
+                "settings_ethernet",
+                "出站接口模式",
+                None,
+                Some(interface_mode_select.into_any_element()),
+            ),
             setting_row_stacked(
-                "http",
-                "User-Agent",
-                Some("用于订阅下载与内核发起的请求".into()),
+                "tune",
+                "出站接口名",
+                None,
                 div()
                     .flex()
                     .flex_col()
                     .gap(rem(12.))
                     .w_full()
-                    .child(user_agent_field)
+                    .child(interface_name_field)
                     .child(
                         div().flex().justify_end().child(
-                            material_button("save-user-agent", ButtonVariant::Filled)
+                            material_button("save-interface-name", ButtonVariant::Filled)
                                 .button_size(ButtonSize::Small)
                                 .icon(icon("save", 18., ColorRole::ON_PRIMARY))
                                 .label("保存")
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.save_user_agent(cx);
+                                    this.save_interface_name(cx);
                                 })),
                         ),
                     ),
             ),
-            setting_row(
-                "lock",
-                "校验 TLS 证书",
-                Some("仅影响应用发起的订阅下载；关闭后可能遭中间人攻击".into()),
-                Some(
-                    MaterialSwitch::new("sw-check-certificate", "校验 TLS 证书")
-                        .icons(SwitchIcons::Both)
-                        .checked(self.settings.check_certificate)
-                        .on_change(cx.listener(|this, on: &bool, _, cx| {
-                            this.set_check_certificate(*on, cx);
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                ),
-            ),
         ]));
-        let hosts_field = input_context_menu(
-            "input-menu-dns-hosts",
-            self.hosts_input.clone(),
-            TextField::new("dns-hosts", &self.hosts_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("Hosts 覆写")
-                .supporting_text("域名=地址，分号分隔，例如 example.com=1.2.3.4")
-                .w_full(),
-        );
-        let mut hosts_section = section("Hosts 与系统 DNS").child(group(vec![
-            setting_row_stacked(
-                "dns",
-                "Hosts 覆写",
-                Some("合并到运行时 hosts，不改动订阅原文".into()),
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(rem(12.))
-                    .w_full()
-                    .child(hosts_field)
-                    .child(
-                        div().flex().justify_end().child(
-                            material_button("save-hosts", ButtonVariant::Filled)
-                                .button_size(ButtonSize::Small)
-                                .icon(icon("save", 18., ColorRole::ON_PRIMARY))
-                                .label("保存 Hosts")
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.save_hosts(cx);
-                                })),
-                        ),
-                    ),
-            ),
-            setting_row(
-                "router",
-                "追加系统 DNS",
-                Some("DNS 启用时把 system:// 追加到 nameserver".into()),
-                Some(
-                    MaterialSwitch::new("sw-append-system-dns", "追加系统 DNS")
-                        .icons(SwitchIcons::Both)
-                        .checked(self.settings.append_system_dns)
-                        .on_change(cx.listener(|this, on: &bool, _, cx| {
-                            this.set_append_system_dns(*on);
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                ),
-            ),
-        ]));
-        if let Some(error) = &self.hosts_error {
-            hosts_section = hosts_section.child(notice_banner(
-                "settings-hosts-error",
+        if let Some(error) = &self.tun_error {
+            outbound_section = outbound_section.child(notice_banner(
+                "settings-tun-error",
                 NoticeKind::Danger,
                 error.clone(),
             ));
@@ -888,11 +678,9 @@ impl Myhomo {
         vec![
             status_section.into_any_element(),
             ports_section.into_any_element(),
-            test_section.into_any_element(),
             section("启动与访问").child(group(access_rows)).into_any_element(),
             section("内核选项").child(options).into_any_element(),
-            request_section.into_any_element(),
-            hosts_section.into_any_element(),
+            outbound_section.into_any_element(),
         ]
     }
 
@@ -1096,16 +884,6 @@ impl Myhomo {
                 .placeholder("300")
                 .w_full(),
         );
-        let tun_hijack_field = input_context_menu(
-            "input-menu-tun-hijack",
-            self.tun_dns_hijack_input.clone(),
-            TextField::new("tun-hijack", &self.tun_dns_hijack_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("DNS 劫持")
-                .supporting_text("逗号分隔，例如 any:53")
-                .w_full(),
-        );
         let tun_exclude_field = input_context_menu(
             "input-menu-tun-exclude",
             self.tun_exclude_input.clone(),
@@ -1126,33 +904,6 @@ impl Myhomo {
                 .supporting_text("逗号分隔的 CIDR，留空使用内核默认路由")
                 .w_full(),
         );
-        let interface_name_field = input_context_menu(
-            "input-menu-interface-name",
-            self.interface_name_input.clone(),
-            TextField::new("interface-name", &self.interface_name_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("出站接口名")
-                .supporting_text("出站接口模式选择「自定义」时生效")
-                .w_full(),
-        );
-        let interface_mode_select =
-            ConnectedButtonGroup::new("interface-mode-select", "出站接口模式")
-                .options(
-                    INTERFACE_NAME_MODES
-                        .iter()
-                        .map(|(id, label)| (id.as_str(), *label)),
-                )
-                .selected(self.settings.interface_name_mode.as_str())
-                .on_change(cx.listener(|this, value: &SharedString, _, cx| {
-                    if let Some((mode, _)) = INTERFACE_NAME_MODES
-                        .iter()
-                        .find(|(id, _)| id.as_str() == value.as_ref())
-                    {
-                        this.set_interface_name_mode(*mode);
-                    }
-                    cx.notify();
-                }));
         let congestion_select =
             ConnectedButtonGroup::new("tun-congestion-select", "拥塞控制")
                 .options(
@@ -1202,12 +953,6 @@ impl Myhomo {
                 ),
             ),
             setting_row(
-                "settings_ethernet",
-                "出站接口模式",
-                None,
-                Some(interface_mode_select.into_any_element()),
-            ),
-            setting_row(
                 "speed",
                 "拥塞控制",
                 None,
@@ -1239,10 +984,8 @@ impl Myhomo {
                     .w_full()
                     .child(tun_mtu_field)
                     .child(tun_udp_field)
-                    .child(tun_hijack_field)
                     .child(tun_route_field)
                     .child(tun_exclude_field)
-                    .child(interface_name_field)
                     .child(
                         div().flex().justify_end().child(
                             material_button("save-tun-advanced", ButtonVariant::Filled)
@@ -1264,6 +1007,292 @@ impl Myhomo {
             ));
         }
 
+        vec![
+            proxy_section.into_any_element(),
+            tun_section.into_any_element(),
+            tun_advanced_section.into_any_element(),
+        ]
+    }
+
+    fn pane_network(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let test_section = if self.test_editing {
+            let url_field = input_context_menu(
+                "input-menu-test-url",
+                self.test_url_input.clone(),
+                TextField::new("test-url", &self.test_url_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .placeholder("https://www.gstatic.com/generate_204")
+                    .w(rem(260.)),
+            )
+            .into_any_element();
+            let timeout_field = input_context_menu(
+                "input-menu-test-timeout",
+                self.test_timeout_input.clone(),
+                TextField::new("test-timeout", &self.test_timeout_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .input_type(TextFieldInputType::Number)
+                    .placeholder("500–60000")
+                    .w(rem(140.)),
+            )
+            .into_any_element();
+            section("测速").child(group(vec![
+                setting_row(
+                    "link",
+                    "测速链接",
+                    None,
+                    Some(url_field),
+                ),
+                setting_row(
+                    "timer",
+                    "延迟测试超时",
+                    Some("单位毫秒，范围 500–60000".into()),
+                    Some(timeout_field),
+                ),
+                setting_row(
+                    "save",
+                    "保存测速设置",
+                    None,
+                    Some(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(rem(8.))
+                            .child(
+                                material_button("cancel-test", ButtonVariant::Text)
+                                    .button_size(ButtonSize::Small)
+                                    .label("取消")
+                                    .on_click(cx.listener(
+                                        |this, _: &ClickEvent, window, cx| {
+                                            this.cancel_test_edit(window, cx);
+                                        },
+                                    )),
+                            )
+                            .child(
+                                material_button("apply-test", ButtonVariant::Filled)
+                                    .button_size(ButtonSize::Small)
+                                    .icon(icon("check", 18., ColorRole::ON_PRIMARY))
+                                    .label("保存")
+                                    .on_click(cx.listener(
+                                        |this, _: &ClickEvent, _, cx| {
+                                            this.apply_test_settings(cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                            )
+                            .into_any_element(),
+                    ),
+                ),
+            ]))
+        } else {
+            let edit_test = IconButton::new("edit-test", symbol("edit", false), "编辑测速设置")
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.begin_test_edit(window, cx);
+                }));
+            section("测速").child(group(vec![
+                setting_row(
+                    "link",
+                    "测速链接",
+                    None,
+                    Some(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(rem(4.))
+                            .child(
+                                mono(self.settings.test_url.clone())
+                                    .flex_none()
+                                    .max_w(rem(200.))
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .text_color(color(ColorRole::ON_SURFACE_VARIANT)),
+                            )
+                            .child(edit_test)
+                            .into_any_element(),
+                    ),
+                ),
+                setting_row(
+                    "timer",
+                    "延迟测试超时",
+                    None,
+                    Some(
+                        mono(format!("{} ms", self.settings.delay_timeout_ms))
+                            .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                            .into_any_element(),
+                    ),
+                ),
+            ]))
+        };
+        let mut test_section = test_section;
+        if let Some(error) = &self.test_error {
+            test_section = test_section.child(notice_banner(
+                "settings-test-error",
+                NoticeKind::Danger,
+                error.clone(),
+            ));
+        }
+        let user_agent_field = input_context_menu(
+            "input-menu-user-agent",
+            self.user_agent_input.clone(),
+            TextField::new("user-agent", &self.user_agent_input)
+                .variant(TextFieldVariant::Outlined)
+                .density(TextFieldDensity::Compact)
+                .label("User-Agent")
+                .supporting_text("留空使用 clash.meta；写入内核 global-ua")
+                .w_full(),
+        );
+        let request_section = section("订阅与请求").child(group(vec![
+            setting_row_stacked(
+                "http",
+                "User-Agent",
+                Some("用于订阅下载与内核发起的请求".into()),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(rem(12.))
+                    .w_full()
+                    .child(user_agent_field)
+                    .child(
+                        div().flex().justify_end().child(
+                            material_button("save-user-agent", ButtonVariant::Filled)
+                                .button_size(ButtonSize::Small)
+                                .icon(icon("save", 18., ColorRole::ON_PRIMARY))
+                                .label("保存")
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.save_user_agent(cx);
+                                })),
+                        ),
+                    ),
+            ),
+            setting_row(
+                "lock",
+                "校验 TLS 证书",
+                Some("仅影响应用发起的订阅下载；关闭后可能遭中间人攻击".into()),
+                Some(
+                    MaterialSwitch::new("sw-check-certificate", "校验 TLS 证书")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.check_certificate)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_check_certificate(*on, cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
+        ]));
+        vec![
+            test_section.into_any_element(),
+            request_section.into_any_element(),
+        ]
+    }
+
+    fn pane_startup(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let startup_rows = vec![
+            setting_row(
+                "power",
+                "启动应用时自动启动内核",
+                None,
+                Some(
+                    MaterialSwitch::new("sw-auto-start", "启动应用时自动启动内核")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.auto_start)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.settings.auto_start = *on;
+                            this.persist_settings();
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
+            setting_row(
+                "rocket_launch",
+                "开机自启动",
+                None,
+                Some(
+                    MaterialSwitch::new("sw-auto-launch", "开机自启动")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.auto_launch)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_auto_launch(*on, cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
+            setting_row(
+                "visibility_off",
+                "静默启动",
+                None,
+                Some(
+                    MaterialSwitch::new("sw-silent-launch", "静默启动")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.silent_launch)
+                        .disabled(!self.settings.auto_launch)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_silent_launch(*on, cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
+            setting_row(
+                "close",
+                "关闭按钮最小化到托盘",
+                crate::backend::tray::hide_blocked_hint().map(Into::into),
+                Some(
+                    MaterialSwitch::new("sw-close-to-tray", "关闭按钮最小化到托盘")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.close_to_tray)
+                        .disabled(!crate::backend::tray::can_hide_to_tray())
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_close_to_tray(*on, cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
+        ];
+        vec![section("启动行为").child(group(startup_rows)).into_any_element()]
+    }
+
+    fn pane_traffic(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        vec![section("记录开关").child(group(vec![
+            setting_row(
+                "bar_chart",
+                "记录流量统计",
+                Some("记录本机流量，仅写入 usage.json。".into()),
+                Some(
+                    MaterialSwitch::new("sw-traffic-stats", "记录流量统计")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.traffic_statistics)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_traffic_statistics(*on, cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
+            setting_row(
+                "filter_alt",
+                "仅统计代理流量",
+                Some("直连与拒绝连接不计入；历史数据按当前口径重新筛选。".into()),
+                Some(
+                    MaterialSwitch::new("sw-traffic-proxy-only", "仅统计代理流量")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.traffic_only_proxy)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_traffic_only_proxy(*on, cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
+        ]))
+        .into_any_element()]
+    }
+
+    fn pane_hotkeys(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut hotkey_rows = vec![setting_row(
             "keyboard",
             "启用全局快捷键",
@@ -1321,38 +1350,6 @@ impl Myhomo {
                     .into_any_element(),
             ),
         ));
-        let traffic_section = section("流量统计").child(group(vec![
-            setting_row(
-                "bar_chart",
-                "记录流量统计",
-                Some("记录本机流量，仅写入 usage.json。".into()),
-                Some(
-                    MaterialSwitch::new("sw-traffic-stats", "记录流量统计")
-                        .icons(SwitchIcons::Both)
-                        .checked(self.settings.traffic_statistics)
-                        .on_change(cx.listener(|this, on: &bool, _, cx| {
-                            this.set_traffic_statistics(*on, cx);
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                ),
-            ),
-            setting_row(
-                "filter_alt",
-                "仅统计代理流量",
-                Some("直连与拒绝连接不计入；历史数据按当前口径重新筛选。".into()),
-                Some(
-                    MaterialSwitch::new("sw-traffic-proxy-only", "仅统计代理流量")
-                        .icons(SwitchIcons::Both)
-                        .checked(self.settings.traffic_only_proxy)
-                        .on_change(cx.listener(|this, on: &bool, _, cx| {
-                            this.set_traffic_only_proxy(*on, cx);
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                ),
-            ),
-        ]));
         let mut hotkeys_section = section("全局快捷键").child(group(hotkey_rows));
         if let Some(action) = self.hotkey_capture {
             let capture = div()
@@ -1407,13 +1404,7 @@ impl Myhomo {
                 });
             hotkeys_section = hotkeys_section.child(capture);
         }
-        vec![
-            proxy_section.into_any_element(),
-            tun_section.into_any_element(),
-            tun_advanced_section.into_any_element(),
-            traffic_section.into_any_element(),
-            hotkeys_section.into_any_element(),
-        ]
+        vec![hotkeys_section.into_any_element()]
     }
 
     fn dns_override_item(&self, key: DnsOverrideKey, cx: &mut Context<Self>) -> AnyElement {
@@ -1773,6 +1764,103 @@ impl Myhomo {
                     .into_any_element(),
             );
         }
+        let hosts_field = input_context_menu(
+            "input-menu-dns-hosts",
+            self.hosts_input.clone(),
+            TextField::new("dns-hosts", &self.hosts_input)
+                .variant(TextFieldVariant::Outlined)
+                .density(TextFieldDensity::Compact)
+                .label("Hosts 覆写")
+                .supporting_text("域名=地址，分号分隔，例如 example.com=1.2.3.4")
+                .w_full(),
+        );
+        let mut hosts_section = section("Hosts 与系统 DNS").child(group(vec![
+            setting_row_stacked(
+                "dns",
+                "Hosts 覆写",
+                Some("合并到运行时 hosts，不改动订阅原文".into()),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(rem(12.))
+                    .w_full()
+                    .child(hosts_field)
+                    .child(
+                        div().flex().justify_end().child(
+                            material_button("save-hosts", ButtonVariant::Filled)
+                                .button_size(ButtonSize::Small)
+                                .icon(icon("save", 18., ColorRole::ON_PRIMARY))
+                                .label("保存 Hosts")
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.save_hosts(cx);
+                                })),
+                        ),
+                    ),
+            ),
+            setting_row(
+                "router",
+                "追加系统 DNS",
+                Some("DNS 启用时把 system:// 追加到 nameserver".into()),
+                Some(
+                    MaterialSwitch::new("sw-append-system-dns", "追加系统 DNS")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.append_system_dns)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_append_system_dns(*on);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
+        ]));
+        if let Some(error) = &self.hosts_error {
+            hosts_section = hosts_section.child(notice_banner(
+                "settings-hosts-error",
+                NoticeKind::Danger,
+                error.clone(),
+            ));
+        }
+        sections.push(hosts_section.into_any_element());
+        let tun_hijack_field = input_context_menu(
+            "input-menu-tun-hijack",
+            self.tun_dns_hijack_input.clone(),
+            TextField::new("tun-hijack", &self.tun_dns_hijack_input)
+                .variant(TextFieldVariant::Outlined)
+                .density(TextFieldDensity::Compact)
+                .label("DNS 劫持")
+                .supporting_text("逗号分隔，例如 any:53")
+                .w_full(),
+        );
+        let mut hijack_section = section("DNS 劫持").child(group(vec![setting_row_stacked(
+            "dns",
+            "DNS 劫持",
+            None,
+            div()
+                .flex()
+                .flex_col()
+                .gap(rem(12.))
+                .w_full()
+                .child(tun_hijack_field)
+                .child(
+                    div().flex().justify_end().child(
+                        material_button("save-dns-hijack", ButtonVariant::Filled)
+                            .button_size(ButtonSize::Small)
+                            .icon(icon("save", 18., ColorRole::ON_PRIMARY))
+                            .label("保存")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.save_dns_hijack(cx);
+                            })),
+                    ),
+                ),
+        )]));
+        if let Some(error) = &self.tun_error {
+            hijack_section = hijack_section.child(notice_banner(
+                "settings-tun-error",
+                NoticeKind::Danger,
+                error.clone(),
+            ));
+        }
+        sections.push(hijack_section.into_any_element());
         if let Some(error) = &self.dns_error {
             sections.push(
                 notice_banner(

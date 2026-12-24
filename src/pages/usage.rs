@@ -1029,12 +1029,14 @@ impl Myhomo {
             body.push(trend_card.into_any_element());
             body.push(breakdown.into_any_element());
         }
-        body.push(
-            footnote(
-                "总量来自内核累计计数；节点、应用与域名为连接采样归因，未采样到的短连接与已归并小项计入「其他」。数据仅保存在本机 usage.json，不包含应用退出期间的流量。",
-            )
-            .into_any_element(),
-        );
+        if total_bytes > 0 {
+            body.push(
+                footnote(
+                    "总量来自内核累计计数；节点、应用与域名为连接采样归因，未采样到的短连接与已归并小项计入「其他」。数据仅保存在本机 usage.json，不包含应用退出期间的流量。",
+                )
+                .into_any_element(),
+            );
+        }
 
         div()
             .size_full()

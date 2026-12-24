@@ -12,6 +12,7 @@ use crate::ui::*;
 const TOP_ROWS: usize = 12;
 /// Visual gap between chart bars; each bar's hover target absorbs half of it.
 const BAR_GAP: f32 = 3.;
+const MAX_BAR_WIDTH: f32 = 44.;
 const DOWNLOAD_ROLE: ColorRole = ColorRole::PRIMARY;
 const UPLOAD_ROLE_CANDIDATES: [ColorRole; 3] = [
     ColorRole::TERTIARY,
@@ -225,6 +226,7 @@ fn bar_chart(
     selected_index: Option<usize>,
     allow_select: bool,
     height: f32,
+    max_bar_width: Option<f32>,
     cx: &mut Context<Myhomo>,
 ) -> Div {
     let max = points
@@ -242,6 +244,9 @@ fn bar_chart(
                 .flex()
                 .flex_col()
                 .justify_end();
+            if let Some(width) = max_bar_width {
+                column = column.max_w(rem(width)).mx_auto();
+            }
             if amount.total() == 0 || max == 0 {
                 column = column.child(
                     div()
@@ -444,6 +449,26 @@ fn breakdown_supporting(
     supporting
 }
 
+fn scoped_breakdown_view(
+    usage: &usage::TrafficUsage,
+    today: &str,
+    dates: &[String],
+    is_today: bool,
+    filter: UsageFilter,
+    dim: UsageDimension,
+    bar_focus: Option<&UsageBarFocus>,
+) -> usage::BreakdownView {
+    match bar_focus {
+        Some(UsageBarFocus::Hour(hour)) if is_today => {
+            usage::hour_breakdown_view(usage, today, *hour, filter, dim)
+        }
+        Some(UsageBarFocus::Day(date)) => {
+            usage::breakdown_view(usage, std::slice::from_ref(date), filter, dim)
+        }
+        _ => usage::breakdown_view(usage, dates, filter, dim),
+    }
+}
+
 impl Myhomo {
     pub(crate) fn page_usage(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let (today, now_hour) = usage::now_day_hour();
@@ -452,7 +477,6 @@ impl Myhomo {
         let dim = self.usage_dimension;
         let sort = self.usage_sort;
         let show_all = self.usage_show_all;
-        let selected = self.usage_selected.clone();
         let bar_focus = self.usage_bar_focus.clone();
         let bar_hover = self.usage_bar_hover;
         let enabled = self.settings.traffic_statistics;
@@ -684,6 +708,7 @@ impl Myhomo {
                     main_selected,
                     true,
                     160.,
+                    None,
                     cx,
                 ))
                 .child(axis_labels(&labels));
@@ -693,23 +718,21 @@ impl Myhomo {
             Some(UsageBarFocus::Hour(hour)) if is_today => Some(*hour),
             _ => None,
         };
-        let scoped_dates = match &bar_focus {
-            Some(UsageBarFocus::Day(date)) => Some(vec![date.clone()]),
-            _ => None,
-        };
         let hour_details_missing = scoped_hour.is_some_and(|hour| {
             self.usage
                 .days
                 .get(&today)
                 .is_some_and(|day| !day.hour_breakdown_available(hour, filter))
         });
-        let view = if let Some(hour) = scoped_hour {
-            usage::hour_breakdown_view(&self.usage, &today, hour, filter, dim)
-        } else if let Some(scoped_dates) = &scoped_dates {
-            usage::breakdown_view(&self.usage, scoped_dates, filter, dim)
-        } else {
-            usage::breakdown_view(&self.usage, &dates, filter, dim)
-        };
+        let view = scoped_breakdown_view(
+            &self.usage,
+            &today,
+            &dates,
+            is_today,
+            filter,
+            dim,
+            bar_focus.as_ref(),
+        );
         let previous_view = if bar_focus.is_none() && range == UsageRange::Last7 {
             usage::previous_dates(&today, range)
                 .map(|previous_dates| usage::breakdown_view(&self.usage, &previous_dates, filter, dim))
@@ -953,108 +976,6 @@ impl Myhomo {
             ));
         }
 
-        let drilldown = selected
-            .as_deref()
-            .and_then(|name| {
-                view.entries
-                    .iter()
-                    .find(|(entry_name, _)| entry_name == name)
-                    .map(|(entry_name, _)| entry_name.clone())
-            })
-            .map(|name| {
-                let week_dates = usage::recent_dates(&today, UsageRange::Last7);
-                let series =
-                    usage::entity_series(&self.usage, &week_dates, filter, dim, &name);
-                let series_total = series.iter().fold(
-                    TrafficAmount::default(),
-                    |mut sum, (_, amount)| {
-                        sum.add_amount(amount);
-                        sum
-                    },
-                );
-                let series_subline = match usage::peak(&series) {
-                    Some((index, amount)) => format!(
-                        "合计 {} · 峰值 {} · {}",
-                        bytes_text(series_total.total()),
-                        short_point_label(&series[index].0),
-                        bytes_text(amount.total())
-                    ),
-                    None => format!("合计 {}", bytes_text(series_total.total())),
-                };
-                let cancel = material_button("usage-clear-selection", ButtonVariant::Tonal)
-                    .button_size(ButtonSize::Small)
-                    .label("取消选择")
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.usage_selected = None;
-                        cx.notify();
-                    }));
-                let labels: Vec<String> = {
-                    let len = week_dates.len();
-                    if len == 0 {
-                        Vec::new()
-                    } else {
-                        let mut indexes = vec![0, len / 2, len - 1];
-                        indexes.sort_unstable();
-                        indexes.dedup();
-                        indexes
-                            .into_iter()
-                            .map(|index| short_point_label(&week_dates[index]))
-                            .collect()
-                    }
-                };
-                let drill_focus_keys: Vec<UsageBarFocus> = series
-                    .iter()
-                    .map(|(label, _)| UsageBarFocus::Day(label.clone()))
-                    .collect();
-                let drill_selected = bar_focus.as_ref().and_then(|focus| {
-                    drill_focus_keys.iter().position(|key| key == focus)
-                });
-                let drill_hovered = bar_hover
-                    .filter(|hovered| hovered.chart == UsageChart::Drilldown)
-                    .map(|hovered| hovered.index);
-                let card = div()
-                    .rounded(rem(20.))
-                    .bg(color(ColorRole::SURFACE_CONTAINER_LOW))
-                    .p(rem(20.))
-                    .flex()
-                    .flex_col()
-                    .gap(rem(12.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(rem(12.))
-                            .child(text(
-                                TypeRole::TitleSmall,
-                                ColorRole::ON_SURFACE_VARIANT,
-                                "近 7 天走势",
-                            ))
-                            .child(text(
-                                TypeRole::BodySmall,
-                                ColorRole::ON_SURFACE_VARIANT,
-                                series_subline,
-                            ))
-                            .child(div().flex_1())
-                            .child(cancel),
-                    )
-                    .child(bar_chart(
-                        UsageChart::Drilldown,
-                        "usage-drilldown-tip",
-                        "usage-drilldown-bar",
-                        &series,
-                        chart_colors,
-                        &drill_focus_keys,
-                        drill_hovered,
-                        drill_selected,
-                        false,
-                        96.,
-                        cx,
-                    ))
-                    .child(axis_labels(&labels));
-                section(format!("「{name}」近 7 天")).child(card)
-            });
-
         let mut body: Vec<AnyElement> = vec![
             summary.into_any_element(),
             div()
@@ -1103,9 +1024,6 @@ impl Myhomo {
         } else {
             body.push(trend_card.into_any_element());
             body.push(breakdown.into_any_element());
-            if let Some(drilldown) = drilldown {
-                body.push(drilldown.into_any_element());
-            }
         }
         body.push(
             footnote(
@@ -1138,6 +1056,130 @@ impl Myhomo {
                     .into_any_element()],
             ))
             .into_any_element()
+    }
+
+    pub(crate) fn usage_trend_dialog(
+        &self,
+        cx: &mut Context<Myhomo>,
+    ) -> Option<MaterialDialog> {
+        let (today, _) = usage::now_day_hour();
+        let range = self.usage_range;
+        let dim = self.usage_dimension;
+        let filter = if self.settings.traffic_only_proxy {
+            UsageFilter::ProxyOnly
+        } else {
+            UsageFilter::All
+        };
+        let dates = usage::recent_dates(&today, range);
+        let is_today = range == UsageRange::Today;
+        let bar_focus = self.usage_bar_focus.clone();
+        let bar_hover = self.usage_bar_hover;
+        let chart_colors = UsageChartColors::for_scheme(&self.target_scheme(cx));
+        let view = scoped_breakdown_view(
+            &self.usage,
+            &today,
+            &dates,
+            is_today,
+            filter,
+            dim,
+            bar_focus.as_ref(),
+        );
+        let selected = self.usage_selected.clone();
+        selected
+            .as_deref()
+            .and_then(|name| {
+                view.entries
+                    .iter()
+                    .find(|(entry_name, _)| entry_name == name)
+                    .map(|(entry_name, _)| entry_name.clone())
+            })
+            .map(|name| {
+                let series_range = match range {
+                    UsageRange::Last30 => UsageRange::Last30,
+                    _ => UsageRange::Last7,
+                };
+                let span_label = if series_range == UsageRange::Last30 {
+                    "近 30 天"
+                } else {
+                    "近 7 天"
+                };
+                let series_dates = usage::recent_dates(&today, series_range);
+                let series =
+                    usage::entity_series(&self.usage, &series_dates, filter, dim, &name);
+                let series_total = series.iter().fold(
+                    TrafficAmount::default(),
+                    |mut sum, (_, amount)| {
+                        sum.add_amount(amount);
+                        sum
+                    },
+                );
+                let series_subline = match usage::peak(&series) {
+                    Some((index, amount)) => format!(
+                        "合计 {} · 峰值 {} · {}",
+                        bytes_text(series_total.total()),
+                        short_point_label(&series[index].0),
+                        bytes_text(amount.total())
+                    ),
+                    None => format!("合计 {}", bytes_text(series_total.total())),
+                };
+                let labels: Vec<String> = {
+                    let len = series_dates.len();
+                    if len == 0 {
+                        Vec::new()
+                    } else {
+                        let mut indexes = vec![0, len / 2, len - 1];
+                        indexes.sort_unstable();
+                        indexes.dedup();
+                        indexes
+                            .into_iter()
+                            .map(|index| short_point_label(&series_dates[index]))
+                            .collect()
+                    }
+                };
+                let drill_focus_keys: Vec<UsageBarFocus> = series
+                    .iter()
+                    .map(|(label, _)| UsageBarFocus::Day(label.clone()))
+                    .collect();
+                let drill_selected = bar_focus.as_ref().and_then(|focus| {
+                    drill_focus_keys.iter().position(|key| key == focus)
+                });
+                let drill_hovered = bar_hover
+                    .filter(|hovered| hovered.chart == UsageChart::Drilldown)
+                    .map(|hovered| hovered.index);
+                MaterialDialog::new("usage-trend-dialog")
+                    .headline(format!("「{name}」{span_label}"))
+                    .supporting_text(series_subline)
+                    .width(680.)
+                    .content(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(rem(12.))
+                            .child(bar_chart(
+                                UsageChart::Drilldown,
+                                "usage-drilldown-tip",
+                                "usage-drilldown-bar",
+                                &series,
+                                chart_colors,
+                                &drill_focus_keys,
+                                drill_hovered,
+                                drill_selected,
+                                false,
+                                200.,
+                                Some(MAX_BAR_WIDTH),
+                                cx,
+                            ))
+                            .child(axis_labels(&labels)),
+                    )
+                    .action(
+                        material_button("usage-trend-close", ButtonVariant::Text)
+                            .label("关闭")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.usage_selected = None;
+                                cx.notify();
+                            })),
+                    )
+            })
     }
 }
 

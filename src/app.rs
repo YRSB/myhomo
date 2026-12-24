@@ -4998,6 +4998,7 @@ impl Myhomo {
                         this.auto_update_error = None;
                         this.confirm_restore = None;
                         this.confirm_clear_usage = false;
+                        this.usage_selected = None;
                         this.profile_error = None;
                         this.local_error = None;
                         cx.notify();
@@ -5359,6 +5360,8 @@ impl Myhomo {
                     ),
             )
             .into_any_element()
+        } else if let Some(dialog) = self.usage_trend_dialog(cx) {
+            framed(dialog).into_any_element()
         } else {
             return None;
         };

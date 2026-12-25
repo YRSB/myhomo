@@ -861,6 +861,17 @@ impl Myhomo {
                 },
             ));
         }
+        if let Some(pending) = self.tun.pending {
+            tun_section = tun_section.child(notice_banner(
+                "tun-pending",
+                NoticeKind::Info,
+                if pending {
+                    "正在应用 TUN 模式…"
+                } else {
+                    "正在关闭 TUN 模式…"
+                },
+            ));
+        }
         if let Some(failure) = &self.tun.failure {
             let banner = notice_banner(
                 "settings-tun-failure",

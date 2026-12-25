@@ -258,6 +258,8 @@ Helper 不存在、过旧或服务启动失败时，myhomo 仍能启动内核并
 
 Helper 已就绪且内核运行中时，切换 TUN 在同一 PID 内完成：开启后网卡出现、`tun.enable` 为真；关闭后网卡消失、`tun.enable` 为假；失败显示原因而非静默无效。
 
+- Helper 托管会话的生命周期边界：停止或更新 Helper 服务会结束托管内核，用户需重新启动内核；本 PR 不实现 Helper 停止后的内核保活或自动重建。
+
 ### 验证
 
 - [ ] 单元：`cargo test --locked` 通过。测试覆盖 `TunRuntime` 状态迁移：开启成功、开启失败、开启超时、关闭成功、关闭失败回滚、会话 token 变化丢弃旧结果。
@@ -267,7 +269,8 @@ Helper 已就绪且内核运行中时，切换 TUN 在同一 PID 内完成：开
   2. 在设置页点击 TUN 开关一次。通过条件：5 秒内 `GET /configs` 为 `tun.enable == true`，`concord.log` 出现 `Tun adapter listening at:`，`Get-NetAdapter` 可见 Wintun/Concord 网卡，内核 PID 不变，未点击手动重启；UIA 截图显示开关与无失败 banner。
   3. 再点击关闭。通过条件：2 秒内 `tun.enable == false`，网卡消失，PID 不变，设置页无失败 banner。
   4. 连续开关 3 次，每次结果一致。失败：任一循环需要手动重启、PID 改变、网卡与状态不一致、或失败无原因。
-- [ ] Live（一次性 Windows，Helper 已注册，内核运行中 Helper 不可用）：停止/移除 Helper 服务后保持内核运行，点击关闭 TUN 必须成功且 PID 不变；点击开启必须显示 Helper 失败原因且内核保持运行。失败：关闭被 Helper 阻断或内核退出。
+- [ ] Live（一次性 Windows，Helper 托管内核运行中停止 Helper 服务）：已接受的边界是停止服务会结束托管内核，用户需要重新启动内核，不要求内核保持运行或自动重启。通过条件：服务停止后内核 PID 退出、REST API 不可达、Wintun 网卡消失；失败：服务停止后内核或网卡残留，或停止流程挂起。
+- [ ] Live（一次性 Windows，直启内核运行中 Helper 不可用）：保持直启内核运行，点击关闭 TUN 必须成功且 PID 不变；点击开启必须显示 Helper 失败原因且内核保持运行。失败：关闭被 Helper 阻断或内核退出。
 - [ ] Perf：探针为从 UIA 点击开关到 `[TUN]` 日志与网卡同时就绪的时间；基数为 `baseline.tun_ready_ms`；失败阈值：开启超过 `max(2 s, baseline.tun_ready_ms + 1 s)`，关闭超过 `2 s`，或任一循环导致内核 PID 变化。
 - [ ] Proof：`timings.json`、`pid-timeline.json`、`api-configs.json`、`adapters.json`、`routes.json`、`concord.log`、前后 UIA/截图。
 - [ ] Review gate：是，交互变更需操作者确认热切换与失败回滚表现。

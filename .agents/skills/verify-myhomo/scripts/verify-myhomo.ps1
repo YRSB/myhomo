@@ -27,7 +27,8 @@ param(
     [string]$Command,
     [string]$RunDir,
     [string]$Exe,
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$SeedTun
 )
 
 Set-StrictMode -Version Latest
@@ -129,6 +130,11 @@ function Invoke-Launch {
   "selected_profile": null
 }
 '@
+    if ($SeedTun) {
+        $seed = $settings | ConvertFrom-Json
+        $seed.tun = $true
+        $settings = $seed | ConvertTo-Json -Depth 4
+    }
     $settingsPath = Join-Path $dataDir 'settings.json'
     Set-Content -LiteralPath $settingsPath -Value $settings -Encoding utf8
 

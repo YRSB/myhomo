@@ -30,7 +30,7 @@ use crate::backend::config::{
 use crate::backend::file_dialog;
 use crate::backend::helper;
 use crate::backend::hotkeys;
-use crate::backend::kernel::{Core, CoreEvent, send_event, validate_config_text};
+use crate::backend::kernel::{Core, CoreEvent, TunFailure, send_event, validate_config_text};
 use crate::backend::system_proxy;
 use crate::backend::update::{self, UpdateInfo};
 use crate::backend::usage::{self, TrafficUsage, load_usage, save_usage};
@@ -504,6 +504,9 @@ pub struct Myhomo {
     /// 已安装的 Helper 能响应，但其构建标识与当前应用不同，需要更新。
     pub(crate) helper_outdated: bool,
     pub(crate) helper_busy: bool,
+    /// 当前内核会话实际生效的 TUN 状态，不代表持久化的 `settings.tun`。
+    pub(crate) tun_effective: bool,
+    pub(crate) tun_failure: Option<TunFailure>,
 
     pub(crate) update_state: UpdateState,
     /// 本次检查是否由用户手动触发；自动检查失败不弹提示条。
@@ -982,6 +985,8 @@ impl Myhomo {
             helper_ready: helper_probe.ready,
             helper_outdated: helper_probe.ready && !helper_probe.current,
             helper_busy: false,
+            tun_effective: false,
+            tun_failure: None,
             update_state: UpdateState::Idle,
             update_manual: false,
             proxies: HashMap::new(),
@@ -4036,10 +4041,16 @@ impl Myhomo {
                 }
                 self.refresh_all();
             }
+            CoreEvent::TunState { effective, failure } => {
+                self.tun_effective = effective;
+                self.tun_failure = failure;
+            }
             CoreEvent::KernelFailed { message } => {
                 self.kernel_running = false;
                 self.kernel_starting = false;
                 self.kernel_pid = 0;
+                self.tun_effective = false;
+                self.tun_failure = None;
                 self.kernel_message = Some(message.clone());
                 self.proxies.clear();
                 self.rules.clear();
@@ -4061,6 +4072,8 @@ impl Myhomo {
                 self.kernel_running = false;
                 self.kernel_starting = false;
                 self.kernel_pid = 0;
+                self.tun_effective = false;
+                self.tun_failure = None;
                 self.proxies.clear();
                 self.rules.clear();
                 self.proxies_loaded = false;

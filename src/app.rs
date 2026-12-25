@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::base::input::{EditorState, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -124,6 +124,10 @@ pub(crate) const CONN_REFRESH_OPTIONS: [(u64, &str); 4] = [
     (5000, "5 秒"),
 ];
 pub(crate) const DEFAULT_CONN_REFRESH_MS: u64 = 1500;
+
+/// 流量统计全量重写 `usage.json` 的落盘间隔。过短会持续磨损 SSD；
+/// 退出、关闭与内核停止时仍立即落盘，崩溃最多丢一个间隔的数据。
+const USAGE_FLUSH_INTERVAL: Duration = Duration::from_secs(120);
 
 pub(crate) const CONN_SORTS: [(ConnsSort, &str); 9] = [
     (ConnsSort::Start, "开始时间"),
@@ -3500,7 +3504,7 @@ impl Myhomo {
             self.usage.observe(&day, hour, &delta);
             self.usage_dirty = true;
         }
-        if self.usage_dirty && self.usage_saved_at.elapsed() >= std::time::Duration::from_secs(5) {
+        if self.usage_dirty && self.usage_saved_at.elapsed() >= USAGE_FLUSH_INTERVAL {
             self.flush_usage();
         }
         changed

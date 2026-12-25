@@ -2,7 +2,8 @@
 
 The Connections page shows active kernel connections with traffic and process
 details, supports multi-term search with exclusions, sorting, closing
-connections, and a settings side sheet for refresh cadence and exclude rules.
+connections, a connection detail side sheet, and a settings side sheet for
+refresh cadence and exclude rules.
 
 ## Sub-features
 
@@ -17,6 +18,10 @@ connections, and a settings side sheet for refresh cadence and exclude rules.
   `切换排序方向`.
 - `conns-close` closes one connection or all connections (`关闭全部`,
   disabled with no active rows).
+- `conns-detail` clicks a connection row to open the `连接详情` side sheet with
+  live traffic and speeds, metadata, addresses, inbound, process and chains; it
+  closes itself when that connection leaves the kernel list, and its text can
+  be drag-selected and copied with Ctrl+C or `复制选中文本`.
 - `conns-settings` toggles `连接设置` and opens the side sheet with `刷新频率`,
   `排除连接`, `排除规则`, `清空 DNS 缓存` and `清空 Fake-IP`.
 - `conns-refresh` persists the selected refresh interval (`1 秒`, `1.5 秒`,
@@ -28,6 +33,8 @@ connections, and a settings side sheet for refresh cadence and exclude rules.
 - Top bar: search field `搜索目标、进程、规则或节点`, sort trigger
   `排序：开始时间` (or current field), `切换排序方向`, `连接设置` and
   `关闭全部`.
+- Click a connection row to open `连接详情`; the sheet's `关闭` button dismisses
+  only the sheet.
 - Side sheet from `连接设置`: `刷新频率` dropdown, `排除连接` switch,
   `排除规则` edit, `清空 DNS 缓存`, `清空 Fake-IP`.
 
@@ -70,6 +77,17 @@ Preconditions:
   `winapp ui inspect -a $AppPid --interactive` lists it. Invoke/click it and wait
   for the row/count to drop. `关闭全部` becomes enabled when rows exist; click
   it and verify the list reaches the empty state.
+- **Open connection detail (live data).** With rows visible, click the row
+  (`查看连接详情 <target>` in UIA) and wait for `连接详情`. The sheet shows the
+  current traffic and smoothed speeds and refreshes on later polls. Click the
+  sheet's `关闭` button: the sheet dismisses and the row stays. Click a row's
+  `关闭连接` button: the connection disappears and no detail sheet opens. With a
+  detail sheet open, remove that connection at the kernel; on the next poll the
+  sheet closes itself.
+- **Select and copy detail text.** Drag across a section title, row label or
+  value to select it, then press Ctrl+C or right-click and choose
+  `复制选中文本`; read the clipboard to verify the copied value (wrapped values
+  copy without zero-width break hints).
 - **Clear caches (live kernel).** With the kernel running, `清空 DNS 缓存` and
   `清空 Fake-IP` become enabled; click them and verify the controls return to
   their normal state. These require a live kernel; without one they stay
@@ -100,3 +118,7 @@ Preconditions:
 - The search/sort/close rows are drawn as custom list rows; only controls with
   accessible names are reachable by plain-text selectors. Use `inspect` to get
   fresh slugs for row buttons and the close control.
+- Connection rows expose `查看连接详情 <target>`; the detail text is painted
+  `SelectableText` and is not exposed to UIA, so prove selection and copy with
+  mouse drag, clipboard read, and a screenshot. The detail sheet is a modal
+  contained sheet and covers the list while open.

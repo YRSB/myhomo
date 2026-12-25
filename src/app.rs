@@ -4,6 +4,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use gpui_kit::base::TextSelection;
 use gpui_kit::base::input::{EditorState, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{prelude::*, *};
@@ -390,6 +391,11 @@ fn clock_text() -> String {
     format!("{hour:02}:{minute:02}:{second:02}")
 }
 
+/// 清理连接详情选中文本中 wrap_value 插入的零宽断词提示。
+pub(crate) fn clean_detail_selection(text: String) -> String {
+    text.replace('\u{200B}', "")
+}
+
 pub struct Myhomo {
     /// The view's own focus, so a click on empty space leaves text fields.
     focus: FocusHandle,
@@ -420,6 +426,9 @@ pub struct Myhomo {
     pub(crate) conns_hide_query: Entity<InputState>,
     pub(crate) conns_refresh_open: bool,
     pub(crate) conns_settings_open: bool,
+    pub(crate) conns_detail_id: Option<String>,
+    /// 详情抽屉最近一次右键时选中的文本，供右键菜单与 Ctrl+C 复制。
+    pub(crate) conns_detail_selection: String,
     pub(crate) conns_sort_open: bool,
     pub(crate) group_options_open: bool,
     pub(crate) mixed_port_input: Entity<InputState>,
@@ -913,6 +922,8 @@ impl Myhomo {
             conns_hide_query,
             conns_refresh_open: false,
             conns_settings_open: false,
+            conns_detail_id: None,
+            conns_detail_selection: String::new(),
             conns_sort_open: false,
             group_options_open: false,
             mixed_port_input,
@@ -1489,6 +1500,7 @@ impl Myhomo {
         if page != "connections" {
             self.conns_refresh_open = false;
             self.conns_settings_open = false;
+            self.conns_detail_id = None;
             self.conns_sort_open = false;
         }
         if page != "usage" {
@@ -3441,6 +3453,9 @@ impl Myhomo {
     pub(crate) fn close_connection(&mut self, id: String) {
         self.conns.connections.retain(|c| c.id != id);
         self.conn_speeds.remove(&id);
+        if self.conns_detail_id.as_ref() == Some(&id) {
+            self.conns_detail_id = None;
+        }
         if let Some(api) = self.core.api() {
             let tx = self.core.events.clone();
             std::thread::spawn(move || {
@@ -3454,6 +3469,7 @@ impl Myhomo {
     pub(crate) fn close_all_connections(&mut self) {
         self.conns.connections.clear();
         self.conn_speeds.clear();
+        self.conns_detail_id = None;
         if let Some(api) = self.core.api() {
             let tx = self.core.events.clone();
             std::thread::spawn(move || {
@@ -4104,6 +4120,7 @@ impl Myhomo {
                 self.rate_down = 0.;
                 self.rate_up = 0.;
                 self.conn_speeds.clear();
+                self.conns_detail_id = None;
                 self.usage_tracker.reset();
                 self.delays.clear();
                 self.testing.clear();
@@ -4151,6 +4168,7 @@ impl Myhomo {
                 self.usage_tracker.reset();
                 self.flush_usage();
                 self.conn_speeds.clear();
+                self.conns_detail_id = None;
                 self.delays.clear();
                 self.testing.clear();
                 self.testing_nodes.clear();
@@ -4177,6 +4195,7 @@ impl Myhomo {
                 self.usage_tracker.reset();
                 self.flush_usage();
                 self.conn_speeds.clear();
+                self.conns_detail_id = None;
                 self.delays.clear();
                 self.testing.clear();
                 self.testing_nodes.clear();
@@ -4353,6 +4372,13 @@ impl Myhomo {
                 self.measure_conn_speeds(&conns);
                 conns.connections.sort_by(|a, b| b.start.cmp(&a.start));
                 self.conns = conns;
+                if self
+                    .conns_detail_id
+                    .as_ref()
+                    .is_some_and(|id| !self.conns.connections.iter().any(|c| &c.id == id))
+                {
+                    self.conns_detail_id = None;
+                }
                 notify = matches!(self.page, "home" | "connections")
                     || (self.page == "usage" && usage_changed);
             }
@@ -5740,6 +5766,22 @@ impl Render for Myhomo {
         };
         div()
             .track_focus(&self.focus)
+            .on_action(cx.listener(
+                |this, _: &gpui_kit::base::input::Copy, window, cx| {
+                    if this.conns_detail_id.is_none() {
+                        cx.propagate();
+                        return;
+                    }
+                    let text = clean_detail_selection(TextSelection::selected_text(window, cx))
+                        .trim()
+                        .to_string();
+                    if text.is_empty() {
+                        cx.propagate();
+                    } else {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                },
+            ))
             .relative()
             .size_full()
             .flex()

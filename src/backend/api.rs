@@ -177,6 +177,29 @@ pub struct ConnMetadata {
     #[serde(rename = "sourcePort")]
     pub source_port: String,
     pub process: String,
+    #[serde(rename = "sniffHost")]
+    pub sniff_host: String,
+    #[serde(rename = "dnsMode")]
+    pub dns_mode: String,
+    #[serde(rename = "inboundName")]
+    pub inbound_name: String,
+    #[serde(rename = "inboundIP")]
+    pub inbound_ip: String,
+    #[serde(rename = "inboundPort")]
+    pub inbound_port: String,
+    #[serde(rename = "inboundUser")]
+    pub inbound_user: String,
+    #[serde(rename = "remoteDestination")]
+    pub remote_destination: String,
+    #[serde(rename = "processPath")]
+    pub process_path: String,
+    /// 内核发数字（本机为 0）或字符串，统一收成字符串；缺失/null 为空串。
+    #[serde(default, deserialize_with = "string_or_number")]
+    pub uid: String,
+    #[serde(rename = "specialProxy")]
+    pub special_proxy: String,
+    #[serde(rename = "specialRules")]
+    pub special_rules: String,
 }
 
 fn string_or_number<'de, D>(deserializer: D) -> Result<String, D::Error>
@@ -442,6 +465,43 @@ impl Api {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conn_metadata_parses_kernel_payload() {
+        // 内联真实 /connections 载荷形态（uid 为 JSON 数字）。
+        let conn: Connection = serde_json::from_str(
+            r#"{"id":"1","metadata":{"network":"tcp","type":"HTTP","sourceIP":"127.0.0.1","destinationIP":"127.0.0.1","sourcePort":"50964","destinationPort":"18083","inboundIP":"127.0.0.1","inboundPort":"38910","inboundName":"DEFAULT-MIXED","inboundUser":"alice","host":"example.com","dnsMode":"normal","uid":0,"process":"python.exe","processPath":"C:\\Users\\nobody\\AppData\\Local\\Programs\\Python\\Python312\\python.exe","specialProxy":"Proxy","specialRules":"Match","remoteDestination":"127.0.0.1","sniffHost":"sniffed.example.com"},"upload":47,"download":123013,"start":"2026-12-25T08:39:34.406Z","chains":["DIRECT"],"rule":"Match","rulePayload":""}"#,
+        )
+        .unwrap();
+        let meta = &conn.metadata;
+        assert_eq!(meta.uid, "0");
+        assert_eq!(meta.process, "python.exe");
+        assert_eq!(
+            meta.process_path,
+            "C:\\Users\\nobody\\AppData\\Local\\Programs\\Python\\Python312\\python.exe"
+        );
+        assert_eq!(meta.sniff_host, "sniffed.example.com");
+        assert_eq!(meta.dns_mode, "normal");
+        assert_eq!(meta.inbound_name, "DEFAULT-MIXED");
+        assert_eq!(meta.inbound_ip, "127.0.0.1");
+        assert_eq!(meta.inbound_port, "38910");
+        assert_eq!(meta.inbound_user, "alice");
+        assert_eq!(meta.remote_destination, "127.0.0.1");
+        assert_eq!(meta.special_proxy, "Proxy");
+        assert_eq!(meta.special_rules, "Match");
+        assert_eq!(meta.kind, "HTTP");
+
+        // uid 也可能以字符串出现；缺失或 null 时为空串。
+        let string_uid: Connection =
+            serde_json::from_str(r#"{"id":"2","metadata":{"uid":"4242"}}"#).unwrap();
+        assert_eq!(string_uid.metadata.uid, "4242");
+        let missing_uid: Connection =
+            serde_json::from_str(r#"{"id":"3","metadata":{"uid":null}}"#).unwrap();
+        assert_eq!(missing_uid.metadata.uid, "");
+        let absent_uid: Connection =
+            serde_json::from_str(r#"{"id":"4","metadata":{}}"#).unwrap();
+        assert_eq!(absent_uid.metadata.uid, "");
+    }
 
     #[test]
     fn configs_parses_tun_enable() {

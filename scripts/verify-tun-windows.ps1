@@ -16,6 +16,8 @@
               without touching Helper or TUN.
     baseline  Measure trunk timings and observe current TUN/Helper failures.
               Requires an elevated shell and no existing MyHomoHelperService.
+    scenario  Run one startup/Helper scenario in a disposable environment:
+              launch-missing-helper or launch-broken-helper.
 
   Run output defaults to %USERPROFILE%\myhomo-verify-runs\tun-<label>-<stamp>
   because the Helper rejects TUN data directories outside the current user
@@ -25,8 +27,11 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory, Position = 0)]
-    [ValidateSet('stage', 'smoke', 'baseline')]
+    [ValidateSet('stage', 'smoke', 'baseline', 'scenario')]
     [string]$Command,
+    [Parameter(Position = 1)]
+    [ValidateSet('launch-missing-helper', 'launch-broken-helper')]
+    [string]$Scenario,
     [string]$RunDir,
     [string]$StageDir,
     [ValidateSet('debug', 'release')]
@@ -55,6 +60,8 @@ $script:RunInfo = $null
 $script:Stage = $null
 $script:AppPid = 0
 $script:ChangedHelperService = $false
+$script:HelperMovedFrom = $null
+$script:HelperMovedTo = $null
 
 function Get-GitHead {
     try {
@@ -725,19 +732,24 @@ function Uninstall-HelperViaCli {
     return Wait-HelperService -Present $false
 }
 
-function Remove-HelperServiceForFailureCheck {
+function Stop-HelperService {
     $state = Get-HelperService
+    if (-not $state.exists -or $state.status -eq 'Stopped') {
+        return $state
+    }
+    & sc.exe stop $HelperServiceName | Out-Null
+    $deadline = (Get-Date).AddSeconds(10)
+    do {
+        $state = Get-HelperService
+        if (-not $state.exists -or $state.status -eq 'Stopped') { return $state }
+        Start-Sleep -Milliseconds 200
+    } while ((Get-Date) -lt $deadline)
+    throw "无法停止 $HelperServiceName，当前状态：$($state.status)"
+}
+
+function Remove-HelperServiceForFailureCheck {
+    $state = Stop-HelperService
     if ($state.exists) {
-        & sc.exe stop $HelperServiceName | Out-Null
-        $deadline = (Get-Date).AddSeconds(10)
-        do {
-            $state = Get-HelperService
-            if (-not $state.exists -or $state.status -eq 'Stopped') { break }
-            Start-Sleep -Milliseconds 200
-        } while ((Get-Date) -lt $deadline)
-        if ($state.exists -and $state.status -ne 'Stopped') {
-            throw "无法停止 $HelperServiceName，当前状态：$($state.status)"
-        }
         & sc.exe delete $HelperServiceName | Out-Null
         $deleteCode = $LASTEXITCODE
         if ($deleteCode -notin @(0, 1060, 1072)) {
@@ -755,6 +767,22 @@ function Copy-SettingsSnapshot {
     )
     if (Test-Path -LiteralPath $Run.SettingsPath -PathType Leaf) {
         Copy-Item -LiteralPath $Run.SettingsPath -Destination (Join-Path $Run.TunArtifactsDir $Name) -Force
+    }
+}
+
+function Copy-RunEvidence {
+    param(
+        [Parameter(Mandatory)]$Run,
+        [Parameter(Mandatory)][string]$Directory
+    )
+    foreach ($name in @('concord.log', 'runtime.yaml', 'settings.json')) {
+        $source = Join-Path $Run.DataDir $name
+        if (Test-Path -LiteralPath $source -PathType Leaf) {
+            Copy-Item -LiteralPath $source -Destination (Join-Path $Directory $name) -Force
+        }
+    }
+    if (Test-Path -LiteralPath $HelperLogPath -PathType Leaf) {
+        Copy-Item -LiteralPath $HelperLogPath -Destination (Join-Path $Directory 'helper.log') -Force
     }
 }
 
@@ -820,7 +848,8 @@ function Assert-PortsFree {
 function Start-IsolatedApp {
     param(
         [Parameter(Mandatory)]$Stage,
-        [Parameter(Mandatory)][string]$Label
+        [Parameter(Mandatory)][string]$Label,
+        [switch]$SeedTun
     )
     Assert-PortsFree
     $run = $RunDir
@@ -835,7 +864,12 @@ function Start-IsolatedApp {
     }
     $runFull = [IO.Path]::GetFullPath($run)
 
-    $output = & pwsh -NoProfile -File $VerifyScript launch -RunDir $runFull -Exe $Stage.Exe -SkipBuild 2>&1
+    $launchArgs = @(
+        '-NoProfile', '-File', $VerifyScript, 'launch',
+        '-RunDir', $runFull, '-Exe', $Stage.Exe, '-SkipBuild'
+    )
+    if ($SeedTun) { $launchArgs += '-SeedTun' }
+    $output = & pwsh @launchArgs 2>&1
     $code = $LASTEXITCODE
     $text = ($output | ForEach-Object { "$_" }) -join "`n"
     if ($code -ne 0) {
@@ -906,6 +940,15 @@ function Invoke-Cleanup {
             $errors += $_.Exception.Message
         }
     }
+    if ($script:HelperMovedFrom -and $script:HelperMovedTo) {
+        try {
+            if (Test-Path -LiteralPath $script:HelperMovedTo -PathType Leaf) {
+                Move-Item -LiteralPath $script:HelperMovedTo -Destination $script:HelperMovedFrom -Force
+            }
+        } catch {
+            $errors += "恢复 Helper 文件失败：$($_.Exception.Message)"
+        }
+    }
     if ($errors.Count -gt 0) {
         throw ($errors -join '；')
     }
@@ -935,6 +978,7 @@ function Invoke-SmokeCommand {
     $helperAfter = Save-HelperService -Path (Join-Path $artifacts 'helper-service-after.json')
     Save-UiProof -AppPid $run.AppPid -Directory $artifacts -Name 'smoke-after'
     $null = Wait-UiText -AppPid $run.AppPid -Texts @('重启内核', '运行概况') -TimeoutMs 5000
+    Copy-RunEvidence -Run $run -Directory $artifacts
 
     Stop-IsolatedApp -Run $run
     Yield-UiTurn
@@ -1082,6 +1126,7 @@ function Invoke-BaselineCommand {
 
     $failureText = Invoke-MissingHelperKernelCheck -Run $run -Stage $stage
     Copy-SettingsSnapshot -Run $run -Name 'settings-after-helper-removed.json'
+    Copy-RunEvidence -Run $run -Directory $artifacts
 
     Stop-IsolatedApp -Run $run
     Yield-UiTurn
@@ -1123,6 +1168,102 @@ function Invoke-BaselineCommand {
     Write-Host "BASELINE_JSON=$(Join-Path $artifacts 'baseline.json')"
 }
 
+function Invoke-ScenarioStartKernel {
+    param([Parameter(Mandatory)]$Run)
+    $null = Wait-UiText -AppPid $Run.AppPid -Texts @('启动内核') -TimeoutMs 5000
+    $selector = Find-UiSelector -AppPid $Run.AppPid -Name '启动内核'
+    if (-not $selector) { throw '找不到启动内核按钮。' }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Invoke-UiSelector -AppPid $Run.AppPid -Selector $selector
+    $versionRaw = Wait-KernelReady -TimeoutMs $StartTimeoutMs -Context 'scenario 内核'
+    $sw.Stop()
+    $startMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 1)
+    $null = Wait-UiText -AppPid $Run.AppPid -Texts @('重启内核', '运行概况') -TimeoutMs 5000
+    $configs = Save-KernelJson -Path '/configs' -Destination (Join-Path $Run.TunArtifactsDir 'api-configs.json')
+    Set-Content -LiteralPath (Join-Path $Run.TunArtifactsDir 'api-version.json') -Value $versionRaw -Encoding utf8
+    return [pscustomobject]@{
+        StartMs   = $startMs
+        Configs   = $configs
+        VersionRaw = $versionRaw
+    }
+}
+
+function Invoke-ScenarioCommand {
+    if (-not $Scenario) {
+        throw 'scenario 需要 launch-missing-helper 或 launch-broken-helper。'
+    }
+    Assert-Administrator
+    $stage = Resolve-Stage
+    $script:Stage = $stage
+    $initialService = Get-HelperService
+    if ($initialService.exists) {
+        throw "scenario 要求开始时不存在 $HelperServiceName；请使用干净的一次性环境。"
+    }
+
+    $run = Start-IsolatedApp -Stage $stage -Label $Scenario -SeedTun
+    $artifacts = $run.TunArtifactsDir
+    $null = Save-HelperService -Path (Join-Path $artifacts 'helper-service-before.json')
+    Save-UiProof -AppPid $run.AppPid -Directory $artifacts -Name '01-launch'
+    Copy-SettingsSnapshot -Run $run -Name 'settings-initial.json'
+
+    $helperInstalled = $false
+    if ($Scenario -eq 'launch-broken-helper') {
+        $null = Install-HelperForApp -Stage $stage -AppPid $run.AppPid -DataDir $run.DataDir
+        $helperInstalled = $true
+        $null = Stop-HelperService
+        $null = Save-HelperService -Path (Join-Path $artifacts 'helper-service-stopped.json')
+        $helperPath = Join-Path $stage.StageDir ([string]$stage.Meta.helperName)
+        if (-not (Test-Path -LiteralPath $helperPath -PathType Leaf)) {
+            throw "找不到暂存的 Helper 文件：$helperPath"
+        }
+        $script:HelperMovedFrom = $helperPath
+        $script:HelperMovedTo = "$helperPath.disabled"
+        if (Test-Path -LiteralPath $script:HelperMovedTo) {
+            throw "临时 Helper 文件已存在：$($script:HelperMovedTo)"
+        }
+        Move-Item -LiteralPath $helperPath -Destination $script:HelperMovedTo
+        $null = Save-HelperService -Path (Join-Path $artifacts 'helper-service-broken.json')
+    }
+
+    $result = Invoke-ScenarioStartKernel -Run $run
+    $settings = Get-Content -LiteralPath $run.SettingsPath -Raw | ConvertFrom-Json
+    $tunSaved = [bool]$settings.tun
+    $tunEnabled = Get-TunEnabled $result.Configs
+    $null = Save-Adapters -Path (Join-Path $artifacts 'adapters-after.json')
+    Save-UiProof -AppPid $run.AppPid -Directory $artifacts -Name '02-kernel-running'
+    Copy-SettingsSnapshot -Run $run -Name 'settings-after-start.json'
+    Copy-RunEvidence -Run $run -Directory $artifacts
+
+    $pass = $tunSaved -and ($tunEnabled -eq $false)
+    $scenarioResult = [ordered]@{
+        tool            = 'myhomo-tun-verify-scenario'
+        version         = $ToolVersion
+        scenario        = $Scenario
+        completedAt     = (Get-Date).ToString('o')
+        runDir          = $run.RunDir
+        exeSha256       = $run.ExeSha256
+        gitHead         = $run.GitHead
+        pass            = $pass
+        timings         = [ordered]@{ kernel_start_ms = $result.StartMs }
+        observations    = [ordered]@{
+            helperInstalledDuringScenario = $helperInstalled
+            savedTun                      = $tunSaved
+            effectiveTun                  = $tunEnabled
+            helperAfter                   = (Get-HelperService)
+        }
+        artifacts       = $artifacts
+    }
+    Write-JsonFile -Path (Join-Path $artifacts 'scenario.json') -Value $scenarioResult
+    Stop-IsolatedApp -Run $run
+    Yield-UiTurn
+
+    if (-not $pass) {
+        throw "场景 $Scenario 失败：savedTun=$tunSaved effectiveTun=$tunEnabled"
+    }
+    Write-Host "SCENARIO OK: $Scenario savedTun=$tunSaved effectiveTun=$tunEnabled kernel_start_ms=$($result.StartMs)"
+    Write-Host "SCENARIO_JSON=$(Join-Path $artifacts 'scenario.json')"
+}
+
 $exitCode = 0
 try {
     Assert-TunVerifyAllowed
@@ -1130,6 +1271,7 @@ try {
         'stage'    { Invoke-StageCommand }
         'smoke'    { Invoke-SmokeCommand }
         'baseline' { Invoke-BaselineCommand }
+        'scenario' { Invoke-ScenarioCommand }
     }
 } catch {
     [Console]::Error.WriteLine("FAIL: $($_.Exception.Message)")

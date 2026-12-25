@@ -120,11 +120,95 @@ pub fn stop_global() {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TunOwner {
+    Direct,
+    Helper,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TunFailure {
+    HelperMissing,
+    HelperOutdated,
+    HelperStartFailed(String),
+    PermissionMissing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LaunchPlatform {
+    Windows,
+    Linux,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LaunchPlan {
+    owner: TunOwner,
+    effective_tun: bool,
+    failure: Option<TunFailure>,
+}
+
+fn plan_launch(
+    platform: LaunchPlatform,
+    tun_wanted: bool,
+    probe: helper::HelperProbe,
+) -> LaunchPlan {
+    match platform {
+        LaunchPlatform::Windows => {
+            if probe.current {
+                LaunchPlan {
+                    owner: TunOwner::Helper,
+                    effective_tun: tun_wanted,
+                    failure: None,
+                }
+            } else {
+                let failure = tun_wanted.then(|| {
+                    if probe.ready {
+                        TunFailure::HelperOutdated
+                    } else {
+                        TunFailure::HelperMissing
+                    }
+                });
+                LaunchPlan {
+                    owner: TunOwner::Direct,
+                    effective_tun: false,
+                    failure,
+                }
+            }
+        }
+        LaunchPlatform::Linux => {
+            let effective_tun = tun_wanted && probe.ready;
+            LaunchPlan {
+                owner: TunOwner::Direct,
+                effective_tun,
+                failure: (tun_wanted && !probe.ready).then_some(TunFailure::PermissionMissing),
+            }
+        }
+    }
+}
+
+fn helper_start_failure(error: String) -> LaunchPlan {
+    LaunchPlan {
+        owner: TunOwner::Direct,
+        effective_tun: false,
+        failure: Some(TunFailure::HelperStartFailed(error)),
+    }
+}
+
+fn runtime_settings_for(settings: &Settings, effective_tun: bool) -> Settings {
+    let mut runtime = settings.clone();
+    runtime.tun = effective_tun;
+    runtime
+}
+
 pub enum CoreEvent {
     KernelStarted {
         version: String,
         pid: u32,
         warnings: Vec<String>,
+    },
+    TunState {
+        effective: bool,
+        failure: Option<TunFailure>,
     },
     KernelFailed {
         message: String,
@@ -391,6 +475,63 @@ impl Core {
         }
     }
 
+    fn spawn_direct(&self, exe: &Path, config_path: &Path, log_path: &Path) -> Result<u32, String> {
+        self.use_helper.store(false, Ordering::SeqCst);
+        let log = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(log_path)
+            .map_err(|e| format!("无法打开内核日志文件：{e}"))?;
+        let log_err = log
+            .try_clone()
+            .map_err(|e| format!("无法复制日志句柄：{e}"))?;
+        let mut cmd = Command::new(exe);
+        cmd.arg("run")
+            .arg("-d")
+            .arg(&self.data_dir)
+            .arg("-f")
+            .arg(config_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log))
+            .stderr(Stdio::from(log_err));
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::process::CommandExt;
+            // 应用退出或崩溃时内核随父进程一起终止，近似 Windows 的
+            // KILL_ON_JOB_CLOSE。
+            unsafe {
+                cmd.pre_exec(|| {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
+        #[cfg(target_os = "linux")]
+        let spawn_result = spawn_kernel_process(cmd);
+        #[cfg(not(target_os = "linux"))]
+        let spawn_result = cmd.spawn();
+        let child = spawn_result.map_err(|e| format!("启动 Concord 内核失败：{e}"))?;
+        let pid = child.id();
+        self.pid.store(pid, Ordering::SeqCst);
+        let job = attach_kill_on_close_job(&child);
+        if let Ok(mut slot) = self.kernel.lock() {
+            *slot = Some(child);
+        }
+        if let Ok(mut slot) = self.job.lock() {
+            *slot = job;
+        }
+        Ok(pid)
+    }
+
     fn run_start(
         self: &Arc<Self>,
         session: SessionToken,
@@ -412,7 +553,17 @@ impl Core {
                 return;
             }
         };
-        let config_path = match write_runtime_config(&self.data_dir, &settings, profile.as_ref()) {
+        let plan = plan_launch(
+            if cfg!(windows) {
+                LaunchPlatform::Windows
+            } else {
+                LaunchPlatform::Linux
+            },
+            settings.tun,
+            helper::probe(),
+        );
+        let mut runtime_settings = runtime_settings_for(&settings, plan.effective_tun);
+        let mut config_path = match write_runtime_config(&self.data_dir, &runtime_settings, profile.as_ref()) {
             Ok(path) => path,
             Err(e) => {
                 self.fail(e);
@@ -431,32 +582,9 @@ impl Core {
         };
         let log_path = self.data_dir.join("concord.log");
         let api = Api::new(settings.controller_port, &settings.secret);
-        let via_helper = {
-            #[cfg(windows)]
-            {
-                helper::probe().current
-            }
-            #[cfg(not(windows))]
-            {
-                false
-            }
-        };
-        if cfg!(windows) && settings.tun && !via_helper {
-            let message = if helper::is_ready() {
-                "Helper 服务与当前内核或应用不匹配：请在“设置 → 系统集成”更新 Helper 服务后重试。".into()
-            } else {
-                "TUN 模式需要 Helper 服务：请在“设置”页点击“安装并授权 Helper”，或先关闭 TUN 模式。".into()
-            };
-            self.fail(message);
-            return;
-        }
-        #[cfg(target_os = "linux")]
-        if settings.tun && !helper::is_ready() {
-            self.fail(
-                "TUN 模式需要内核权限：请在“设置 → 系统集成”点击“授权 TUN 权限”，或先关闭 TUN 模式。".into(),
-            );
-            return;
-        }
+        let mut via_helper = plan.owner == TunOwner::Helper;
+        let mut tun_effective = plan.effective_tun;
+        let mut tun_failure = plan.failure;
         let pid = if via_helper {
             self.use_helper.store(true, Ordering::SeqCst);
             match helper::start_kernel() {
@@ -466,81 +594,39 @@ impl Core {
                 }
                 Err(e) => {
                     self.use_helper.store(false, Ordering::SeqCst);
-                    self.fail(format!("通过 Helper 启动 Concord 失败：{e}"));
-                    return;
+                    let fallback = helper_start_failure(e);
+                    via_helper = false;
+                    tun_effective = fallback.effective_tun;
+                    tun_failure = fallback.failure;
+                    runtime_settings.tun = fallback.effective_tun;
+                    config_path = match write_runtime_config(
+                        &self.data_dir,
+                        &runtime_settings,
+                        profile.as_ref(),
+                    ) {
+                        Ok(path) => path,
+                        Err(e) => {
+                            self.fail(e);
+                            return;
+                        }
+                    };
+                    match self.spawn_direct(&exe, &config_path, &log_path) {
+                        Ok(pid) => pid,
+                        Err(e) => {
+                            self.fail(e);
+                            return;
+                        }
+                    }
                 }
             }
         } else {
-            self.use_helper.store(false, Ordering::SeqCst);
-            let log = match OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(true)
-                .open(&log_path)
-            {
-                Ok(file) => file,
+            match self.spawn_direct(&exe, &config_path, &log_path) {
+                Ok(pid) => pid,
                 Err(e) => {
-                    self.fail(format!("无法打开内核日志文件：{e}"));
+                    self.fail(e);
                     return;
                 }
-            };
-            let log_err = match log.try_clone() {
-                Ok(file) => file,
-                Err(e) => {
-                    self.fail(format!("无法复制日志句柄：{e}"));
-                    return;
-                }
-            };
-            let mut cmd = Command::new(&exe);
-            cmd.arg("run")
-                .arg("-d")
-                .arg(&self.data_dir)
-                .arg("-f")
-                .arg(&config_path)
-                .stdin(Stdio::null())
-                .stdout(Stdio::from(log))
-                .stderr(Stdio::from(log_err));
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                cmd.creation_flags(CREATE_NO_WINDOW);
             }
-            #[cfg(target_os = "linux")]
-            {
-                use std::os::unix::process::CommandExt;
-                // 应用退出或崩溃时内核随父进程一起终止，近似 Windows 的
-                // KILL_ON_JOB_CLOSE。
-                unsafe {
-                    cmd.pre_exec(|| {
-                        if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
-                            return Err(std::io::Error::last_os_error());
-                        }
-                        Ok(())
-                    });
-                }
-            }
-            #[cfg(target_os = "linux")]
-            let spawn_result = spawn_kernel_process(cmd);
-            #[cfg(not(target_os = "linux"))]
-            let spawn_result = cmd.spawn();
-            let child = match spawn_result {
-                Ok(child) => child,
-                Err(e) => {
-                    self.fail(format!("启动 Concord 内核失败：{e}"));
-                    return;
-                }
-            };
-            let pid = child.id();
-            self.pid.store(pid, Ordering::SeqCst);
-            let job = attach_kill_on_close_job(&child);
-            if let Ok(mut slot) = self.kernel.lock() {
-                *slot = Some(child);
-            }
-            if let Ok(mut slot) = self.job.lock() {
-                *slot = job;
-            }
-            pid
         };
 
         let mut version = None;
@@ -596,6 +682,10 @@ impl Core {
             version,
             pid,
             warnings,
+        });
+        self.emit(CoreEvent::TunState {
+            effective: tun_effective,
+            failure: tun_failure,
         });
         drop(guard);
 
@@ -983,5 +1073,82 @@ fn tail_text(path: &Path, max_bytes: usize) -> String {
         format!("…{}", chars[chars.len() - 600..].iter().collect::<String>())
     } else {
         compact
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn probe(ready: bool, current: bool) -> helper::HelperProbe {
+        helper::HelperProbe { ready, current }
+    }
+
+    #[test]
+    fn plan_launch_uses_helper_only_when_usable() {
+        let current = plan_launch(LaunchPlatform::Windows, true, probe(true, true));
+        assert_eq!(current.owner, TunOwner::Helper);
+        assert!(current.effective_tun);
+        assert_eq!(current.failure, None);
+
+        let off = plan_launch(LaunchPlatform::Windows, false, probe(true, true));
+        assert_eq!(off.owner, TunOwner::Helper);
+        assert!(!off.effective_tun);
+        assert_eq!(off.failure, None);
+    }
+
+    #[test]
+    fn plan_launch_starts_direct_when_helper_is_missing_or_outdated() {
+        let missing = plan_launch(LaunchPlatform::Windows, true, probe(false, false));
+        assert_eq!(missing.owner, TunOwner::Direct);
+        assert!(!missing.effective_tun);
+        assert_eq!(missing.failure, Some(TunFailure::HelperMissing));
+
+        let outdated = plan_launch(LaunchPlatform::Windows, true, probe(true, false));
+        assert_eq!(outdated.owner, TunOwner::Direct);
+        assert!(!outdated.effective_tun);
+        assert_eq!(outdated.failure, Some(TunFailure::HelperOutdated));
+
+        let tun_off = plan_launch(LaunchPlatform::Windows, false, probe(false, false));
+        assert_eq!(tun_off.owner, TunOwner::Direct);
+        assert!(!tun_off.effective_tun);
+        assert_eq!(tun_off.failure, None);
+    }
+
+    #[test]
+    fn plan_launch_requires_tun_permission_on_linux() {
+        let ready = plan_launch(LaunchPlatform::Linux, true, probe(true, true));
+        assert_eq!(ready.owner, TunOwner::Direct);
+        assert!(ready.effective_tun);
+        assert_eq!(ready.failure, None);
+
+        let missing = plan_launch(LaunchPlatform::Linux, true, probe(false, false));
+        assert_eq!(missing.owner, TunOwner::Direct);
+        assert!(!missing.effective_tun);
+        assert_eq!(missing.failure, Some(TunFailure::PermissionMissing));
+    }
+
+    #[test]
+    fn helper_start_failure_falls_back_to_direct_without_tun() {
+        let fallback = helper_start_failure("service failed".into());
+        assert_eq!(fallback.owner, TunOwner::Direct);
+        assert!(!fallback.effective_tun);
+        assert_eq!(
+            fallback.failure,
+            Some(TunFailure::HelperStartFailed("service failed".into()))
+        );
+    }
+
+    #[test]
+    fn runtime_settings_override_only_tun() {
+        let settings = Settings {
+            tun: true,
+            mixed_port: 43210,
+            ..Default::default()
+        };
+        let runtime = runtime_settings_for(&settings, false);
+        assert!(!runtime.tun);
+        assert_eq!(runtime.mixed_port, 43210);
+        assert!(settings.tun);
     }
 }

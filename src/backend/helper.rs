@@ -43,11 +43,6 @@ pub fn try_run_cli() -> Option<i32> {
     imp::try_run_cli()
 }
 
-/// 检查已安装的 Helper 服务是否可用（运行中或已注册可按需启动）。
-pub fn is_ready() -> bool {
-    probe().ready
-}
-
 /// 探测已安装 Helper 的就绪与版本匹配状态：优先 ping 命名管道，服务按需
 /// 停止时回退到服务注册信息校验。
 pub fn probe() -> HelperProbe {

@@ -23,6 +23,12 @@ pub struct VersionInfo {
 
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
+pub struct TunConfig {
+    pub enable: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
 pub struct Configs {
     #[serde(rename = "mixed-port")]
     pub mixed_port: u16,
@@ -31,6 +37,7 @@ pub struct Configs {
     pub log_level: String,
     #[serde(rename = "allow-lan")]
     pub allow_lan: bool,
+    pub tun: TunConfig,
 }
 
 #[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
@@ -429,5 +436,22 @@ impl Api {
             .send()
             .map_err(|e| format!("连接日志流失败：{e}"))?;
         Self::check(resp)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn configs_parses_tun_enable() {
+        let configs: Configs = serde_json::from_str(
+            r#"{"mixed-port":7890,"mode":"rule","tun":{"enable":true,"auto-route":true}}"#,
+        )
+        .unwrap();
+        assert!(configs.tun.enable);
+
+        let disabled: Configs = serde_json::from_str(r#"{"tun":{"enable":false}}"#).unwrap();
+        assert!(!disabled.tun.enable);
     }
 }

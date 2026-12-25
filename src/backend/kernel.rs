@@ -120,8 +120,9 @@ pub fn stop_global() {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TunOwner {
+    #[default]
     Direct,
     Helper,
 }
@@ -131,7 +132,68 @@ pub enum TunFailure {
     HelperMissing,
     HelperOutdated,
     HelperStartFailed(String),
+    HelperAuthFailed(String),
     PermissionMissing,
+    KernelRejected(String),
+    Runtime(String),
+    Timeout,
+}
+
+impl TunFailure {
+    pub fn reason(&self) -> String {
+        match self {
+            TunFailure::HelperMissing => "Helper 服务未安装或未授权".into(),
+            TunFailure::HelperOutdated => "Helper 服务版本过旧，需要更新".into(),
+            TunFailure::HelperStartFailed(error) => format!("Helper 服务启动失败：{error}"),
+            TunFailure::HelperAuthFailed(error) => format!("Helper 授权失败：{error}"),
+            TunFailure::PermissionMissing => "缺少 TUN 权限，请先授权".into(),
+            TunFailure::KernelRejected(error) => format!("内核拒绝启用 TUN：{error}"),
+            TunFailure::Runtime(error) => format!("内核未能创建 TUN：{error}"),
+            TunFailure::Timeout => "等待 TUN 就绪超时".into(),
+        }
+    }
+
+    /// 可由 Helper 授权流程修复的失败返回对应操作文案。
+    pub fn helper_action_label(&self) -> Option<&'static str> {
+        match self {
+            TunFailure::HelperMissing | TunFailure::HelperAuthFailed(_) => Some("安装并授权"),
+            TunFailure::HelperOutdated | TunFailure::HelperStartFailed(_) => Some("更新 Helper"),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TunRuntime {
+    pub wanted: bool,
+    pub effective: bool,
+    pub pending: Option<bool>,
+    pub owner: TunOwner,
+    pub failure: Option<TunFailure>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TunLogEvent {
+    Success,
+    Failure(String),
+}
+
+const TUN_LISTENING_MARKER: &str = "Tun adapter listening at:";
+const TUN_ERROR_MARKER: &str = "Start TUN listening error:";
+const TUN_UNKNOWN_REASON: &str = "内核未提供 TUN 失败详情";
+
+fn parse_tun_log(payload: &str) -> Option<TunLogEvent> {
+    if let Some(index) = payload.find(TUN_ERROR_MARKER) {
+        let reason = payload[index + TUN_ERROR_MARKER.len()..].trim();
+        return Some(TunLogEvent::Failure(if reason.is_empty() {
+            TUN_UNKNOWN_REASON.into()
+        } else {
+            reason.to_string()
+        }));
+    }
+    payload
+        .contains(TUN_LISTENING_MARKER)
+        .then_some(TunLogEvent::Success)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,8 +269,7 @@ pub enum CoreEvent {
         warnings: Vec<String>,
     },
     TunState {
-        effective: bool,
-        failure: Option<TunFailure>,
+        state: TunRuntime,
     },
     KernelFailed {
         message: String,
@@ -360,6 +421,7 @@ pub struct Core {
     job: Mutex<Option<JobHandle>>,
     op_lock: Mutex<()>,
     use_helper: AtomicBool,
+    tun: Mutex<TunRuntime>,
     /// 连接页自动轮询 `/connections` 的间隔（毫秒）；0 表示暂停自动轮询。
     conns_interval_ms: AtomicU64,
     pub pid: AtomicU32,
@@ -376,6 +438,7 @@ impl Core {
             job: Mutex::new(None),
             op_lock: Mutex::new(()),
             use_helper: AtomicBool::new(false),
+            tun: Mutex::new(TunRuntime::default()),
             conns_interval_ms: AtomicU64::new(1500),
             pid: AtomicU32::new(0),
         });
@@ -391,6 +454,54 @@ impl Core {
 
     pub fn emit(&self, event: CoreEvent) {
         send_event(&self.events, event);
+    }
+
+    fn set_tun_state(&self, state: TunRuntime) {
+        if let Ok(mut slot) = self.tun.lock() {
+            *slot = state.clone();
+        }
+        self.emit(CoreEvent::TunState { state });
+    }
+
+    fn disable_tun_best_effort(api: &Api) {
+        let _ = api.patch_configs(serde_json::json!({ "tun": { "enable": false } }));
+    }
+
+    fn handle_tun_log(&self, session: SessionToken, api: &Api, event: TunLogEvent) {
+        if !self.session.is_active(session) {
+            return;
+        }
+        let next = {
+            let mut slot = self.tun.lock().unwrap_or_else(|e| e.into_inner());
+            match event {
+                TunLogEvent::Success => {
+                    if !(slot.effective || slot.pending == Some(true)) {
+                        return;
+                    }
+                    slot.effective = true;
+                    slot.pending = None;
+                    slot.failure = None;
+                    Some(slot.clone())
+                }
+                TunLogEvent::Failure(reason) => {
+                    if !(slot.effective || slot.pending == Some(true)) {
+                        return;
+                    }
+                    slot.effective = false;
+                    slot.pending = None;
+                    slot.failure = Some(TunFailure::Runtime(reason));
+                    Some(slot.clone())
+                }
+            }
+        };
+        let Some(state) = next else { return };
+        let failed = !state.effective && state.failure.is_some();
+        if self.session.is_active(session) {
+            self.emit(CoreEvent::TunState { state });
+        }
+        if failed && self.session.is_active(session) {
+            Self::disable_tun_best_effort(api);
+        }
     }
 
     /// 调整连接轮询间隔；已有监控线程会在下一个检查点按新间隔生效。
@@ -678,15 +789,41 @@ impl Core {
         if let Ok(mut slot) = self.api.write() {
             *slot = Some(api.clone());
         }
+        let mut tun_state = TunRuntime {
+            wanted: settings.tun,
+            effective: tun_effective,
+            pending: None,
+            owner: if via_helper {
+                TunOwner::Helper
+            } else {
+                TunOwner::Direct
+            },
+            failure: tun_failure,
+        };
+        let mut runtime_tun_failed = false;
+        if tun_state.effective {
+            match last_tun_log(&log_path) {
+                Some(TunLogEvent::Success) => {}
+                Some(TunLogEvent::Failure(reason)) => {
+                    tun_state.effective = false;
+                    tun_state.failure = Some(TunFailure::Runtime(reason));
+                    runtime_tun_failed = true;
+                }
+                None => {}
+            }
+        }
+        if let Ok(mut slot) = self.tun.lock() {
+            *slot = tun_state.clone();
+        }
         self.emit(CoreEvent::KernelStarted {
             version,
             pid,
             warnings,
         });
-        self.emit(CoreEvent::TunState {
-            effective: tun_effective,
-            failure: tun_failure,
-        });
+        self.emit(CoreEvent::TunState { state: tun_state });
+        if runtime_tun_failed {
+            Self::disable_tun_best_effort(&api);
+        }
         drop(guard);
 
         spawn_logs(self.clone(), session, api.clone());
@@ -702,6 +839,12 @@ impl Core {
             *api = None;
         }
         self.pid.store(0, Ordering::SeqCst);
+        if let Ok(mut slot) = self.tun.lock() {
+            slot.effective = false;
+            slot.pending = None;
+            slot.failure = None;
+            slot.owner = TunOwner::Direct;
+        }
         self.emit(CoreEvent::KernelStopped {
             message: String::new(),
         });
@@ -724,6 +867,9 @@ fn spawn_logs(core: Arc<Core>, session: SessionToken, api: Api) {
                         continue;
                     }
                     if let Ok(entry) = serde_json::from_str::<LogEntry>(line) {
+                        if let Some(event) = parse_tun_log(&entry.payload) {
+                            core.handle_tun_log(session, &api, event);
+                        }
                         core.emit(CoreEvent::Log(entry));
                     }
                 }
@@ -1053,7 +1199,7 @@ pub fn validate_config_text(data_dir: &Path, text: &str) -> Result<Vec<String>, 
     result
 }
 
-fn tail_text(path: &Path, max_bytes: usize) -> String {
+fn read_tail_text(path: &Path, max_bytes: usize) -> String {
     let Ok(mut file) = fs::File::open(path) else {
         return String::new();
     };
@@ -1066,7 +1212,18 @@ fn tail_text(path: &Path, max_bytes: usize) -> String {
     }
     let mut buf = Vec::new();
     let _ = file.read_to_end(&mut buf);
-    let text = String::from_utf8_lossy(&buf);
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+fn last_tun_log(path: &Path) -> Option<TunLogEvent> {
+    read_tail_text(path, 4096)
+        .lines()
+        .filter_map(parse_tun_log)
+        .last()
+}
+
+fn tail_text(path: &Path, max_bytes: usize) -> String {
+    let text = read_tail_text(path, max_bytes);
     let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let chars: Vec<char> = compact.chars().collect();
     if chars.len() > 600 {
@@ -1150,5 +1307,31 @@ mod tests {
         assert!(!runtime.tun);
         assert_eq!(runtime.mixed_port, 43210);
         assert!(settings.tun);
+    }
+
+    #[test]
+    fn parse_tun_log_recognizes_real_concord_lines() {
+        assert_eq!(
+            parse_tun_log("[TUN] Tun adapter listening at: 127.0.0.1"),
+            Some(TunLogEvent::Success)
+        );
+        assert_eq!(
+            parse_tun_log(
+                "[ERROR] Start TUN listening error: tun start failed at tun device: 拒绝访问。 (os error 5)"
+            ),
+            Some(TunLogEvent::Failure(
+                "tun start failed at tun device: 拒绝访问。 (os error 5)".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn parse_tun_log_handles_empty_reason_and_unrelated_errors() {
+        assert_eq!(
+            parse_tun_log("[ERROR] Start TUN listening error:   "),
+            Some(TunLogEvent::Failure(TUN_UNKNOWN_REASON.into()))
+        );
+        assert_eq!(parse_tun_log("[ERROR] failed to load config: bad yaml"), None);
+        assert_eq!(parse_tun_log("normal log line"), None);
     }
 }

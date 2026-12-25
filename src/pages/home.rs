@@ -60,6 +60,18 @@ impl Myhomo {
                     .into_any_element(),
             );
         }
+        if self.kernel_running {
+            if let Some(failure) = &self.tun.failure {
+                els.push(
+                    notice_banner(
+                        "home-tun-failure",
+                        NoticeKind::Danger,
+                        format!("TUN 模式本次运行未生效：{}", failure.reason()),
+                    )
+                    .into_any_element(),
+                );
+            }
+        }
         if self.kernel_running && self.proxies_loaded {
             els.push(
                 section("运行概况")

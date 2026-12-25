@@ -30,7 +30,7 @@ use crate::backend::config::{
 use crate::backend::file_dialog;
 use crate::backend::helper;
 use crate::backend::hotkeys;
-use crate::backend::kernel::{Core, CoreEvent, TunFailure, send_event, validate_config_text};
+use crate::backend::kernel::{Core, CoreEvent, TunFailure, TunRuntime, send_event, validate_config_text};
 use crate::backend::system_proxy;
 use crate::backend::update::{self, UpdateInfo};
 use crate::backend::usage::{self, TrafficUsage, load_usage, save_usage};
@@ -504,9 +504,8 @@ pub struct Myhomo {
     /// 已安装的 Helper 能响应，但其构建标识与当前应用不同，需要更新。
     pub(crate) helper_outdated: bool,
     pub(crate) helper_busy: bool,
-    /// 当前内核会话实际生效的 TUN 状态，不代表持久化的 `settings.tun`。
-    pub(crate) tun_effective: bool,
-    pub(crate) tun_failure: Option<TunFailure>,
+    /// 当前内核会话的 TUN 运行态；`wanted` 镜像持久化的 `settings.tun`。
+    pub(crate) tun: TunRuntime,
 
     pub(crate) update_state: UpdateState,
     /// 本次检查是否由用户手动触发；自动检查失败不弹提示条。
@@ -873,6 +872,7 @@ impl Myhomo {
 
         let touch_hook = crate::backend::touch::attach(window, cx);
         let helper_probe = helper::probe();
+        let tun_wanted = settings.tun;
         let log_filter = LogFilter::new(LogFilterSpec {
             query: String::new(),
             hide_query: settings.log_hide_regex.clone(),
@@ -985,8 +985,10 @@ impl Myhomo {
             helper_ready: helper_probe.ready,
             helper_outdated: helper_probe.ready && !helper_probe.current,
             helper_busy: false,
-            tun_effective: false,
-            tun_failure: None,
+            tun: TunRuntime {
+                wanted: tun_wanted,
+                ..Default::default()
+            },
             update_state: UpdateState::Idle,
             update_manual: false,
             proxies: HashMap::new(),
@@ -1533,14 +1535,9 @@ impl Myhomo {
             let label = helper_label();
             if enable_tun {
                 self.settings.tun = true;
+                self.tun.wanted = true;
                 self.persist_settings();
-                if self.kernel_running {
-                    self.show_snackbar(format!(
-                        "{label}已就绪，TUN 模式已开启，重启内核后生效"
-                    ));
-                } else {
-                    self.show_snackbar(format!("{label}已就绪，TUN 模式已开启"));
-                }
+                self.show_snackbar(format!("{label}已就绪，TUN 模式已开启"));
             } else {
                 self.show_snackbar(format!("{label}已就绪"));
             }
@@ -3311,35 +3308,58 @@ impl Myhomo {
         );
     }
 
+    fn tun_preflight_failure(&mut self) -> Option<TunFailure> {
+        let probe = helper::probe();
+        self.helper_ready = probe.ready;
+        self.helper_outdated = probe.ready && !probe.current;
+        if cfg!(windows) {
+            if probe.current {
+                None
+            } else if probe.ready {
+                Some(TunFailure::HelperOutdated)
+            } else {
+                Some(TunFailure::HelperMissing)
+            }
+        } else if cfg!(target_os = "linux") {
+            (!probe.ready).then_some(TunFailure::PermissionMissing)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn set_tun(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.settings.tun == on {
             return;
         }
-        if on && cfg!(windows) {
-            let probe = helper::probe();
-            self.helper_ready = probe.ready;
-            self.helper_outdated = probe.ready && !probe.current;
-            if !probe.ready {
-                self.show_snackbar("请先安装并授权 Helper 服务");
-                return;
-            }
-            if !probe.current {
-                self.install_helper(true, cx);
-                return;
-            }
-        }
-        #[cfg(target_os = "linux")]
-        if on {
-            let probe = helper::probe();
-            self.helper_ready = probe.ready;
-            self.helper_outdated = probe.ready && !probe.current;
-            if !probe.ready {
-                self.show_snackbar("请先授权 TUN 权限");
-                return;
-            }
-        }
         self.settings.tun = on;
+        self.tun.wanted = on;
         self.restart_required_setting();
+        if !on {
+            self.tun.pending = None;
+            self.tun.failure = None;
+        } else if self.kernel_running {
+            if let Some(failure) = self.tun_preflight_failure() {
+                self.tun.effective = false;
+                self.tun.failure = Some(failure);
+            } else {
+                self.tun.failure = None;
+            }
+        } else {
+            self.tun.failure = None;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn retry_tun(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.tun {
+            return;
+        }
+        if self.kernel_running {
+            self.restart_kernel();
+        } else {
+            self.start_kernel();
+        }
+        cx.notify();
     }
 
     pub(crate) fn set_system_proxy(&mut self, on: bool) {
@@ -4041,16 +4061,25 @@ impl Myhomo {
                 }
                 self.refresh_all();
             }
-            CoreEvent::TunState { effective, failure } => {
-                self.tun_effective = effective;
-                self.tun_failure = failure;
+            CoreEvent::TunState { mut state } => {
+                state.wanted = self.settings.tun;
+                let failure_changed = state.failure != self.tun.failure;
+                let reason = state.failure.as_ref().map(TunFailure::reason);
+                self.tun = state;
+                if failure_changed {
+                    if let Some(reason) = reason {
+                        self.show_snackbar(format!("TUN 模式本次运行未生效：{reason}"));
+                    }
+                }
             }
             CoreEvent::KernelFailed { message } => {
                 self.kernel_running = false;
                 self.kernel_starting = false;
                 self.kernel_pid = 0;
-                self.tun_effective = false;
-                self.tun_failure = None;
+                self.tun = TunRuntime {
+                    wanted: self.settings.tun,
+                    ..Default::default()
+                };
                 self.kernel_message = Some(message.clone());
                 self.proxies.clear();
                 self.rules.clear();
@@ -4072,8 +4101,10 @@ impl Myhomo {
                 self.kernel_running = false;
                 self.kernel_starting = false;
                 self.kernel_pid = 0;
-                self.tun_effective = false;
-                self.tun_failure = None;
+                self.tun = TunRuntime {
+                    wanted: self.settings.tun,
+                    ..Default::default()
+                };
                 self.proxies.clear();
                 self.rules.clear();
                 self.proxies_loaded = false;
@@ -4112,17 +4143,14 @@ impl Myhomo {
                     let label = helper_label();
                     if enable_tun {
                         self.settings.tun = true;
+                        self.tun.wanted = true;
                         self.persist_settings();
                         let message = if updated {
                             format!("{label}已更新，TUN 模式已开启")
                         } else {
                             format!("{label}已就绪，TUN 模式已开启")
                         };
-                        if self.kernel_running {
-                            self.show_snackbar(format!("{message}，重启内核后生效"));
-                        } else {
-                            self.show_snackbar(message);
-                        }
+                        self.show_snackbar(message);
                     } else {
                         self.show_snackbar(if updated {
                             format!("{label}已更新到当前版本")
@@ -4131,12 +4159,11 @@ impl Myhomo {
                         });
                     }
                 } else {
-                    if enable_tun {
-                        self.settings.tun = false;
-                        self.persist_settings();
-                    }
                     let text = message.unwrap_or_else(|| "更新后版本仍不匹配".into());
-                    if !updated || enable_tun {
+                    if enable_tun {
+                        self.tun.failure = Some(TunFailure::HelperAuthFailed(text.clone()));
+                        self.tun.pending = None;
+                    } else if !updated {
                         self.kernel_message = Some(format!("{}不可用：{text}", helper_label()));
                     }
                     self.show_snackbar(format!("授权失败：{}", truncate(&text, 120)));

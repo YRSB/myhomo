@@ -53,76 +53,83 @@ live on their own panes.
 Preconditions:
 
 - A baseline instance launched by `verify-myhomo.ps1 launch` and passing
-  `doctor`; `PID` and `run.json` are loaded as in `README.md`.
+  `doctor`; `$AppPid` and `run.json` are loaded as in `README.md`.
+- Read guest appdata through `capture`; `settings.json`, `runtime.yaml`, and
+  `concord.log` below are guest `%APPDATA%\myhomo` files captured to host
+  `artifacts\`.
 - The initial seed has `follow_system=false`, `dark=false`, `theme=0`,
   `pure_black=false`, `editor_line_wrap=true`, `editor_font_size="standard"`.
 - For any journey that starts a kernel, first read the kernel-start gotchas.
 
-- **Open Settings and 外观与编辑.** Run `winapp ui invoke "设置" -a $AppPid`, then
-  `winapp ui wait-for "外观与编辑" -a $AppPid --timeout 5000`. Click the pane with
-  `winapp ui click "外观与编辑" -a $AppPid`; `winapp ui inspect -a $AppPid --interactive`
-  shows 跟随系统/浅色/深色, 纯黑模式, the 强调色 trigger (default `Baseline`),
+- **Open Settings and 外观与编辑.** If `展开导航栏` is present, run
+  `winapp ui invoke "展开导航栏" --on sandbox -a $AppPid`. Then run
+  `winapp ui invoke "设置" --on sandbox -a $AppPid`, and
+  `winapp ui wait-for "外观与编辑" --on sandbox -a $AppPid --timeout 5000`. Click the pane with
+  `winapp ui click "外观与编辑" --on sandbox -a $AppPid`; if the host desktop is
+  locked, use `winapp ui send-keys enter --target "外观与编辑" --on sandbox -a $AppPid`.
+  `winapp ui inspect --on sandbox -a $AppPid --interactive` shows
+  跟随系统/浅色/深色, 纯黑模式, the 强调色 trigger (default `Baseline`),
   自动换行 and 小/标准/大/超大.
-- **Choose 深色.** Snapshot `<runDir>\appdata\myhomo\settings.json` to
-  `artifacts\settings-before.json`, then run
-  `winapp ui invoke "深色" -a $AppPid`. Wait until `settings.json` contains
-  `"dark": true` and `"follow_system": false`; the window repaints dark and a
-  screenshot under `artifacts\` shows the dark theme with 深色 selected.
-- **Choose 浅色 or 跟随系统.** Run `winapp ui invoke "浅色" -a $AppPid` and wait
+- **Choose 深色.** Capture the guest settings before the action:
+  `pwsh -NoProfile -File .agents/skills/verify-myhomo/scripts/verify-myhomo.ps1 capture -RunDir <runDir> -File settings.json -Out settings-before.json`,
+  then run `winapp ui invoke "深色" --on sandbox -a $AppPid`. Capture the after
+  state to `artifacts\settings-after.json` once `"dark": true` and
+  `"follow_system": false` appear; the window repaints dark and a screenshot
+  under `artifacts\` shows the dark theme with 深色 selected.
+- **Choose 浅色 or 跟随系统.** Run `winapp ui invoke "浅色" --on sandbox -a $AppPid` and wait
   for `"dark": false, "follow_system": false`; then
-  `winapp ui invoke "跟随系统" -a $AppPid` and wait for
+  `winapp ui invoke "跟随系统" --on sandbox -a $AppPid` and wait for
   `"follow_system": true`.
 - **Toggle 纯黑模式.** First select 深色, then run
-  `winapp ui invoke "纯黑模式" -a $AppPid`; `settings.json` flips
+  `winapp ui invoke "纯黑模式" --on sandbox -a $AppPid`; `settings.json` flips
   `pure_black` and the dark background changes to pure black. Invoke it again
   to restore.
-- **Toggle 自动换行.** Run `winapp ui invoke "自动换行" -a $AppPid`; wait for
+- **Toggle 自动换行.** Run `winapp ui invoke "自动换行" --on sandbox -a $AppPid`; wait for
   `editor_line_wrap` to flip in `settings.json` (`true` → `false`).
-- **Pick 编辑器字号.** Run `winapp ui invoke "大" -a $AppPid`; wait for
+- **Pick 编辑器字号.** Run `winapp ui invoke "大" --on sandbox -a $AppPid`; wait for
   `"editor_font_size": "large"` in `settings.json`. The radio labels map to
   `小`/`标准`/`大`/`超大` and stored values `small`/`standard`/`large`/`xlarge`.
-- **Open the theme menu.** Run `winapp ui click "Baseline" -a $AppPid` (the
-  current theme label); `winapp ui inspect -a $AppPid --interactive` shows a
+- **Open the theme menu.** Run `winapp ui click "Baseline" --on sandbox -a $AppPid` (the
+  current theme label); `winapp ui inspect --on sandbox -a $AppPid --interactive` shows a
   `Menu` with items including `Monochrome`, `Neutral`, `Ocean`, `Baseline`
-  and `Rainbow`. Choose one with `winapp ui invoke "Ocean" -a $AppPid` (fall back
+  and `Rainbow`. Choose one with `winapp ui invoke "Ocean" --on sandbox -a $AppPid` (fall back
   to `click` if the item has no invoke pattern) and verify `settings.theme`
   changes and the trigger label updates. Press `esc` to close the menu without
   choosing if it stays open.
-- **Open kernel dialogs.** Click `winapp ui click "内核" -a $AppPid`; verify the
+- **Open kernel dialogs.** Click `winapp ui click "内核" --on sandbox -a $AppPid`; verify the
   UIA tree shows `运行状态`, `启动`, `重启`, `端口与密钥`, 允许局域网连接,
   the kernel options and 出站接口模式/出站接口名 with 保存. Click
-  `winapp ui click "编辑端口与密钥" -a $AppPid`: the dialog shows
+  `winapp ui click "编辑端口与密钥" --on sandbox -a $AppPid`: the dialog shows
   three value-only `Edit` controls carrying the current mixed port, controller
   port and secret (seed values `38910`, `38911`, `verify-secret`) plus `取消`
   and `保存`. Click `取消` to close without writing. On the `网络与测速`
   pane, `编辑测速设置` opens a dialog with two value-only edits (test URL and
   timeout milliseconds) and the same buttons.
-- **Open the other panes.** `winapp ui click "系统集成" -a $AppPid` shows 系统代理
+- **Open the other panes.** `winapp ui click "系统集成" --on sandbox -a $AppPid` shows 系统代理
   `[off]`, 排除域名 edit, 保存, TUN 模式 `[off]` with Helper status buttons
   (`更新`/`卸载` when installed), 严格路由, 拥塞控制, MTU, UDP 超时（秒）,
-  路由地址， 排除路由地址 and 保存. `winapp ui click "DNS" -a $AppPid` shows
+  路由地址， 排除路由地址 and 保存. `winapp ui click "DNS" --on sandbox -a $AppPid` shows
   启用 DNS 覆盖 `[off]`, DNS 模式 (`Fake-IP` initially), the nameserver,
   fallback, proxy nameserver, Fake-IP range/filter edits, 保存 DNS 覆盖,
   Hosts 覆写 edit with 保存 Hosts, 追加系统 DNS, and DNS 劫持 edit with 保存.
-  `winapp ui click "网络与测速" -a $AppPid` shows 测速链接, 延迟测试超时,
-  User-Agent edit with 保存 and 校验 TLS 证书. `winapp ui click "启动与窗口" -a $AppPid`
+  `winapp ui click "网络与测速" --on sandbox -a $AppPid` shows 测速链接, 延迟测试超时,
+  User-Agent edit with 保存 and 校验 TLS 证书. `winapp ui click "启动与窗口" --on sandbox -a $AppPid`
   shows 启动应用时自动启动内核 `[off]`, 开机自启动, 静默启动 and
-  关闭按钮最小化到托盘 `[off]`. `winapp ui click "流量统计" -a $AppPid` shows
-  记录流量统计 and 仅统计代理流量. `winapp ui click "快捷键" -a $AppPid` shows
+  关闭按钮最小化到托盘 `[off]`. `winapp ui click "流量统计" --on sandbox -a $AppPid` shows
+  记录流量统计 and 仅统计代理流量. `winapp ui click "快捷键" --on sandbox -a $AppPid` shows
   启用全局快捷键 `[off]`, the action bindings and 恢复默认快捷键.
-  `winapp ui click "关于更新与备份" -a $AppPid` shows 打开数据目录, 检查更新,
+  `winapp ui click "关于更新与备份" --on sandbox -a $AppPid` shows 打开数据目录, 检查更新,
   启动时检查更新 `[off]`, 导出备份 and 导入备份.
-- **Start/stop the kernel (only after preconditions).** Confirm ports
-  `38910`/`38911` are free
-  (`Get-NetTCPConnection -LocalPort 38910,38911 -State Listen` is empty) and
-  that a Helper service, if present, is not current (see Gotchas): the
-  `系统集成` pane must show `需更新`, not `已就绪`. On
-  the `内核` pane click `winapp ui click "启动" -a $AppPid`; wait for the status
-  text `内核运行中`. Verify with `Get-CimInstance Win32_Process` that a
-  `concord*` child exists under `$AppPid` and that
-  `<runDir>\appdata\myhomo\runtime.yaml` and `concord.log` exist. Click
-  `winapp ui click "停止" -a $AppPid`; wait for `内核已停止` and confirm the child
-  process is gone.
+- **Start/stop the kernel (only after preconditions).** In the guest, confirm
+  ports `38910`/`38911` are free (`winapp target exec sandbox -- netstat.exe -ano`
+  has no listener on those ports) and that a Helper service, if present, is
+  not current (see Gotchas): the `系统集成` pane must show `需更新`, not
+  `已就绪`. On the `内核` pane click `winapp ui click "启动" --on sandbox -a $AppPid`;
+  wait for the status text `内核运行中`. Verify inside the guest that a
+  `concord*` child runs under `$AppPid` (guest `Win32_Process`
+  `ParentProcessId=$AppPid`) and that `runtime.yaml` and `concord.log` exist
+  via `capture`. Click `winapp ui click "停止" --on sandbox -a $AppPid`; wait for
+  `内核已停止` and confirm the child process is gone in the guest.
 
 ## Gotchas
 
@@ -146,16 +153,17 @@ Preconditions:
   smoke run: they write real registry/system proxy/TUN/autostart state, need
   UAC, touch the network, or open native file dialogs. Test them only with a
   journey that states how it restores the OS and verifies the side effect.
-- `自动启动内核` in UI settings is a saved preference; if toggled on in the
-  temp data directory, a relaunch of that same run directory would start a
-  kernel. The helper's seed file is restored only on a fresh run.
+- `自动启动内核` in UI settings is a saved preference in guest appdata; a new
+  `launch` replaces guest appdata from the seed, but toggling it on during a
+  run makes any app restart in that guest start a kernel. Re-enable only with
+  intent.
 - Starting a kernel writes `runtime.yaml` and may extract the debug fallback
-  kernel to `<runDir>\appdata\myhomo\bin`; the seed ports keep it away from the
-  user's real kernel on 7890/19090. Never start it while the Helper is
+  kernel to guest `%APPDATA%\myhomo\bin`; the seed ports keep it away from the
+  host's real kernel on 7890/19090. Never start it while the Helper is
   current (`系统集成` shows `已就绪`): `run_start` then routes the kernel
   through the real service. When the pane shows `需更新` instead, the probe
   is ready-but-not-current and the kernel starts as a direct child in the
-  isolated data dir; confirm the seeded ports are free, TUN stays off, and
-  the `concord` child's parent is the isolated PID before driving further.
+  guest scratch data dir; confirm the seeded ports are free, TUN stays off, and
+  the `concord` child's parent is `$AppPid` in the guest before driving further.
 - Window geometry fields in `settings.json` change on close and during runs;
   diff only the fields owned by the journey.

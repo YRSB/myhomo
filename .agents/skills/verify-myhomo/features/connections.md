@@ -43,38 +43,40 @@ refresh cadence and exclude rules.
 Preconditions:
 
 - Baseline instance launched and doctor passed.
+- Read guest settings through `capture`; `settings.json` below is the captured
+  guest copy.
 - Live connection/search/sort proofs require a running isolated kernel and at
   least one active connection; complete kernel-start preconditions from
   `settings.md` first. Without a kernel, control presence and persisted
   settings are still checkable.
 
-- **Open Connections.** Run `winapp ui invoke "连接" -a $AppPid` and
-  `winapp ui wait-for "连接设置" -a $AppPid --timeout 5000`. Inspect with
-  `winapp ui inspect -a $AppPid --interactive`: the tree shows the search edit
+- **Open Connections.** Run `winapp ui invoke "连接" --on sandbox -a $AppPid` and
+  `winapp ui wait-for "连接设置" --on sandbox -a $AppPid --timeout 5000`. Inspect with
+  `winapp ui inspect --on sandbox -a $AppPid --interactive`: the tree shows the search edit
   `搜索目标、进程、规则或节点`, `排序：开始时间`, `切换排序方向`,
   `连接设置` `[off]` and `关闭全部` `[disabled]` with no kernel.
-- **Open 连接设置.** Run `winapp ui invoke "连接设置" -a $AppPid`; wait for
-  `winapp ui wait-for "刷新频率" -a $AppPid --timeout 5000`. Inspect shows the
+- **Open 连接设置.** Run `winapp ui invoke "连接设置" --on sandbox -a $AppPid`; wait for
+  `winapp ui wait-for "刷新频率" --on sandbox -a $AppPid --timeout 5000`. Inspect shows the
   `刷新频率` combo (`1.5 秒` initially), `排除连接` `[off]`, `排除规则` edit,
   and `清空 DNS 缓存`/`清空 Fake-IP` `[disabled]` when no kernel runs.
-- **Persist exclusion.** Toggle `winapp ui invoke "排除连接" -a $AppPid`; wait for
+- **Persist exclusion.** Toggle `winapp ui invoke "排除连接" --on sandbox -a $AppPid`; wait for
   `conns_hide_enabled` in `settings.json` to change. Set the rule with
-  `winapp ui set-value "排除规则" "127.0.0.1" -a $AppPid`; wait for
+  `winapp ui set-value "排除规则" "127.0.0.1" --on sandbox -a $AppPid`; wait for
   `"conns_hide_regex": "127.0.0.1"`.
 - **Change refresh interval.** Click the `刷新频率` combo
-  (`winapp ui click "刷新频率" -a $AppPid`), inspect the opened list and select
-  one of `1 秒`, `1.5 秒`, `2 秒`, `5 秒` (for example `winapp ui click "2 秒" -a $AppPid`).
+  (`winapp ui click "刷新频率" --on sandbox -a $AppPid`), inspect the opened list and select
+  one of `1 秒`, `1.5 秒`, `2 秒`, `5 秒` (for example `winapp ui click "2 秒" --on sandbox -a $AppPid`).
   Verify `"conns_refresh_ms": 2000` in `settings.json` (`1000`, `1500`, `2000`,
   `5000` for the four labels).
 - **Search and sort (live data).** With connections visible, run
-  `winapp ui set-value "搜索目标、进程、规则或节点" "<term>" -a $AppPid`; the row
+  `winapp ui set-value "搜索目标、进程、规则或节点" "<term>" --on sandbox -a $AppPid`; the row
   list narrows and the empty state becomes `当前没有活动连接` if nothing
   matches. Click `排序：开始时间` (label follows the current field), inspect the
   menu for fields such as `目标`, `进程`, `规则`, `代理链`, `网络类型`,
   `源地址`, `速度`, `总流量`, choose one, then toggle `切换排序方向` and observe
   row order change.
 - **Close a connection (live data).** Each live row exposes a close control;
-  `winapp ui inspect -a $AppPid --interactive` lists it. Invoke/click it and wait
+  `winapp ui inspect --on sandbox -a $AppPid --interactive` lists it. Invoke/click it and wait
   for the row/count to drop. `关闭全部` becomes enabled when rows exist; click
   it and verify the list reaches the empty state.
 - **Open connection detail (live data).** With rows visible, click the row
@@ -92,8 +94,8 @@ Preconditions:
   `清空 Fake-IP` become enabled; click them and verify the controls return to
   their normal state. These require a live kernel; without one they stay
   disabled.
-- **Evidence.** Capture UIA tree + screenshot, and for settings proof copy/diff
-  `settings.json` for `conns_hide_enabled`, `conns_hide_regex` and
+- **Evidence.** Capture UIA tree + screenshot, and for settings proof
+  capture/diff `settings.json` for `conns_hide_enabled`, `conns_hide_regex` and
   `conns_refresh_ms`. Record whether a kernel was running for live assertions.
 
 ## Gotchas

@@ -66,44 +66,44 @@ Preconditions:
   `doctor`; `$AppPid` and `run.json` loaded as in `README.md`.
 - Fresh seed has recording enabled (`traffic_statistics=true`), proxy-only off
   (`traffic_only_proxy=false`) and no `usage.json` yet, so the page starts
-  empty; verify populated journeys with recorded traffic or a prepared
-  isolated `<runDir>\appdata\myhomo\usage.json`. Never seed the real
-  `%APPDATA%\myhomo`.
+  empty; verify populated journeys with recorded traffic or a prepared guest
+  `usage.json`. Capture guest `%APPDATA%\myhomo\usage.json` with `capture`;
+  never seed the host's real `%APPDATA%\myhomo`.
 
-- **Open usage.** Run `winapp ui invoke "流量" -a $AppPid` and
-  `winapp ui wait-for "流量统计" -a $AppPid --timeout 5000`. Inspect with
-  `winapp ui inspect -a $AppPid --interactive`: the page shows `导出 CSV`
+- **Open usage.** Run `winapp ui invoke "流量" --on sandbox -a $AppPid` and
+  `winapp ui wait-for "流量统计" --on sandbox -a $AppPid --timeout 5000`. Inspect with
+  `winapp ui inspect --on sandbox -a $AppPid --interactive`: the page shows `导出 CSV`
   `[disabled]`, `清除数据` `[disabled]`, `设置`, status `正在记录`, range
   choices `今日`/`近 7 天`/`近 30 天` with `今日` selected, and the empty state
   `今日暂无流量记录` / `运行内核并产生流量后，会按节点、应用与域名汇总到本机。`
   Capture a screenshot and the inspect JSON.
 - **Switch range.** With traffic present, run
-  `winapp ui invoke "近 7 天" -a $AppPid` (fall back to `click` if the radio
+  `winapp ui invoke "近 7 天" --on sandbox -a $AppPid` (fall back to `click` if the radio
   has no invoke pattern). The headline becomes `近 7 天 <bytes>`, the trend
   title becomes `每日趋势`, the x-axis labels are dates (`MM-DD`), and the hero
-  adds `日均`. Run `winapp ui invoke "近 30 天" -a $AppPid`: headline is
+  adds `日均`. Run `winapp ui invoke "近 30 天" --on sandbox -a $AppPid`: headline is
   `近 30 天 <bytes>` and no comparison text is shown. Return to `今日`:
   trend title returns to `时段分布` and x labels are hours
   (`00:00`/`06:00`/`12:00`/`18:00`/`23:00`). Switching range clears any selected
   drilldown and collapsed/expanded row state.
-- **Switch dimension.** In `流量明细`, run `winapp ui invoke "应用" -a $AppPid`
-  then `winapp ui invoke "域名" -a $AppPid` (or `click` if needed). Row names
+- **Switch dimension.** In `流量明细`, run `winapp ui invoke "应用" --on sandbox -a $AppPid`
+  then `winapp ui invoke "域名" --on sandbox -a $AppPid` (or `click` if needed). Row names
   and `其他` availability change for the chosen dimension; `节点` restores
   node names. Capture a screenshot when the selected radio state matters,
   because the inspect JSON may not expose it.
-- **Search.** Run `winapp ui set-value "搜索名称" "<term>" -a $AppPid`; matching
+- **Search.** Run `winapp ui set-value "搜索名称" "<term>" --on sandbox -a $AppPid`; matching
   rows narrow by name (case-insensitive). The footnote reads
   `匹配 <n> 项 · 合计 <bytes>`. Search a nonsense term and verify the empty
   state `没有匹配的条目` / `调整搜索关键词或切换维度。`; clear the field to
   restore the default rows. Searching `其他` reveals the `其他` row when that
   bucket has traffic.
 - **Sort.** The dropdown is visibly labelled `排序` and exposes the `排序`
-  combo box. Click it (`winapp ui click "排序" -a $AppPid`), then choose
+  combo box. Click it (`winapp ui click "排序" --on sandbox -a $AppPid`), then choose
   `下载`, `上传`, `名称` or `总流量`. Observe row order and re-inspect
   the dropdown value; for `名称` rows are sorted case-insensitively. The menu
   closes on selection and also closes when navigating away.
 - **Filter by bar.** Click a nonzero bar in the main chart (use the column
-  bounds from `winapp ui inspect --json --depth 18` or a known screenshot
+  bounds from `winapp ui inspect --json --depth 18 --on sandbox -a $AppPid` or a known screenshot
   point). Verify `已筛选：时段 HH:00` or `已筛选：日期 YYYY-MM-DD` and
   `查看全部` appear above the breakdown, and row amounts re-scope. Click
   another bar: the label and rows switch. Click the same bar again: the filter
@@ -111,7 +111,7 @@ Preconditions:
   filter. Hover a bar and verify other bars fade and the tooltip appears after
   a short dwell; moving off the chart removes the tooltip and restores bars.
 - **Drilldown.** On a named row click its `趋势` button (locate the row's button
-  by fresh slug from `winapp ui inspect -a $AppPid --interactive` when several
+  by fresh slug from `winapp ui inspect --on sandbox -a $AppPid --interactive` when several
   rows share the label). Verify a section `「<name>」近 7 天` appears with
   `近 7 天走势`, 7 bars, `合计 <bytes>` and `峰值 <MM-DD> · <bytes>` regardless
   of the selected range. Click `取消选择` and verify the section disappears.
@@ -120,7 +120,7 @@ Preconditions:
   residual row disappears and all entries are listed, with `其他` still last
   when present. Changing range resets the list to collapsed.
 - **Export CSV.** With nonzero range traffic, `导出 CSV` is enabled. Click it
-  (`winapp ui click "导出 CSV" -a $AppPid`); it opens a native Windows save
+  (`winapp ui click "导出 CSV" --on sandbox -a $AppPid`); it opens a native Windows save
   dialog prefilled `myhomo-usage-<YYYY-MM-DD>.csv`. Do not automate the native
   dialog unless the journey explicitly covers export; otherwise report it as
   opened and not completed. With zero range traffic the button is disabled.
@@ -130,10 +130,11 @@ Preconditions:
   click `清除`: the page returns to the empty state, `usage.json` no longer
   holds old days, snackbar `流量统计已清空` appears, `清除数据` becomes
   disabled and `导出 CSV` is disabled. Recording stays enabled, so new traffic
-  can still be recorded afterwards. Check `<runDir>\appdata\myhomo\usage.json`
-  only through the isolated run directory.
+  can still be recorded afterwards. Capture guest `usage.json` with `capture`
+  and read the host artifact; never read or write data outside the Sandbox
+  guest scratch.
 - **Proxy-only view and disabled banner.** In Settings → `流量统计` toggle
-  `仅统计代理流量` on with `winapp ui invoke "仅统计代理流量" -a $AppPid`; wait
+  `仅统计代理流量` on with `winapp ui invoke "仅统计代理流量" --on sandbox -a $AppPid`; wait
   for `"traffic_only_proxy": true` in `settings.json`. Return to `流量`: the
   hero lede shows `· 仅代理`; if all traffic in range was direct or
   unrecognized, the page shows the empty state detail
@@ -151,16 +152,16 @@ Preconditions:
   `所选范围包含旧版数据：旧版按当时开关记录，未记录小时分布，也无法重新区分直连与代理。`
   In `今日`, legacy data with no hourly buckets shows
   `该日数据来自旧版本，未记录小时分布。` instead of the bar chart.
-- **Evidence.** Capture UIA inspect JSON + screenshot for each state, copy
-  `usage.json` from the isolated appdata for clear/export proof, and copy/diff
+- **Evidence.** Capture UIA inspect JSON + screenshot for each state, capture
+  `usage.json` from guest appdata for clear/export proof, and capture/diff
   `settings.json` for `traffic_only_proxy` and `traffic_statistics`. Finish the
-  sequence with `winapp ui yield`.
+  sequence with `winapp ui yield --on sandbox`.
 
 ## Gotchas
 
 - The seed starts with no traffic; populated states (trend bars, breakdown
   rows, `趋势`, `展开全部`, `导出 CSV`, `清除数据`) require recorded data or a
-  prepared isolated `usage.json`. Do not fabricate UI proof from the empty
+  prepared guest `usage.json`. Do not fabricate UI proof from the empty
   state.
 - `导出 CSV` and `清除数据` are intentionally disabled when their relevant
   totals are zero. Restore a populated isolated run or record traffic before
@@ -168,10 +169,10 @@ Preconditions:
 - `导出 CSV` opens a native Windows save dialog; automate it only in a journey
   that owns the dialog and verifies the written CSV, otherwise report the
   button as opening the dialog and stop there.
-- `清除数据` is irreversible for local `usage.json`; it does not reset the
+- `清除数据` is irreversible for guest `usage.json`; it does not reset the
   live tracking baseline, so new traffic continues to record when
   `记录流量统计` is on. Confirm the dialog copy `清除流量统计？` and use the
-  isolated run only.
+  isolated guest run only.
 - `统计已关闭` does not hide history: disabled days remain visible and the
   disabled banner stays above them. The `近 7 天` comparison needs yesterday's
   hourly data, so legacy or missing prior days show `暂无数据` / `无可比数据`
@@ -183,12 +184,13 @@ Preconditions:
   may make an existing selection unresolvable so its drilldown disappears
   without clearing immediately.
 - GPUI redraws asynchronously; after invoking a range/dimension/sort/search
-  control run `winapp ui wait-for` for a resulting label (for example
-  `每日趋势`, `时段分布`, or `没有匹配的条目`) before inspecting or capturing.
+  control run `winapp ui wait-for <label> --on sandbox -a $AppPid` for a
+  resulting label (for example `每日趋势`, `时段分布`, or `没有匹配的条目`)
+  before inspecting or capturing.
 - UIA may accept `invoke` on a control that is scrolled outside the window
   (for example `仅统计代理流量`, `展开全部`, or a range radio) and return success
   without changing state. Scroll the page first with
-  `winapp ui scroll "搜索名称" --wheel -N` (positive `N` moves up) until the
+  `winapp ui scroll "搜索名称" --wheel -N --on sandbox -a $AppPid` (positive `N` moves up) until the
   control's bounds are inside the window, then invoke it and check the visible
   result.
 - In the proxy-only view, `其他` contains traffic whose direct/proxy origin was

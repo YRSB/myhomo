@@ -43,39 +43,42 @@ the generated runtime config.
 Preconditions:
 
 - Baseline instance launched and doctor passed; no profiles exist.
-- The fixture `.agents/skills/verify-myhomo/fixtures/sample-local.yaml` is a
-  valid single-proxy config with one proxy group and one `MATCH` rule.
-  `fixtures/sample-rule-provider.yaml` adds an http `rule-providers` entry
-  (`verify-block`, loopback URL served from `fixtures/verify-block.yaml` on
+- Fixtures are pushed to the guest under `$run.guestFixtures`.
+  `sample-local.yaml` is a valid single-proxy config with one proxy group and
+  one `MATCH` rule. `sample-rule-provider.yaml` adds an http `rule-providers`
+  entry (`verify-block`, loopback URL served from guest `verify-block.yaml` on
   port 38912) for the rules-page providers tab journey; see `rules.md` for
-  the server and proxy-env caveats.
-  `fixtures/sample-proxy-provider.yaml` adds an http `proxy-providers`
-  entry (`verify-proxy`, loopback URL `http://127.0.0.1:38912/verify-proxy.yaml`
-  served from `fixtures/verify-proxy.yaml`) plus a `select` group using it
-  and one `MATCH` rule, for the inline proxy-providers journey below.
+  the server and proxy-env caveats. `sample-proxy-provider.yaml` adds an http
+  `proxy-providers` entry (`verify-proxy`, loopback URL
+  `http://127.0.0.1:38912/verify-proxy.yaml` served from guest
+  `verify-proxy.yaml`) plus a `select` group using it and one `MATCH` rule,
+  for the inline proxy-providers journey below. Serve the guest fixtures
+  directory inside the guest; the host's loopback is not the app's loopback.
 
-- **Open Subscriptions.** Run `winapp ui invoke "订阅" -a $AppPid`; then
-  `winapp ui wait-for "导入本地配置" -a $AppPid --timeout 5000`.
-  `winapp ui inspect -a $AppPid --interactive` shows `导入订阅`,
+- **Open Subscriptions.** Run `winapp ui invoke "订阅" --on sandbox -a $AppPid`; then
+  `winapp ui wait-for "导入本地配置" --on sandbox -a $AppPid --timeout 5000`.
+  `winapp ui inspect --on sandbox -a $AppPid --interactive` shows `导入订阅`,
   `导入本地配置` and `运行时配置`, and no `代理提供者`
   section at all: with no profiles the text `代理提供者` itself is absent.
-- **Import a local config.** Run `winapp ui invoke "导入本地配置" -a $AppPid`,
-  `winapp ui wait-for "配置文件路径" -a $AppPid --timeout 5000`, and
-  `winapp ui set-value "配置文件路径" "<repo>\\.agents\\skills\\verify-myhomo\\fixtures\\sample-local.yaml" -a $AppPid`.
-  Then run `winapp ui invoke "导入" -a $AppPid` and wait for the dialog to close.
+- **Import a local config.** Run `winapp ui invoke "导入本地配置" --on sandbox -a $AppPid`,
+  `winapp ui wait-for "配置文件路径" --on sandbox -a $AppPid --timeout 5000`, and
+  `winapp ui set-value "配置文件路径" "<guestFixtures>\sample-local.yaml" --on sandbox -a $AppPid`.
+  Then run `winapp ui invoke "导入" --on sandbox -a $AppPid` and wait for the dialog to close.
   Observable result: the profile row exposes `查看与编辑配置` and
-  `删除本地配置`; `<runDir>\appdata\myhomo\profiles.json` contains an entry
-  with `"kind": "local"`, `"name": "sample-local"`, `"url": ""`,
-  `"proxies": 1`, `"auto_update": false`, and the copied file exists at
-  `<runDir>\appdata\myhomo\profiles\<id>.yaml`. Capture a screenshot and a
-  copy of `profiles.json` plus the copied YAML as evidence.
-- **Open the editor.** Run `winapp ui click "查看与编辑配置" -a $AppPid`; wait for
+  `删除本地配置`; capture guest `profiles.json` with
+  `capture -RunDir <runDir> -File profiles.json -Out profiles-after.json` and
+  the generated YAML with `capture -RunDir <runDir> -File profiles/<id>.yaml`.
+  The captured `profiles.json` contains an entry with `"kind": "local"`,
+  `"name": "sample-local"`, `"url": ""`, `"proxies": 1`,
+  `"auto_update": false`, and the captured `profiles/<id>.yaml` exists.
+  Capture a screenshot and these host artifact copies as evidence.
+- **Open the editor.** Run `winapp ui click "查看与编辑配置" --on sandbox -a $AppPid`; wait for
   the view whose code editor is labelled `配置文件内容（YAML）` and whose
   actions include `编辑` / `返回订阅`. Click `编辑` to make the YAML editable;
   `保存` writes the edited text back and refreshes stats, `取消` discards the
   edit. A red validation message appears for invalid YAML or a config with no
   proxies/providers/groups.
-- **Delete the profile.** Run `winapp ui click "删除本地配置" -a $AppPid`; inspect
+- **Delete the profile.** Run `winapp ui click "删除本地配置" --on sandbox -a $AppPid`; inspect
   the confirmation dialog headed `删除本地配置？` and containing `取消` and
   `删除`. Click `取消` to back out; click `删除` only in a journey that intends
   deletion, then verify the row is gone and the matching YAML file was removed
@@ -88,8 +91,9 @@ Preconditions:
   `正在加载提供者…`. No `配置提供者` row or
   sub-page exists, and no `规则提供者` heading appears here; rule providers
   live on the rules page. With a kernel already
-  running, import `fixtures/sample-proxy-provider.yaml` (serve `fixtures/`
-  on port 38912 first, same server caveat as `rules.md`), apply it, and wait
+  running, import `<guestFixtures>\sample-proxy-provider.yaml` (serve the
+  guest fixtures directory inside the guest on port 38912 first, same server
+  caveat as `rules.md`), apply it, and wait
   on the subscriptions page: the section reads `代理提供者` with a
   `verify-proxy` row and an `更新` button. If the kernel's loopback fetch
   is routed through a proxy from the environment and fails, the provider
@@ -97,7 +101,7 @@ Preconditions:
   ends in a failure toast. Set `NO_PROXY` to include `127.0.0.1` before
   launching the app so the fetch stays direct; `更新` then succeeds and the
   row reads `1 个节点 · 更新于 刚刚`.
-- **Open 运行时配置.** Run `winapp ui invoke "运行时配置" -a $AppPid` (fall
+- **Open 运行时配置.** Run `winapp ui invoke "运行时配置" --on sandbox -a $AppPid` (fall
   back to `click`); the icon sits at the far end of the subscriptions title
   bar and its UIA name is `运行时配置`. The view is
   headed `运行时配置`, has `重新读取运行时配置`, and shows `runtime.yaml` when
@@ -105,19 +109,20 @@ Preconditions:
   `尚未生成运行时配置：启动内核或切换订阅后会自动生成 runtime.yaml。` until
   a kernel starts or a config reload runs.
 - **Import a remote subscription (network).** Run
-  `winapp ui invoke "导入订阅" -a $AppPid`, wait for `订阅链接`, fill it with
-  `winapp ui set-value "订阅链接" "<https url>" -a $AppPid`, and invoke `导入`.
+  `winapp ui invoke "导入订阅" --on sandbox -a $AppPid`, wait for `订阅链接`, fill it with
+  `winapp ui set-value "订阅链接" "<https url>" --on sandbox -a $AppPid`, and invoke `导入`.
   Only use a disposable test URL; a failure is shown inside the dialog and
   must be reported, not treated as a pass.
 
 ## Gotchas
 
-- The `浏览` button opens a native Windows file dialog. Prefer typing an
-  absolute path into `配置文件路径` and invoking `导入`; do not automate the
-  native dialog for ordinary local-import journeys.
+- The `浏览` button opens a native Windows file dialog. Prefer typing the
+  guest absolute path (`$run.guestFixtures\sample-local.yaml`) into
+  `配置文件路径` and invoking `导入`; do not automate the native dialog for
+  ordinary local-import journeys. Host paths are not visible in the guest.
 - The imported fixture name is the file stem (`sample-local`); the id is
-  generated with a timestamp (`p<hex>`), so do not hardcode the id. Read
-  `profiles.json` to get it.
+  generated with a timestamp (`p<hex>`), so do not hardcode the id. Capture
+  `profiles.json` to read it.
 - Import generates `profiles/<id>.yaml` and `profiles.json`; it does not
   generate `runtime.yaml` until the kernel starts or config reloads.
 - Remote import/update and `自动更新设置` need working network access and may

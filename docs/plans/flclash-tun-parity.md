@@ -103,7 +103,7 @@ struct TunRuntime {
   - `<stage>\<target/debug/myhomo-helper-filename.txt 中的文件名>`
   - `<stage>\bin\<concord 指纹文件名>`
 - Helper 服务是全局的 `MyHomoHelperService`，所以脚本开始前必须确认它是本脚本创建或不存在；结束按明确文件和服务名清理，不做递归删除。
-- 证据统一放在 `target/verify-runs/<run>/artifacts/tun/`：截图、UIA JSON、`settings.json`、`runtime.yaml`、`concord.log`、`helper.log`、`Get-NetAdapter`/`Get-NetRoute` JSON、`api-configs.json`、`timings.json`、`baseline.json`。
+- 证据统一放在 `<run>/artifacts/tun/`：截图、UIA JSON、`settings.json`、`runtime.yaml`、`concord.log`、`helper.log`、`Get-NetAdapter`/`Get-NetRoute` JSON、`api-configs.json`、`timings.json`、`baseline.json`。默认 `<run>` 位于 `%USERPROFILE%\myhomo-verify-runs\`，因为 Helper 要求 TUN 数据目录位于当前用户配置目录内。
 - 所有 PowerShell 命令只用 `pwsh`，不调用 Windows PowerShell 5。
 
 ## PR-01：一次性 Windows TUN 验证脚本与基线
@@ -138,7 +138,7 @@ struct TunRuntime {
 - [ ] Live（一次性 Windows）：`pwsh -NoProfile -File scripts/verify-tun-windows.ps1 baseline` 退出 0；生成的 `baseline.json` 包含三个非零时间；证据包含 `concord.log`、`helper.log`、`api-configs.json`、`adapters.json` 和截图。
 - [ ] 失败判据：无法暂存安装包布局、无法隔离启动、无法查询内核接口、无法识别 Helper/网卡状态，或产生非空系统修改但未清理，均判失败。
 - [ ] Perf：本 PR 只建立基线，不设新阈值；所有时间必须来自一次性环境的实测值，不能手填。
-- [ ] Proof：`target/verify-runs/<run>/artifacts/tun/baseline.json` 与同目录原始证据。
+- [ ] Proof：`%USERPROFILE%\myhomo-verify-runs\tun-baseline-<stamp>\artifacts\tun\baseline.json` 与同目录原始证据（一次性环境内生成）。
 - [ ] Review gate：否。
 
 ## PR-02：Helper 不再阻断内核启动

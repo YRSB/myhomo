@@ -17,8 +17,10 @@
     baseline  Measure trunk timings and observe current TUN/Helper failures.
               Requires an elevated shell and no existing MyHomoHelperService.
 
-  All run output stays under target\verify-runs\<run>. Proof artifacts are kept
-  under artifacts\tun. Scratch appdata is removed by verify-myhomo.ps1 stop.
+  Run output defaults to %USERPROFILE%\myhomo-verify-runs\tun-<label>-<stamp>
+  because the Helper rejects TUN data directories outside the current user
+  profile. Proof artifacts are kept under artifacts\tun. Scratch appdata is
+  removed by verify-myhomo.ps1 stop.
 #>
 [CmdletBinding()]
 param(
@@ -362,6 +364,37 @@ function Find-UiSelector {
     return [string](Get-UiProperty $selected[$Index] 'selector')
 }
 
+function Focus-AppWindow {
+    param([Parameter(Mandatory)][int]$AppPid)
+    if (-not ('TunVerifyFocus' -as [type])) {
+        Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class TunVerifyFocus {
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+    public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+}
+"@
+    }
+    $process = Get-Process -Id $AppPid -ErrorAction SilentlyContinue
+    if (-not $process) { return $false }
+    $handle = $process.MainWindowHandle
+    if ($handle -eq [IntPtr]::Zero) { return $false }
+    if ([TunVerifyFocus]::GetForegroundWindow() -eq $handle) { return $true }
+    $rect = [TunVerifyFocus+RECT]::new()
+    if (-not [TunVerifyFocus]::GetWindowRect($handle, [ref]$rect)) { return $false }
+    $x = [Math]::Max(4, [Math]::Min($rect.Left + 1200, $rect.Right - 12))
+    $y = [Math]::Max(4, [Math]::Min($rect.Top + 220, $rect.Bottom - 12))
+    [void][TunVerifyFocus]::SetCursorPos($x, $y)
+    [TunVerifyFocus]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+    [TunVerifyFocus]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 250
+    return ([TunVerifyFocus]::GetForegroundWindow() -eq $handle)
+}
+
 function Invoke-UiSelector {
     param(
         [Parameter(Mandatory)][int]$AppPid,
@@ -369,6 +402,7 @@ function Invoke-UiSelector {
     )
     $result = Invoke-Winapp -Arguments @('ui', 'invoke', $Selector, '-a', "$AppPid") -AllowFailure
     if ($result.ExitCode -ne 0) {
+        $null = Focus-AppWindow -AppPid $AppPid
         $result = Invoke-Winapp -Arguments @('ui', 'click', $Selector, '-a', "$AppPid") -AllowFailure
     }
     if ($result.ExitCode -ne 0) {
@@ -387,12 +421,66 @@ function Invoke-UiButton {
     Invoke-UiSelector -AppPid $AppPid -Selector $target
 }
 
+function Set-UiSwitchByAutomation {
+    param(
+        [Parameter(Mandatory)][int]$AppPid,
+        [Parameter(Mandatory)][string]$Label,
+        [Parameter(Mandatory)][bool]$On
+    )
+    try {
+        Add-Type -AssemblyName UIAutomationClient
+        Add-Type -AssemblyName UIAutomationTypes
+    } catch {
+        return $null
+    }
+    try {
+        $root = [System.Windows.Automation.AutomationElement]::RootElement
+        $titleCondition = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::NameProperty, 'myhomo')
+        $windows = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $titleCondition)
+        if ($windows.Count -eq 0) {
+            $procCondition = New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $AppPid)
+            $windows = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $procCondition)
+        }
+        $nameCondition = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::NameProperty, $Label)
+        $desired = if ($On) {
+            [System.Windows.Automation.ToggleState]::On
+        } else {
+            [System.Windows.Automation.ToggleState]::Off
+        }
+        foreach ($window in $windows) {
+            $elements = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $nameCondition)
+            foreach ($element in $elements) {
+                if ($element.Current.ControlType -ne [System.Windows.Automation.ControlType]::Button) { continue }
+                if (-not $element.Current.IsEnabled -or $element.Current.IsOffscreen) { continue }
+                $toggle = $null
+                if ($element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) {
+                    if ($toggle.Current.ToggleState -ne $desired) { $toggle.Toggle() }
+                    return [pscustomobject]@{ ExitCode = 0; Text = "toggled [$Label] to $On via UIA TogglePattern" }
+                }
+                $invoke = $null
+                if ($element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) {
+                    $invoke.Invoke()
+                    return [pscustomobject]@{ ExitCode = 0; Text = "invoked [$Label] via UIA InvokePattern" }
+                }
+            }
+        }
+        return [pscustomobject]@{ ExitCode = 1; Text = "未找到可切换的 [$Label] 开关（不可用或不在界面中）" }
+    } catch {
+        return [pscustomobject]@{ ExitCode = 1; Text = "UIA 切换 [$Label] 失败：$($_.Exception.Message)" }
+    }
+}
+
 function Set-UiSwitch {
     param(
         [Parameter(Mandatory)][int]$AppPid,
         [Parameter(Mandatory)][string]$Label,
         [Parameter(Mandatory)][bool]$On
     )
+    $automation = Set-UiSwitchByAutomation -AppPid $AppPid -Label $Label -On $On
+    if ($null -ne $automation) { return $automation }
     $selector = Find-UiSelector -AppPid $AppPid -Name $Label -Types @('Switch', 'CheckBox', 'Button')
     $target = if ($selector) { $selector } else { $Label }
     $action = if ($On) { 'toggle-on' } else { 'toggle-off' }
@@ -687,6 +775,34 @@ function Wait-SettingsTun {
     throw "settings.json 的 tun 未在 ${TimeoutMs}ms 内变为 $Expected。"
 }
 
+function Set-AppWindowReachable {
+    param([Parameter(Mandatory)][int]$AppPid)
+    Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class TunVerifyWindow {
+    [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
+    [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hWnd, int X, int Y, int nWidth, int nHeight, bool bRepaint);
+}
+"@
+    $width = [TunVerifyWindow]::GetSystemMetrics(0)
+    $height = [TunVerifyWindow]::GetSystemMetrics(1)
+    $top = -80
+    $deadline = (Get-Date).AddSeconds(5)
+    do {
+        $process = Get-Process -Id $AppPid -ErrorAction SilentlyContinue
+        if (-not $process) { throw "等待 myhomo 主窗口时进程已退出：$AppPid" }
+        if ($process.MainWindowHandle -ne [IntPtr]::Zero) {
+            $null = [TunVerifyWindow]::MoveWindow(
+                $process.MainWindowHandle, 0, $top, $width, $height - $top, $true)
+            Start-Sleep -Milliseconds 200
+            return
+        }
+        Start-Sleep -Milliseconds 100
+    } while ((Get-Date) -lt $deadline)
+    throw "等待 myhomo 主窗口超时：$AppPid"
+}
+
 function Assert-PortsFree {
     $busy = @()
     try {
@@ -709,7 +825,7 @@ function Start-IsolatedApp {
     Assert-PortsFree
     $run = $RunDir
     if (-not $run) {
-        $base = Join-Path $RepoRoot "target\verify-runs\tun-$Label-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+        $base = Join-Path $env:USERPROFILE "myhomo-verify-runs\tun-$Label-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
         $run = $base
         $n = 2
         while (Test-Path -LiteralPath $run) {
@@ -729,6 +845,8 @@ function Start-IsolatedApp {
         throw "无法从 verify-myhomo 输出解析 PID：$text"
     }
     $appPid = [int]$Matches[1]
+    Set-AppWindowReachable -AppPid $appPid
+    $null = Focus-AppWindow -AppPid $appPid
     $metaPath = Join-Path $runFull 'run.json'
     if (-not (Test-Path -LiteralPath $metaPath -PathType Leaf)) {
         throw "隔离启动后缺少 run.json：$metaPath"

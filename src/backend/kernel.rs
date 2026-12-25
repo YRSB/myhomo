@@ -148,7 +148,7 @@ impl TunFailure {
             TunFailure::HelperAuthFailed(error) => format!("Helper 授权失败：{error}"),
             TunFailure::PermissionMissing => "缺少 TUN 权限，请先授权".into(),
             TunFailure::KernelRejected(error) => format!("内核拒绝 TUN 配置：{error}"),
-            TunFailure::Runtime(error) => format!("内核未能创建 TUN：{error}"),
+            TunFailure::Runtime(error) => format!("内核 TUN 失败：{error}"),
             TunFailure::Timeout => "等待 TUN 就绪超时".into(),
         }
     }
@@ -252,9 +252,71 @@ fn parse_tun_log(payload: &str) -> Option<TunLogEvent> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LaunchPlatform {
+pub(crate) enum LaunchPlatform {
     Windows,
     Linux,
+}
+
+pub(crate) fn current_platform() -> LaunchPlatform {
+    if cfg!(windows) {
+        LaunchPlatform::Windows
+    } else {
+        LaunchPlatform::Linux
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TunEnableAction {
+    SaveOnly,
+    ApplyHot,
+    RebuildSession,
+    AuthorizeHelper { outdated: bool },
+}
+
+pub(crate) fn plan_tun_enable_action(
+    platform: LaunchPlatform,
+    kernel_running: bool,
+    owner: TunOwner,
+    probe: helper::HelperProbe,
+) -> TunEnableAction {
+    if !kernel_running {
+        return TunEnableAction::SaveOnly;
+    }
+    match platform {
+        LaunchPlatform::Windows => {
+            if probe.current {
+                if owner == TunOwner::Helper {
+                    TunEnableAction::ApplyHot
+                } else {
+                    TunEnableAction::RebuildSession
+                }
+            } else {
+                TunEnableAction::AuthorizeHelper {
+                    outdated: probe.ready,
+                }
+            }
+        }
+        LaunchPlatform::Linux => {
+            if probe.ready {
+                TunEnableAction::ApplyHot
+            } else {
+                TunEnableAction::AuthorizeHelper { outdated: false }
+            }
+        }
+    }
+}
+
+pub fn should_rebuild_session_after_helper(
+    ok: bool,
+    helper_current: bool,
+    kernel_running: bool,
+    tun_wanted: bool,
+) -> bool {
+    ok && helper_current && kernel_running && tun_wanted
+}
+
+pub fn helper_auth_failure(enable_tun: bool, message: &str) -> Option<TunFailure> {
+    enable_tun.then(|| TunFailure::HelperAuthFailed(message.to_string()))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -533,18 +595,14 @@ impl Core {
                     if !(slot.effective || slot.pending == Some(true)) {
                         return;
                     }
-                    slot.effective = true;
-                    slot.pending = None;
-                    slot.failure = None;
+                    apply_tun_outcome(&mut slot, TunApplyOutcome::Enabled);
                     Some(slot.clone())
                 }
                 TunLogEvent::Failure(reason) => {
                     if !(slot.effective || slot.pending == Some(true)) {
                         return;
                     }
-                    slot.effective = false;
-                    slot.pending = None;
-                    slot.failure = Some(TunFailure::Runtime(reason));
+                    apply_tun_outcome(&mut slot, TunApplyOutcome::EnableFailed(reason));
                     Some(slot.clone())
                 }
             }
@@ -1612,5 +1670,86 @@ mod tests {
         ));
         assert!(!state.effective);
         assert_eq!(state.pending, Some(true));
+    }
+
+    #[test]
+    fn plan_tun_enable_action_selects_hot_rebuild_or_auth() {
+        assert_eq!(
+            plan_tun_enable_action(
+                LaunchPlatform::Windows,
+                false,
+                TunOwner::Direct,
+                probe(true, true)
+            ),
+            TunEnableAction::SaveOnly
+        );
+        assert_eq!(
+            plan_tun_enable_action(
+                LaunchPlatform::Windows,
+                true,
+                TunOwner::Helper,
+                probe(true, true)
+            ),
+            TunEnableAction::ApplyHot
+        );
+        assert_eq!(
+            plan_tun_enable_action(
+                LaunchPlatform::Windows,
+                true,
+                TunOwner::Direct,
+                probe(true, true)
+            ),
+            TunEnableAction::RebuildSession
+        );
+        assert_eq!(
+            plan_tun_enable_action(
+                LaunchPlatform::Windows,
+                true,
+                TunOwner::Direct,
+                probe(true, false)
+            ),
+            TunEnableAction::AuthorizeHelper { outdated: true }
+        );
+        assert_eq!(
+            plan_tun_enable_action(
+                LaunchPlatform::Windows,
+                true,
+                TunOwner::Direct,
+                probe(false, false)
+            ),
+            TunEnableAction::AuthorizeHelper { outdated: false }
+        );
+        assert_eq!(
+            plan_tun_enable_action(
+                LaunchPlatform::Linux,
+                true,
+                TunOwner::Direct,
+                probe(true, true)
+            ),
+            TunEnableAction::ApplyHot
+        );
+        assert_eq!(
+            plan_tun_enable_action(
+                LaunchPlatform::Linux,
+                true,
+                TunOwner::Direct,
+                probe(false, false)
+            ),
+            TunEnableAction::AuthorizeHelper { outdated: false }
+        );
+    }
+
+    #[test]
+    fn helper_result_rebuild_and_auth_failure_rules() {
+        assert!(should_rebuild_session_after_helper(true, true, true, true));
+        assert!(!should_rebuild_session_after_helper(true, true, false, true));
+        assert!(!should_rebuild_session_after_helper(true, true, true, false));
+        assert!(!should_rebuild_session_after_helper(false, true, true, true));
+        assert!(!should_rebuild_session_after_helper(true, false, true, true));
+
+        let failure = helper_auth_failure(true, "user cancelled").unwrap();
+        assert_eq!(failure, TunFailure::HelperAuthFailed("user cancelled".into()));
+        assert!(failure.reason().contains("user cancelled"));
+        assert_eq!(helper_auth_failure(false, "user cancelled"), None);
     }
 }

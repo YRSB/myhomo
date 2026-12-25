@@ -31,7 +31,9 @@ use crate::backend::file_dialog;
 use crate::backend::helper;
 use crate::backend::hotkeys;
 use crate::backend::kernel::{
-    Core, CoreEvent, TunFailure, TunOwner, TunRuntime, send_event, validate_config_text,
+    Core, CoreEvent, TunEnableAction, TunFailure, TunOwner, TunRuntime, current_platform,
+    helper_auth_failure, plan_tun_enable_action, send_event, should_rebuild_session_after_helper,
+    validate_config_text,
 };
 use crate::backend::system_proxy;
 use crate::backend::update::{self, UpdateInfo};
@@ -3345,42 +3347,39 @@ impl Myhomo {
             cx.notify();
             return;
         }
-        if !self.kernel_running {
-            self.tun.pending = None;
-            self.tun.failure = None;
-            cx.notify();
-            return;
-        }
         let probe = helper::probe();
         self.helper_ready = probe.ready;
         self.helper_outdated = probe.ready && !probe.current;
-        if cfg!(windows) && self.tun.owner != TunOwner::Helper {
-            if probe.current {
-                self.restart_for_tun_with_helper(cx);
-            } else {
+        match plan_tun_enable_action(
+            current_platform(),
+            self.kernel_running,
+            self.tun.owner,
+            probe,
+        ) {
+            TunEnableAction::SaveOnly => {
+                self.tun.pending = None;
+                self.tun.failure = None;
+            }
+            TunEnableAction::ApplyHot => {
+                self.tun.pending = Some(true);
+                self.tun.failure = None;
+                self.core
+                    .apply_tun(self.settings.clone(), self.selected_profile(), true);
+            }
+            TunEnableAction::RebuildSession => self.restart_for_tun_with_helper(cx),
+            TunEnableAction::AuthorizeHelper { outdated } => {
                 self.tun.pending = None;
                 self.tun.effective = false;
-                self.tun.failure = Some(if probe.ready {
+                self.tun.failure = Some(if outdated {
                     TunFailure::HelperOutdated
+                } else if cfg!(target_os = "linux") {
+                    TunFailure::PermissionMissing
                 } else {
                     TunFailure::HelperMissing
                 });
-                cx.notify();
+                self.install_helper(true, cx);
             }
-            return;
         }
-        #[cfg(target_os = "linux")]
-        if !probe.ready {
-            self.tun.pending = None;
-            self.tun.effective = false;
-            self.tun.failure = Some(TunFailure::PermissionMissing);
-            cx.notify();
-            return;
-        }
-        self.tun.pending = Some(true);
-        self.tun.failure = None;
-        self.core
-            .apply_tun(self.settings.clone(), self.selected_profile(), true);
         cx.notify();
     }
 
@@ -3396,24 +3395,27 @@ impl Myhomo {
         let probe = helper::probe();
         self.helper_ready = probe.ready;
         self.helper_outdated = probe.ready && !probe.current;
-        if cfg!(windows) && self.tun.owner != TunOwner::Helper {
-            if probe.current {
-                self.restart_for_tun_with_helper(cx);
-            } else {
+        match plan_tun_enable_action(current_platform(), true, self.tun.owner, probe) {
+            TunEnableAction::SaveOnly => {}
+            TunEnableAction::ApplyHot => {
+                self.tun.pending = Some(true);
+                self.tun.failure = None;
+                self.core
+                    .apply_tun(self.settings.clone(), self.selected_profile(), true);
+            }
+            TunEnableAction::RebuildSession => self.restart_for_tun_with_helper(cx),
+            TunEnableAction::AuthorizeHelper { outdated } => {
                 self.tun.pending = None;
-                self.tun.failure = Some(if probe.ready {
+                self.tun.failure = Some(if outdated {
                     TunFailure::HelperOutdated
+                } else if cfg!(target_os = "linux") {
+                    TunFailure::PermissionMissing
                 } else {
                     TunFailure::HelperMissing
                 });
-                cx.notify();
+                self.install_helper(true, cx);
             }
-            return;
         }
-        self.tun.pending = Some(true);
-        self.tun.failure = None;
-        self.core
-            .apply_tun(self.settings.clone(), self.selected_profile(), true);
         cx.notify();
     }
 
@@ -4200,28 +4202,33 @@ impl Myhomo {
                         self.settings.tun = true;
                         self.tun.wanted = true;
                         self.persist_settings();
-                        let message = if updated {
+                    }
+                    let message = if enable_tun {
+                        if updated {
                             format!("{label}已更新，TUN 模式已开启")
                         } else {
                             format!("{label}已就绪，TUN 模式已开启")
-                        };
-                        if self.kernel_running {
-                            self.restart_for_tun_with_helper(cx);
-                        } else {
-                            self.tun.failure = None;
                         }
-                        self.show_snackbar(message);
+                    } else if updated {
+                        format!("{label}已更新到当前版本")
                     } else {
-                        self.show_snackbar(if updated {
-                            format!("{label}已更新到当前版本")
-                        } else {
-                            format!("{label}已就绪")
-                        });
+                        format!("{label}已就绪")
+                    };
+                    if should_rebuild_session_after_helper(
+                        ok,
+                        probe.current,
+                        self.kernel_running,
+                        self.settings.tun,
+                    ) {
+                        self.restart_for_tun_with_helper(cx);
+                    } else if enable_tun {
+                        self.tun.failure = None;
                     }
+                    self.show_snackbar(message);
                 } else {
                     let text = message.unwrap_or_else(|| "更新后版本仍不匹配".into());
-                    if enable_tun {
-                        self.tun.failure = Some(TunFailure::HelperAuthFailed(text.clone()));
+                    if let Some(failure) = helper_auth_failure(enable_tun, &text) {
+                        self.tun.failure = Some(failure);
                         self.tun.pending = None;
                     } else if !updated {
                         self.kernel_message = Some(format!("{}不可用：{text}", helper_label()));

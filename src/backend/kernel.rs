@@ -147,7 +147,7 @@ impl TunFailure {
             TunFailure::HelperStartFailed(error) => format!("Helper 服务启动失败：{error}"),
             TunFailure::HelperAuthFailed(error) => format!("Helper 授权失败：{error}"),
             TunFailure::PermissionMissing => "缺少 TUN 权限，请先授权".into(),
-            TunFailure::KernelRejected(error) => format!("内核拒绝启用 TUN：{error}"),
+            TunFailure::KernelRejected(error) => format!("内核拒绝 TUN 配置：{error}"),
             TunFailure::Runtime(error) => format!("内核未能创建 TUN：{error}"),
             TunFailure::Timeout => "等待 TUN 就绪超时".into(),
         }
@@ -170,6 +170,61 @@ pub struct TunRuntime {
     pub pending: Option<bool>,
     pub owner: TunOwner,
     pub failure: Option<TunFailure>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TunApplyOutcome {
+    Enabled,
+    Disabled,
+    EnableFailed(String),
+    EnableTimeout,
+    DisableFailed(String),
+    ReloadFailed(String),
+    Rejected(TunFailure),
+}
+
+fn apply_tun_outcome(state: &mut TunRuntime, outcome: TunApplyOutcome) {
+    state.pending = None;
+    match outcome {
+        TunApplyOutcome::Enabled => {
+            state.effective = true;
+            state.failure = None;
+        }
+        TunApplyOutcome::Disabled => {
+            state.effective = false;
+            state.failure = None;
+        }
+        TunApplyOutcome::EnableFailed(reason) => {
+            state.effective = false;
+            state.failure = Some(TunFailure::Runtime(reason));
+        }
+        TunApplyOutcome::EnableTimeout => {
+            state.effective = false;
+            state.failure = Some(TunFailure::Timeout);
+        }
+        TunApplyOutcome::DisableFailed(reason) => {
+            state.failure = Some(TunFailure::Runtime(reason));
+        }
+        TunApplyOutcome::ReloadFailed(reason) => {
+            state.failure = Some(TunFailure::KernelRejected(reason));
+        }
+        TunApplyOutcome::Rejected(failure) => {
+            state.failure = Some(failure);
+        }
+    }
+}
+
+fn apply_tun_outcome_if_active(
+    session: SessionToken,
+    sessions: &Session,
+    state: &mut TunRuntime,
+    outcome: TunApplyOutcome,
+) -> bool {
+    if !sessions.is_active(session) {
+        return false;
+    }
+    apply_tun_outcome(state, outcome);
+    true
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -389,6 +444,10 @@ impl Session {
         SessionToken(self.0.fetch_add(1, Ordering::SeqCst) + 1)
     }
 
+    fn current(&self) -> SessionToken {
+        SessionToken(self.0.load(Ordering::SeqCst))
+    }
+
     fn invalidate(&self) {
         self.0.fetch_add(1, Ordering::SeqCst);
     }
@@ -456,13 +515,6 @@ impl Core {
         send_event(&self.events, event);
     }
 
-    fn set_tun_state(&self, state: TunRuntime) {
-        if let Ok(mut slot) = self.tun.lock() {
-            *slot = state.clone();
-        }
-        self.emit(CoreEvent::TunState { state });
-    }
-
     fn disable_tun_best_effort(api: &Api) {
         let _ = api.patch_configs(serde_json::json!({ "tun": { "enable": false } }));
     }
@@ -473,6 +525,9 @@ impl Core {
         }
         let next = {
             let mut slot = self.tun.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.pending == Some(false) {
+                return;
+            }
             match event {
                 TunLogEvent::Success => {
                     if !(slot.effective || slot.pending == Some(true)) {
@@ -501,6 +556,156 @@ impl Core {
         }
         if failed && self.session.is_active(session) {
             Self::disable_tun_best_effort(api);
+        }
+    }
+
+    fn finish_tun_apply(&self, session: SessionToken, outcome: TunApplyOutcome) -> Option<TunRuntime> {
+        let state = {
+            let mut slot = self.tun.lock().unwrap_or_else(|e| e.into_inner());
+            if !apply_tun_outcome_if_active(session, &self.session, &mut slot, outcome) {
+                return None;
+            }
+            slot.clone()
+        };
+        if self.session.is_active(session) {
+            self.emit(CoreEvent::TunState {
+                state: state.clone(),
+            });
+        }
+        Some(state)
+    }
+
+    /// 在同一内核会话内热应用 TUN 开关。权限不足时只更新失败状态，不重启内核。
+    pub fn apply_tun(
+        self: &Arc<Self>,
+        settings: Settings,
+        profile: Option<Profile>,
+        enable: bool,
+    ) {
+        let core = self.clone();
+        std::thread::spawn(move || core.run_apply_tun(settings, profile, enable));
+    }
+
+    fn run_apply_tun(
+        self: &Arc<Self>,
+        settings: Settings,
+        profile: Option<Profile>,
+        enable: bool,
+    ) {
+        let _guard = self.op_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let session = self.session.current();
+        if !self.session.is_active(session) {
+            return;
+        }
+        let Some(api) = self.api() else {
+            self.finish_tun_apply(session, TunApplyOutcome::ReloadFailed("内核未运行".into()));
+            return;
+        };
+        if enable {
+            let allowed = if cfg!(windows) {
+                self.use_helper.load(Ordering::SeqCst) && helper::probe().current
+            } else if cfg!(target_os = "linux") {
+                helper::probe().ready
+            } else {
+                false
+            };
+            if !allowed {
+                let failure = if cfg!(windows) {
+                    let probe = helper::probe();
+                    if probe.current {
+                        TunFailure::KernelRejected("当前内核未由 Helper 托管".into())
+                    } else if probe.ready {
+                        TunFailure::HelperOutdated
+                    } else {
+                        TunFailure::HelperMissing
+                    }
+                } else if cfg!(target_os = "linux") {
+                    TunFailure::PermissionMissing
+                } else {
+                    TunFailure::KernelRejected("当前平台不支持 TUN".into())
+                };
+                self.finish_tun_apply(session, TunApplyOutcome::Rejected(failure));
+                return;
+            }
+        }
+        let pending_state = {
+            let mut slot = self.tun.lock().unwrap_or_else(|e| e.into_inner());
+            if !self.session.is_active(session) {
+                return;
+            }
+            slot.pending = Some(enable);
+            slot.wanted = enable;
+            slot.failure = None;
+            slot.clone()
+        };
+        self.emit(CoreEvent::TunState {
+            state: pending_state,
+        });
+        let mut runtime_settings = settings;
+        runtime_settings.tun = enable;
+        let path = match write_runtime_config(&self.data_dir, &runtime_settings, profile.as_ref()) {
+            Ok(path) => path,
+            Err(e) => {
+                self.finish_tun_apply(session, TunApplyOutcome::ReloadFailed(e));
+                return;
+            }
+        };
+        if !self.session.is_active(session) {
+            return;
+        }
+        if let Err(e) = api.reload_config(&path.to_string_lossy()) {
+            self.finish_tun_apply(session, TunApplyOutcome::ReloadFailed(e));
+            return;
+        }
+        if enable {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if !self.session.is_active(session) {
+                    return;
+                }
+                let pending = self
+                    .tun
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .pending;
+                if pending.is_none() {
+                    return;
+                }
+                if Instant::now() >= deadline {
+                    let state = self.finish_tun_apply(session, TunApplyOutcome::EnableTimeout);
+                    if state.is_some_and(|state| state.failure.is_some()) {
+                        Self::disable_tun_best_effort(&api);
+                    }
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        } else {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut last_error = String::new();
+            loop {
+                if !self.session.is_active(session) {
+                    return;
+                }
+                match api.configs() {
+                    Ok(configs) if !configs.tun.enable => {
+                        self.finish_tun_apply(session, TunApplyOutcome::Disabled);
+                        return;
+                    }
+                    Ok(_) => {}
+                    Err(e) => last_error = e,
+                }
+                if Instant::now() >= deadline {
+                    let reason = if last_error.is_empty() {
+                        "等待内核关闭 TUN 超时".into()
+                    } else {
+                        last_error
+                    };
+                    self.finish_tun_apply(session, TunApplyOutcome::DisableFailed(reason));
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
         }
     }
 
@@ -1333,5 +1538,79 @@ mod tests {
         );
         assert_eq!(parse_tun_log("[ERROR] failed to load config: bad yaml"), None);
         assert_eq!(parse_tun_log("normal log line"), None);
+    }
+
+    fn pending_tun(effective: bool, pending: Option<bool>) -> TunRuntime {
+        TunRuntime {
+            wanted: pending.unwrap_or(effective),
+            effective,
+            pending,
+            owner: TunOwner::Helper,
+            failure: None,
+        }
+    }
+
+    #[test]
+    fn apply_tun_outcome_enable_transitions() {
+        let mut success = pending_tun(false, Some(true));
+        apply_tun_outcome(&mut success, TunApplyOutcome::Enabled);
+        assert!(success.effective);
+        assert_eq!(success.pending, None);
+        assert_eq!(success.failure, None);
+
+        let mut failed = pending_tun(false, Some(true));
+        apply_tun_outcome(&mut failed, TunApplyOutcome::EnableFailed("access denied".into()));
+        assert!(!failed.effective);
+        assert_eq!(failed.pending, None);
+        assert_eq!(failed.failure, Some(TunFailure::Runtime("access denied".into())));
+
+        let mut timeout = pending_tun(false, Some(true));
+        apply_tun_outcome(&mut timeout, TunApplyOutcome::EnableTimeout);
+        assert!(!timeout.effective);
+        assert_eq!(timeout.pending, None);
+        assert_eq!(timeout.failure, Some(TunFailure::Timeout));
+    }
+
+    #[test]
+    fn apply_tun_outcome_disable_transitions() {
+        let mut success = pending_tun(true, Some(false));
+        apply_tun_outcome(&mut success, TunApplyOutcome::Disabled);
+        assert!(!success.effective);
+        assert_eq!(success.pending, None);
+        assert_eq!(success.failure, None);
+
+        let mut failed = pending_tun(true, Some(false));
+        apply_tun_outcome(&mut failed, TunApplyOutcome::DisableFailed("still enabled".into()));
+        assert!(failed.effective);
+        assert_eq!(failed.pending, None);
+        assert_eq!(failed.failure, Some(TunFailure::Runtime("still enabled".into())));
+    }
+
+    #[test]
+    fn apply_tun_outcome_reload_failure_keeps_effective_state() {
+        let mut state = pending_tun(true, Some(false));
+        apply_tun_outcome(&mut state, TunApplyOutcome::ReloadFailed("bad config".into()));
+        assert!(state.effective);
+        assert_eq!(state.pending, None);
+        assert_eq!(
+            state.failure,
+            Some(TunFailure::KernelRejected("bad config".into()))
+        );
+    }
+
+    #[test]
+    fn stale_session_tun_outcome_is_discarded() {
+        let sessions = Session::new();
+        let old = sessions.begin();
+        sessions.invalidate();
+        let mut state = pending_tun(false, Some(true));
+        assert!(!apply_tun_outcome_if_active(
+            old,
+            &sessions,
+            &mut state,
+            TunApplyOutcome::Enabled
+        ));
+        assert!(!state.effective);
+        assert_eq!(state.pending, Some(true));
     }
 }

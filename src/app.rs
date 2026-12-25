@@ -30,7 +30,9 @@ use crate::backend::config::{
 use crate::backend::file_dialog;
 use crate::backend::helper;
 use crate::backend::hotkeys;
-use crate::backend::kernel::{Core, CoreEvent, TunFailure, TunRuntime, send_event, validate_config_text};
+use crate::backend::kernel::{
+    Core, CoreEvent, TunFailure, TunOwner, TunRuntime, send_event, validate_config_text,
+};
 use crate::backend::system_proxy;
 use crate::backend::update::{self, UpdateInfo};
 use crate::backend::usage::{self, TrafficUsage, load_usage, save_usage};
@@ -1537,6 +1539,18 @@ impl Myhomo {
                 self.settings.tun = true;
                 self.tun.wanted = true;
                 self.persist_settings();
+                if self.kernel_running {
+                    if self.tun.owner == TunOwner::Helper {
+                        self.tun.pending = Some(true);
+                        self.tun.failure = None;
+                        self.core
+                            .apply_tun(self.settings.clone(), self.selected_profile(), true);
+                    } else {
+                        self.restart_for_tun_with_helper(cx);
+                    }
+                } else {
+                    self.tun.failure = None;
+                }
                 self.show_snackbar(format!("{label}已就绪，TUN 模式已开启"));
             } else {
                 self.show_snackbar(format!("{label}已就绪"));
@@ -2545,11 +2559,6 @@ impl Myhomo {
         }
     }
 
-    /// TUN 开关需要重建内核会话，只能手动重启后生效。
-    fn restart_required_setting(&mut self) {
-        self.persist_settings();
-    }
-
     pub(crate) fn set_log_level(&mut self, value: &str) {
         let value = LOG_LEVELS
             .iter()
@@ -3308,23 +3317,13 @@ impl Myhomo {
         );
     }
 
-    fn tun_preflight_failure(&mut self) -> Option<TunFailure> {
-        let probe = helper::probe();
-        self.helper_ready = probe.ready;
-        self.helper_outdated = probe.ready && !probe.current;
-        if cfg!(windows) {
-            if probe.current {
-                None
-            } else if probe.ready {
-                Some(TunFailure::HelperOutdated)
-            } else {
-                Some(TunFailure::HelperMissing)
-            }
-        } else if cfg!(target_os = "linux") {
-            (!probe.ready).then_some(TunFailure::PermissionMissing)
-        } else {
-            None
-        }
+    fn restart_for_tun_with_helper(&mut self, cx: &mut Context<Self>) {
+        self.kernel_message = None;
+        self.tun.pending = Some(true);
+        self.tun.failure = None;
+        self.kernel_starting = true;
+        self.core.start(self.settings.clone(), self.selected_profile());
+        cx.notify();
     }
 
     pub(crate) fn set_tun(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -3333,20 +3332,55 @@ impl Myhomo {
         }
         self.settings.tun = on;
         self.tun.wanted = on;
-        self.restart_required_setting();
+        self.persist_settings();
         if !on {
+            self.tun.failure = None;
+            if self.kernel_running {
+                self.tun.pending = Some(false);
+                self.core
+                    .apply_tun(self.settings.clone(), self.selected_profile(), false);
+            } else {
+                self.tun.pending = None;
+            }
+            cx.notify();
+            return;
+        }
+        if !self.kernel_running {
             self.tun.pending = None;
             self.tun.failure = None;
-        } else if self.kernel_running {
-            if let Some(failure) = self.tun_preflight_failure() {
-                self.tun.effective = false;
-                self.tun.failure = Some(failure);
-            } else {
-                self.tun.failure = None;
-            }
-        } else {
-            self.tun.failure = None;
+            cx.notify();
+            return;
         }
+        let probe = helper::probe();
+        self.helper_ready = probe.ready;
+        self.helper_outdated = probe.ready && !probe.current;
+        if cfg!(windows) && self.tun.owner != TunOwner::Helper {
+            if probe.current {
+                self.restart_for_tun_with_helper(cx);
+            } else {
+                self.tun.pending = None;
+                self.tun.effective = false;
+                self.tun.failure = Some(if probe.ready {
+                    TunFailure::HelperOutdated
+                } else {
+                    TunFailure::HelperMissing
+                });
+                cx.notify();
+            }
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if !probe.ready {
+            self.tun.pending = None;
+            self.tun.effective = false;
+            self.tun.failure = Some(TunFailure::PermissionMissing);
+            cx.notify();
+            return;
+        }
+        self.tun.pending = Some(true);
+        self.tun.failure = None;
+        self.core
+            .apply_tun(self.settings.clone(), self.selected_profile(), true);
         cx.notify();
     }
 
@@ -3354,11 +3388,32 @@ impl Myhomo {
         if !self.settings.tun {
             return;
         }
-        if self.kernel_running {
-            self.restart_kernel();
-        } else {
+        if !self.kernel_running {
             self.start_kernel();
+            cx.notify();
+            return;
         }
+        let probe = helper::probe();
+        self.helper_ready = probe.ready;
+        self.helper_outdated = probe.ready && !probe.current;
+        if cfg!(windows) && self.tun.owner != TunOwner::Helper {
+            if probe.current {
+                self.restart_for_tun_with_helper(cx);
+            } else {
+                self.tun.pending = None;
+                self.tun.failure = Some(if probe.ready {
+                    TunFailure::HelperOutdated
+                } else {
+                    TunFailure::HelperMissing
+                });
+                cx.notify();
+            }
+            return;
+        }
+        self.tun.pending = Some(true);
+        self.tun.failure = None;
+        self.core
+            .apply_tun(self.settings.clone(), self.selected_profile(), true);
         cx.notify();
     }
 
@@ -4150,6 +4205,11 @@ impl Myhomo {
                         } else {
                             format!("{label}已就绪，TUN 模式已开启")
                         };
+                        if self.kernel_running {
+                            self.restart_for_tun_with_helper(cx);
+                        } else {
+                            self.tun.failure = None;
+                        }
                         self.show_snackbar(message);
                     } else {
                         self.show_snackbar(if updated {

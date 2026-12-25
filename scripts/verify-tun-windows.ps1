@@ -280,7 +280,7 @@ function Get-DecodedUiText {
 
 function Invoke-Winapp {
     param(
-        [Parameter(Mandatory)][string[]]$Arguments,
+        [Parameter(Mandatory)][AllowEmptyString()][string[]]$Arguments,
         [switch]$AllowFailure
     )
     $output = & winapp @Arguments 2>&1

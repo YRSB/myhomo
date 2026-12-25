@@ -772,7 +772,7 @@ impl Myhomo {
         } else {
             "需先安装并授权 Helper 服务".to_string()
         };
-        let tun_switch_disabled = !helper_ready || self.helper_busy;
+        let tun_switch_disabled = self.helper_busy || self.tun.pending.is_some();
         let uninstall_label = if linux_tun { "撤销授权" } else { "卸载" };
         let uninstall = material_button("uninstall-helper", ButtonVariant::Text)
             .tone(ButtonTone::Danger)
@@ -860,6 +860,34 @@ impl Myhomo {
                     "正在等待管理员授权；如已弹出 UAC，请确认。"
                 },
             ));
+        }
+        if let Some(failure) = &self.tun.failure {
+            let banner = notice_banner(
+                "settings-tun-failure",
+                NoticeKind::Danger,
+                format!("TUN 模式本次运行未生效：{}", failure.reason()),
+            );
+            let banner = if let Some(label) = failure.helper_action_label() {
+                banner.child(
+                    material_button("settings-tun-fix", ButtonVariant::Tonal)
+                        .button_size(ButtonSize::Small)
+                        .label(label)
+                        .disabled(self.helper_busy)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.install_helper(true, cx);
+                        })),
+                )
+            } else {
+                banner.child(
+                    material_button("settings-tun-retry", ButtonVariant::Tonal)
+                        .button_size(ButtonSize::Small)
+                        .label("重试")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.retry_tun(cx);
+                        })),
+                )
+            };
+            tun_section = tun_section.child(banner);
         }
 
         let tun_mtu_field = input_context_menu(

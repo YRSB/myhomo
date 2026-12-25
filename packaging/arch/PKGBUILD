@@ -1,6 +1,6 @@
 # Maintainer: myhomo
 pkgname=myhomo
-pkgver=0.1.8
+pkgver=0.1.9
 pkgrel=1
 pkgdesc="Concord desktop console built with GPUI and Material 3"
 arch=('x86_64')

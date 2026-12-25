@@ -1,20 +1,39 @@
 ---
 name: verify-myhomo
-description: "Launch myhomo (GPUI Windows desktop app) under an isolated APPDATA profile and drive it like a user through winapp UI Automation, prove mapped features with UI plus on-disk evidence, and clean up. Use when asked to verify a change in this repo, prove UI behavior, run /verify-myhomo, or exercise a feature from features/."
+description: "Launch myhomo (GPUI Windows desktop app) in Windows Sandbox with winapp, drive it like a user through winapp UI Automation with --on sandbox, prove mapped features with UI plus on-disk evidence pulled to the host, and clean up. Use when asked to verify a change in this repo, prove UI behavior, run /verify-myhomo, or exercise a feature from features/."
 ---
 
 # Verify myhomo
 
-This skill runs the real `myhomo.exe` desktop app, drives it through Windows UI
-Automation with the `winapp ui` CLI, and keeps proof artifacts under
-`target/verify-runs/<run>/artifacts/`. It never drives the user's installed
-copy in `C:\Program Files\myhomo` and never uses the real `%APPDATA%\myhomo`.
+This skill builds `myhomo.exe` on the host, deploys it into Windows Sandbox
+through `winapp run --on sandbox`, drives the guest app from the host with
+`winapp ui --on sandbox -a <guest pid>`, and keeps proof artifacts under the
+host's `target/verify-runs/<run>/artifacts/`. It never drives the user's
+installed copy in `C:\Program Files\myhomo` and never uses the host's real
+`%APPDATA%\myhomo`.
 
 The primary surface is the GPUI desktop window. The repo also builds a Linux
-binary, but the harness below is Windows-only (verified with PowerShell 7.7,
+binary, but this harness is Windows-only (verified with PowerShell 7.7,
 `winapp` 0.9.0, Rust 1.100.1). The repo's existing unit tests live in
 `src/**/mod tests` and run with `cargo test --locked`; they are not a substitute
 for driving the UI.
+
+## Sandbox rules and prerequisites
+
+- Windows 11 24H2 or newer, hardware virtualization, and the Windows Sandbox
+  feature/client ready. `winapp target snapshot sandbox --json` reports host
+  prerequisites without creating a Sandbox.
+- Never enable Windows features, restart Windows, or stop an existing Sandbox
+  automatically. On a prerequisite error, report winapp's error and ask before
+  elevation or restarting.
+- One Windows Sandbox is shared by all apps and workflows. The helper reuses a
+  running Sandbox and never stops it. Run one active myhomo verification at a
+  time; `launch` refuses while another `myhomo` process is running in the guest.
+- winapp's Sandbox channel is local loopback gRPC. If `HTTP_PROXY` or
+  `HTTPS_PROXY` is set on the host, include `localhost,127.0.0.1,::1` in
+  `NO_PROXY` before invoking `winapp`. The script merges those entries itself;
+  do the same in shells that call `winapp ui` directly.
+- Builds remain on the host. Do not treat Windows Sandbox as build isolation.
 
 ## Launch
 
@@ -26,25 +45,44 @@ pwsh -NoProfile -File .agents/skills/verify-myhomo/scripts/verify-myhomo.ps1 lau
 
 The helper:
 
-1. Runs `cargo build --locked --bin myhomo` (about a minute on a cold debug
-   build; pass `-SkipBuild` only when `target\debug\myhomo.exe` is already fresh
-   for the current source).
-2. Creates `target/verify-runs/<yyyyMMdd-HHmmss>/` (or `-RunDir <path>`), with
-   `artifacts/`, `pid.txt`, `run.json`, and `appdata/myhomo/settings.json`.
-3. Starts `target\debug\myhomo.exe` with `APPDATA=<runDir>\appdata`, waits for
-   the main window titled `myhomo`, and prints:
+1. Runs `cargo build --locked --bin myhomo` on the host (pass `-SkipBuild` only
+   when `target\debug\myhomo.exe` is fresh for the current source; a custom
+   `-Exe` skips the build).
+2. Stages a loose-layout package under `target\verify-sandbox\stage`:
+   `myhomo.exe`, `vcruntime140.dll`/`vcruntime140_1.dll` copied from the host's
+   `System32` (the Sandbox image does not ship the MSVC runtime), and a
+   generated `Package.appxmanifest` when missing.
+3. Runs `winapp run <stage> --on sandbox --no-launch --json` to reuse or start
+   the Sandbox and deploy the package, then reads the guest `workRoot`. It
+   pushes the guest helper, settings seed, and `.agents/skills/verify-myhomo/fixtures/`
+   under `<workRoot>\verify-myhomo\<runId>\`, replaces guest
+   `%APPDATA%\myhomo` from the seed (refusing if another `myhomo` is running),
+   and runs `winapp run <stage> --on sandbox --detach --json`.
+4. Waits up to 20 seconds for the guest `winapp ui status --on sandbox -a <pid>`
+   to report a main window titled `myhomo`.
+5. Creates the host run directory under `target/verify-runs/<timestamp>/` (or
+   `-RunDir <path>`) with `seed\myhomo\settings.json`, `artifacts\`,
+   `run.json`, and `pid.txt`, then prints:
 
 ```text
 RUN_DIR=<runDir>
-PID=<pid>
-APPDATA=<runDir>\appdata
+PID=<guest pid>
+WORKFLOW_ID=verify-myhomo-<guest pid>
+UI_TARGET=--on sandbox -a <guest pid>
 ARTIFACTS=<runDir>\artifacts
+GUEST_APPDATA=<guest appdata path>
+GUEST_FIXTURES=<guest fixtures path>
 ```
+
+`run.json` records host paths (`runDir`, `artifacts`, `exe`, `exeSha256`,
+`gitHead`, `stageDir`), the guest PID (`pid`), `workflowId`, `uiTargetArgs`, and
+the guest paths (`guestWorkRoot`, `guestRunDir`, `guestFixtures`,
+`guestAppdata`, `guestSettings`).
 
 Why the seed file exists: a first launch with default settings would start the
 Concord kernel (`auto_start: true`), check GitHub for updates, register global
-hotkeys, keep a tray icon, and hide on close. Verification scaffolding seeds
-`settings.json` with:
+hotkeys, keep a tray icon, and hide on close. Launch seeds the guest's
+`%APPDATA%\myhomo\settings.json` with:
 
 ```json
 {
@@ -70,11 +108,9 @@ hotkeys, keep a tray icon, and hide on close. Verification scaffolding seeds
 
 The nonstandard `38910`/`38911` ports keep an isolated kernel away from the
 real app's defaults (`7890`/`19090`). `close_to_tray: false` makes closing the
-window exit cleanly. The app has no single-instance lock, so several isolated
-instances can coexist; always target the recorded PID.
-
-Never launch `myhomo.exe` without the `APPDATA` override for verification. Do
-not run the installed binary.
+window exit cleanly. The guest `%APPDATA%\myhomo` is scratch state shared by
+everything in this Sandbox: launch replaces it from the seed, and stop clears
+it. Never launch the host's installed `myhomo.exe` for verification.
 
 ## Doctor
 
@@ -82,14 +118,14 @@ not run the installed binary.
 pwsh -NoProfile -File .agents/skills/verify-myhomo/scripts/verify-myhomo.ps1 doctor -RunDir <runDir>
 ```
 
-Read-only check that answers whether the instance is worth driving. It checks
-`run.json` ownership, that the recorded PID exists and still points at the
-launched executable, that the executable SHA-256 matches launch time, that the
-window title is `myhomo`, that the process answers, that `winapp ui status -a
-<AppPid>` connects, that the isolated `settings.json` exists, and reports any
-`concord` child process. Run it before the first drive and again after any
-surprising failure or failed drive. It exits nonzero with `FAIL:` lines when the
-instance is stale or broken.
+Answers whether the instance is worth driving. It checks the host metadata and
+artifact directory, the host executable hash, that the Sandbox is running and
+attached, that the guest desktop reports real input and capture ready, that
+`winapp ui status --on sandbox -a <pid>` sees the titled main window, that the
+guest helper sees a valid `settings.json`, that the recorded guest PID exists,
+and warns about baseline flags or other `myhomo` processes. Run it before the
+first drive and after any surprising failure or failed drive. It exits nonzero
+with `FAIL:` lines when the instance is stale or broken.
 
 ## Drive
 
@@ -99,6 +135,8 @@ Load the recorded identity once per shell:
 $run = Get-Content <runDir>\run.json -Raw | ConvertFrom-Json
 $AppPid = $run.pid
 $env:WINAPP_UI_WORKFLOW_ID = $run.workflowId
+# Only needed when HTTP_PROXY/HTTPS_PROXY are set:
+# $env:NO_PROXY = (@($env:NO_PROXY -split ',') + 'localhost','127.0.0.1','::1' | Where-Object { $_ } | Select-Object -Unique) -join ','
 ```
 
 In Git Bash:
@@ -109,60 +147,97 @@ AppPid=$(tr -d '\r\n' < "$RUN_DIR/pid.txt")
 export WINAPP_UI_WORKFLOW_ID="verify-myhomo-$AppPid"
 ```
 
-Examples call the recorded app PID `$AppPid` because `$PID` is a read-only
-automatic variable in PowerShell. Always pass `-a $AppPid` (not `-a myhomo`).
+Examples call the guest app PID `$AppPid`; always pass
+`--on sandbox -a $AppPid` (never `-a myhomo`). `$AppPid` is a guest PID: never
+use host `Get-Process`, `Stop-Process`, `Get-CimInstance Win32_Process`,
+`CloseMainWindow`, or host `taskkill` on it. Use `winapp ui --on sandbox`,
+`winapp target exec sandbox`, or the guest helper for guest operations.
+
 Commands:
 
-- Read-only discovery: `winapp ui inspect -a $AppPid --interactive`,
-  `winapp ui search <text> -a $AppPid`, `winapp ui list-windows -a $AppPid`,
-  `winapp ui status -a $AppPid`. These do not wait for the desktop.
-- Drive: `winapp ui invoke <selector> -a $AppPid` uses the control's UIA pattern
-  (TabItems and radios use SelectionItemPattern; switches use TogglePattern;
-  some buttons use InvokePattern). Use `winapp ui click <selector> -a $AppPid`
-  when a custom GPUI button exposes no invoke pattern (the settings pane
-  buttons `内核`/`系统集成`/`DNS`/`网络与测速`/`外观与编辑`/`启动与窗口`/`流量统计`/`快捷键`/`关于更新与备份` are like this).
-- Text entry: `winapp ui set-value "<accessible name>" "<text>" -a $AppPid` for
-  labeled edits; re-inspect if an edit has no name (port and delay dialogs).
-- `winapp ui wait-for <selector> -a $AppPid --timeout 5000` after switching a
-  top-level tab or opening a pane; GPUI redraws asynchronously and an immediate
-  inspect can still show the previous page.
-- Finish each logical UI sequence with `winapp ui yield`.
+- Read-only discovery: `winapp ui inspect --on sandbox -a $AppPid --interactive`,
+  `winapp ui search <text> --on sandbox -a $AppPid`,
+  `winapp ui list-windows --on sandbox -a $AppPid`,
+  `winapp ui status --on sandbox -a $AppPid`. These do not wait for the
+  desktop.
+- The seed starts with the navigation rail collapsed. If `展开导航栏` is
+  present, invoke it before switching top-level tabs; invoking `设置` while the
+  rail stayed collapsed did not navigate.
+- Drive: `winapp ui invoke <selector> --on sandbox -a $AppPid` uses the
+  control's UIA pattern (TabItems and radios use SelectionItemPattern; switches
+  use TogglePattern; some buttons use InvokePattern). Use
+  `winapp ui click <selector> --on sandbox -a $AppPid` when a custom GPUI
+  button exposes no invoke pattern (the settings pane buttons
+  `内核`/`系统集成`/`DNS`/`网络与测速`/`外观与编辑`/`启动与窗口`/`流量统计`/`快捷键`/`关于更新与备份`
+  are like this).
+- If the host desktop is locked, `winapp ui click`/`focus` fail with "No
+  interactive desktop is available" even when `doctor` passed (the snapshot can
+  still report input/capture ready). UIA inspect/invoke and window screenshots
+  still work, and `winapp ui send-keys enter --target "<custom button>" --on sandbox -a $AppPid`
+  (default post-message transport) can activate a custom GPUI row. State in
+  the proof that pointer input was unavailable; do not claim real pointer
+  input.
+- Text entry: `winapp ui set-value "<accessible name>" "<text>" --on sandbox -a $AppPid`
+  for labeled edits; re-inspect if an edit has no name (port and delay
+  dialogs).
+- `winapp ui wait-for <selector> --on sandbox -a $AppPid --timeout 5000` after
+  switching a top-level tab or opening a pane; GPUI redraws asynchronously and
+  an immediate inspect can still show the previous page.
+- Finish each logical UI sequence with `winapp ui yield --on sandbox`.
 
 Before mutating anything, read the matching feature file in
 `features/README.md`. Drive from the feature file's user path, not by writing
-application state or calling internal helpers.
+application state or calling internal helpers. Fixtures are available to the
+guest under `$run.guestFixtures`; host paths are not visible to the guest app.
+A loopback fixture server (port 38912) must run inside the guest, not on the
+host.
 
 ## Evidence
 
-Every run keeps its artifacts in `<runDir>\artifacts\`. A proof needs the user
-action, the visible result, and the on-disk side effect:
+Every run keeps its artifacts in the host's `<runDir>\artifacts\`. A proof needs
+the user action, the visible result, and the on-disk side effect. Screenshots
+and UIA snapshots written by host `winapp ui` land directly in `artifacts\`;
+guest appdata files must be pulled with `capture`:
 
 ```powershell
+$run = Get-Content <runDir>\run.json -Raw | ConvertFrom-Json
+$AppPid = $run.pid
+$env:WINAPP_UI_WORKFLOW_ID = $run.workflowId
+
 # Before an action
-winapp ui inspect -a $AppPid --json | Set-Content "<runDir>\artifacts\<feature>-before.uia.json" -Encoding utf8
-Copy-Item $run.settings "<runDir>\artifacts\settings-before.json"
-# Action
-winapp ui invoke "深色" -a $AppPid
+winapp ui inspect --on sandbox -a $AppPid --json | Set-Content "<runDir>\artifacts\<feature>-before.uia.json" -Encoding utf8
+pwsh -NoProfile -File .agents/skills/verify-myhomo/scripts/verify-myhomo.ps1 capture -RunDir <runDir> -File settings.json -Out settings-before.json
+
+# Action (after navigating to the control)
+winapp ui invoke "<selector>" --on sandbox -a $AppPid
+
 # After the action
-winapp ui inspect -a $AppPid --json | Set-Content "<runDir>\artifacts\<feature>-after.uia.json" -Encoding utf8
-winapp ui screenshot -a $AppPid --output "<runDir>\artifacts\<feature>-after.png"
-Copy-Item $run.settings "<runDir>\artifacts\settings-after.json"
+winapp ui inspect --on sandbox -a $AppPid --json | Set-Content "<runDir>\artifacts\<feature>-after.uia.json" -Encoding utf8
+winapp ui screenshot --on sandbox -a $AppPid -o "<runDir>\artifacts\<feature>-after.png"
+pwsh -NoProfile -File .agents/skills/verify-myhomo/scripts/verify-myhomo.ps1 capture -RunDir <runDir> -File settings.json -Out settings-after.json
 ```
+
+`capture` copies a guest file or directory relative to guest
+`%APPDATA%\myhomo` (`settings.json`, `profiles.json`, `profiles/<id>.yaml`,
+`runtime.yaml`, `concord.log`, ...) to `<runDir>\artifacts\<Out>`; `-Out`
+defaults to `-File`, and both must be relative paths without `..`. It is the
+only supported way to read guest appdata from the host.
 
 Proof standards:
 
 - Exercise the real user path (button, radio, switch, dialog, typed input).
-  Do not write `settings.json` or `profiles.json` after launch and call that a
-  UI proof; only the initial launch seed is written outside the UI.
+  Do not write guest `settings.json` or `profiles.json` after launch and call
+  that a UI proof; only the launch seed is written outside the UI.
 - Capture the action and the resulting state. A screenshot shows identity and
   visual change; a UIA snapshot/inspect output identifies controls and labels;
-  a settings/`profiles.json` copy or diff proves persistence.
+  a captured `settings.json`/`profiles.json` copy or diff proves persistence.
 - Compare only the fields the journey owns. Window geometry writes
   `window_x`/`window_y`/`window_width`/`window_height` on close and can move
   during a run.
 - If a journey's precondition is unreachable (missing kernel, offline network,
-  Helper conflict), report it with the attempted command and unmet
-  precondition. Never report a skipped path as verified through another path.
+  Helper conflict, guest-only fixture server absent), report it with the
+  attempted command and unmet precondition. Never report a skipped path as
+  verified through another path.
 - Do not delete or overwrite proof artifacts during cleanup.
 
 ## Cleanup
@@ -171,27 +246,53 @@ Proof standards:
 pwsh -NoProfile -File .agents/skills/verify-myhomo/scripts/verify-myhomo.ps1 stop -RunDir <runDir>
 ```
 
-The helper closes the recorded window gracefully (`CloseMainWindow`, which
-exits because `close_to_tray` is seeded false). If the window is hidden to the
-tray or unresponsive after 6 seconds, it force-stops only the recorded PID and
-reports the method. It snapshots children of that app PID before stopping and
-force-stops only leftover `concord*` children of that PID. It then removes the
-scratch `appdata` tree file by file and removes empty directories from the
-deepest level up without recursive deletion. It never kills by process name,
-never touches the real installed instance, and never deletes `artifacts/` or
-`run.json`. After cleanup, verify:
+The helper first reads `winapp target snapshot sandbox --json` so it does not
+start a stopped Sandbox. If the Sandbox is attached, it pushes the guest helper
+and:
+
+- closes the recorded guest process gracefully (`CloseMainWindow` inside the
+  guest), waits up to 6 seconds, and force-kills only the recorded guest PID if
+  needed;
+- snapshots children of that guest PID before closing and force-kills only
+  leftover `concord*` children; other children are reported and left alone;
+- removes guest `%APPDATA%\myhomo` only when no other `myhomo` process remains;
+  otherwise it warns and keeps the shared appdata;
+- updates `run.json` with `stoppedAt`, `stopMethod`,
+  `killedLeftoverChildren`, `childWarnings`, `remainingMyhomoPids`, and
+  `guestAppdataCleaned`.
+
+It never stops the Windows Sandbox, never kills by process name, and never
+touches the host's installed copy or real host `%APPDATA%\myhomo`. It does not
+delete `artifacts/` or `run.json`. After cleanup, verify in the guest and on
+the host:
 
 ```powershell
-if (Get-Process -Id $AppPid -ErrorAction SilentlyContinue) { 'instance still alive' }
+$env:NO_PROXY = (@($env:NO_PROXY -split ',') + 'localhost','127.0.0.1','::1' | Where-Object { $_ } | Select-Object -Unique) -join ','
+winapp target exec sandbox -- tasklist.exe /FI "IMAGENAME eq myhomo.exe" /FO CSV
 Get-ChildItem "<runDir>\artifacts"
 ```
 
-## Helper script
+Require the recorded guest PID to be gone; if another `myhomo` process exists,
+it belongs to another instance and stop leaves it alone. `stop` leaves the
+development package from `target\verify-sandbox\stage` registered in the
+Sandbox; remove it explicitly with
+`winapp unregister target\verify-sandbox\stage --on sandbox` only when you need
+the registration gone. The guest work directory
+`<workRoot>\verify-myhomo\<runId>` is left in the Sandbox.
 
-`.agents/skills/verify-myhomo/scripts/verify-myhomo.ps1` is the only helper.
-Its three subcommands are shown above (`launch`, `doctor`, `stop`); additional
-parameters are `-RunDir <path>`, `-Exe <path>` and `-SkipBuild` on `launch`. A
-valid local-import fixture is at `fixtures/sample-local.yaml`.
+## Helper scripts
+
+`.agents/skills/verify-myhomo/scripts/verify-myhomo.ps1` is the host helper with
+four subcommands: `launch`, `doctor`, `stop`, and
+`capture -RunDir <runDir> [-File settings.json] [-Out <name>]`. Launch
+parameters are `-RunDir <path>`, `-Exe <path>`, `-SkipBuild`, and `-SeedTun`. A
+valid local-import fixture is at `fixtures/sample-local.yaml`; launch pushes the
+fixtures directory to `$run.guestFixtures`.
+
+`.agents/skills/verify-myhomo/scripts/verify-myhomo-guest.ps1` is pushed into
+the Sandbox and invoked through `winapp target exec sandbox -- powershell.exe`
+(the guest has Windows PowerShell 5, not `pwsh`). It implements guest-side
+seed/reset, capture copy-out, process status, graceful stop, and cleanup.
 
 ## Feature map
 
@@ -205,18 +306,29 @@ The maintained verification map is `features/README.md`:
 - `features/logs.md` covers live logs, filters, search and log settings.
 - `features/connections.md` covers live connections, sorting, search and
   connection settings.
+- `features/usage.md` covers the traffic dashboard and usage journeys.
 
 ## Limits
 
-- This harness drives Windows only. On Linux the app supports X11/Wayland, but
-  the repo has no automation harness and this skill has no Linux driver yet;
-  report Linux UI verification as blocked rather than improvising.
+- This harness requires Windows Sandbox on the host and drives only the
+  Sandbox app. On Linux the app supports X11/Wayland, but the repo has no
+  automation harness and this skill has no Linux driver yet; report Linux UI
+  verification as blocked rather than improvising.
+- The Sandbox is one shared environment: one user, desktop, appdata, and
+  network share. Parallel myhomo verification runs are unsupported. The guest
+  `%APPDATA%\myhomo` is scratch; another running `myhomo` blocks launch.
+- The unpacked MSVC debug build needs `vcruntime140.dll` in the guest; launch
+  copies it from the host's `System32`. If the host lacks it, launch fails with
+  a clear message instead of trying to install anything in the guest.
 - `launch` disables automatic kernel start, update checks, tray-on-close,
-  global hotkeys, system proxy, TUN and startup registration. Journeys that
+  global hotkeys, system proxy, TUN, and startup registration. Journeys that
   need a running kernel must first satisfy the kernel-specific preconditions in
-  `features/settings.md` (free private ports, no conflicting Helper service,
-  and explicit teardown). TUN, system-proxy and Helper-install flows require
-  administrator/UAC or change real OS state and are out of bounds for an
+  `features/settings.md` inside the guest (free private ports, no conflicting
+  Helper service, and explicit teardown). TUN, system-proxy and Helper-install
+  flows require elevation or change real OS state and are out of bounds for an
   isolated smoke run.
-- Other running instances (including the user's installed `myhomo.exe`) and
-  the real `%APPDATA%\myhomo` are not touched by the helper; leave them alone.
+- Loopback fixture servers and other guest-side services must be run inside the
+  guest; the host's loopback is not the app's loopback.
+- `winapp target snapshot sandbox` is read-only. The helper never enables
+  Windows features, restarts Windows, or ends a Sandbox. Existing Sandbox state
+  and unrelated apps are reused and left in place.

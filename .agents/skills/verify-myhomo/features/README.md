@@ -6,49 +6,76 @@ feature file as the recipe.
 
 ## Baseline preconditions
 
-- Launch with `.agents/skills/verify-myhomo/scripts/verify-myhomo.ps1 launch`.
-- Every run gets its own `target/verify-runs/<run>/` and isolated
-  `%APPDATA%` at `<runDir>\appdata`; never drive the real installed app or the
-  real `%APPDATA%\myhomo`.
+- Launch inside Windows Sandbox with
+  `.agents/skills/verify-myhomo/scripts/verify-myhomo.ps1 launch`.
+- Every run gets its own host `target/verify-runs/<run>/` with `artifacts/`
+  and a seed; the app uses the Sandbox guest `%APPDATA%\myhomo`, which `launch`
+  replaces from the seed and `stop` clears. Never drive the host's installed
+  app or the real host `%APPDATA%\myhomo`.
 - `launch` seeds `settings.json` with `auto_start=false`,
   `check_updates_on_startup=false`, `auto_launch=false`,
   `silent_launch=false`, `hotkeys_enabled=false`, `system_proxy=false`,
   `tun=false`, `close_to_tray=false`, fixed light theme, and private ports
   `38910`/`38911`.
-- Run `doctor -RunDir <runDir>` and require `DOCTOR OK`.
-- Load the recorded app PID as `$AppPid` (`$run.pid` in PowerShell,
+- Run `doctor -RunDir <runDir>` and require `DOCTOR OK`; it also requires the
+  Sandbox desktop to report real input and capture ready.
+- Load the recorded guest PID as `$AppPid` (`$run.pid` in PowerShell,
   `AppPid=$(tr -d '\r\n' < <runDir>/pid.txt)` in Git Bash) and target commands
-  with `-a $AppPid`, never `-a myhomo`. Do not name it `$PID` in PowerShell:
-  `$PID` is a read-only automatic variable there.
-- Put proof artifacts under `<runDir>\artifacts\`; cleanup keeps them.
+  with `--on sandbox -a $AppPid`, never `-a myhomo`. `$AppPid` is a guest PID:
+  never use host `Get-Process`, `Stop-Process`, `Get-CimInstance Win32_Process`,
+  or host `taskkill` on it. Do not name it `$PID` in PowerShell: `$PID` is a
+  read-only automatic variable there.
+- If `HTTP_PROXY`/`HTTPS_PROXY` are set, add `localhost,127.0.0.1,::1` to
+  `NO_PROXY` in shells that call `winapp` directly; launch/doctor/stop/capture
+  merge those values themselves.
+- Put proof artifacts under host `<runDir>\artifacts\`; cleanup keeps them.
+  Guest appdata is read with `capture` below, not host filesystem paths.
+- Fixtures are available to the guest app under `$run.guestFixtures`; host
+  paths are not visible inside the Sandbox.
 
 ## Driving conventions
 
 - Start every recipe from the baseline state unless its preconditions say
   otherwise.
-- Use `winapp ui invoke` for controls that expose a UIA pattern (top-level
-  navigation TabItems, radio buttons, switches, labeled primary buttons) and
-  `winapp ui click` for custom GPUI buttons that report no invoke pattern
-  (settings pane rows such as `外观与编辑`, and some toolbars).
-- Use `winapp ui wait-for` after a tab or pane change before the next action;
-  GPUI redraws asynchronously.
-- Run terminal/file checks through the recorded `<runDir>` and isolated
-  `appdata`; never inspect or modify the user's real data directory.
+- Every `winapp ui` command in a recipe runs in the Sandbox; always pass
+  `--on sandbox -a $AppPid` (the commands below include it).
+- The seed starts with the nav rail collapsed. If `展开导航栏` is present,
+  invoke it before switching top-level tabs; `设置` invoked while collapsed did
+  not navigate in the Sandbox.
+- Use `winapp ui invoke --on sandbox -a $AppPid` for controls that expose a
+  UIA pattern (top-level navigation TabItems, radio buttons, switches, labeled
+  primary buttons) and `winapp ui click --on sandbox -a $AppPid` for custom GPUI
+  buttons that report no invoke pattern (settings pane rows such as
+  `外观与编辑`, and some toolbars).
+- If the host desktop is locked, `click`/`focus` fail with "No interactive
+  desktop is available" even when `doctor` passed. UIA inspect/invoke, window
+  screenshots, and `winapp ui send-keys enter --target "<custom button>" --on sandbox -a $AppPid`
+  (post-message) can still drive the UI; record that pointer input was
+  unavailable.
+- Use `winapp ui wait-for --on sandbox -a $AppPid` after a tab or pane change
+  before the next action; GPUI redraws asynchronously.
+- Check guest settings/profiles with
+  `verify-myhomo.ps1 capture -RunDir <runDir> -File <name> [-Out <artifact>]`
+  and read the host copy under `<runDir>\artifacts\`; never inspect or modify
+  the host's real data directory. Loopback fixture servers must run in the
+  guest.
 - Set `WINAPP_UI_WORKFLOW_ID` from `run.json` (`verify-myhomo-<AppPid>`) and finish
-  each sequence with `winapp ui yield`.
+  each sequence with `winapp ui yield --on sandbox`.
 - Restore any mutated setting through the UI or use a fresh run. Do not remove
   proof artifacts during cleanup.
 
 ## Proof and skip reporting
 
 - Capture the user action and the resulting state, not only the final screen.
-- UI proof includes a UIA snapshot (`winapp ui inspect --json`) and a
-  screenshot with the app identity visible.
-- Persisted-setting proof includes a copy of `settings.json` (or
-  `profiles.json` / copied profile files) and a diff of the fields the journey
-  owns. Window geometry fields can change on close.
+- UI proof includes a UIA snapshot
+  (`winapp ui inspect --on sandbox -a $AppPid --json`) and a screenshot with
+  the app identity visible.
+- Persisted-setting proof includes a host copy of `settings.json` (or
+  `profiles.json` / copied profile files) captured before and after, and a diff
+  of the fields the journey owns. Window geometry fields can change on close.
 - File/mutation proof includes a read-only second view of the stored value
-  (for example `profiles.json` plus `profiles/<id>.yaml`).
+  (for example `profiles.json` plus `profiles/<id>.yaml`), both captured from
+  the guest.
 - Record the feature ID and entry point used with every artifact.
 - Report an unreachable path with the attempted command and the unmet
   precondition.
@@ -62,8 +89,8 @@ user-visible behavior. It then uses exactly four H2 sections in this order.
 1. `Sub-features` lists short IDs with one line for each behavior.
 2. `How to get to it (user POV)` lists every user entry point.
 3. `Driving it with winapp ui` starts with `Preconditions:` and uses labeled
-   bullets that pair each user action with an exact command and observable
-   result.
+   bullets that pair each user action with an exact command (with
+   `--on sandbox -a $AppPid`) and observable result.
 4. `Gotchas` lists traps that can waste or invalidate a verification run.
 
 Keep implementation details out of the map. Name only user paths, stable

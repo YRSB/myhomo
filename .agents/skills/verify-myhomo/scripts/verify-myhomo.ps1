@@ -1,70 +1,171 @@
 #requires -Version 7.0
 <#
 .SYNOPSIS
-  Launch, diagnose, and clean up an isolated myhomo desktop instance for
-  verification runs.
+  Launch, capture, diagnose, and clean up a myhomo desktop instance in Windows
+  Sandbox for verification runs.
 
 .DESCRIPTION
-  One run directory holds:
-    run.json          run metadata (PID, binary hash, paths, workflow id)
-    pid.txt           the exact PID to pass to `winapp ui -a`
-    appdata\myhomo\   the instance's %APPDATA%\myhomo (deleted by `stop`)
-    artifacts\        proof artifacts (never deleted by `stop`)
+  The host builds myhomo, stages a loose-layout package under
+  target\verify-sandbox\stage, and deploys it with `winapp run --on sandbox`.
+  A host run directory holds:
 
-  All state written by the app stays under <runDir>\appdata because the child
-  process gets APPDATA=<runDir>\appdata. The script never touches the user's
-  real %APPDATA%\myhomo.
+    run.json      run metadata (guest PID, guest paths, host paths, workflow id)
+    pid.txt       the guest PID to pass to `winapp ui --on sandbox -a`
+    seed\myhomo\  the settings seed copied into guest %APPDATA%\myhomo
+    artifacts\    host proof artifacts (never deleted by stop)
+
+  The app runs in the shared Windows Sandbox using its guest
+  %APPDATA%\myhomo. launch replaces that scratch state from the seed and
+  refuses while another myhomo process is running in the Sandbox. stop never
+  stops or restarts the Sandbox.
 
 .EXAMPLE
   pwsh -NoProfile -File .agents/skills/verify-myhomo/scripts/verify-myhomo.ps1 launch
   pwsh -NoProfile -File .agents/skills/verify-myhomo/scripts/verify-myhomo.ps1 doctor -RunDir <runDir>
+  pwsh -NoProfile -File .agents/skills/verify-myhomo/scripts/verify-myhomo.ps1 capture -RunDir <runDir> -File settings.json -Out settings-before.json
   pwsh -NoProfile -File .agents/skills/verify-myhomo/scripts/verify-myhomo.ps1 stop -RunDir <runDir>
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory, Position = 0)]
-    [ValidateSet('launch', 'doctor', 'stop')]
+    [ValidateSet('launch', 'doctor', 'stop', 'capture')]
     [string]$Command,
     [string]$RunDir,
     [string]$Exe,
     [switch]$SkipBuild,
-    [switch]$SeedTun
+    [switch]$SeedTun,
+    [string]$File = 'settings.json',
+    [string]$Out
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
 
-$ToolVersion = 1
+$ToolVersion = 2
+$PackageName = 'MyHomoVerify'
 $RepoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..\..'))
+$SkillRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $DefaultExe = Join-Path $RepoRoot 'target\debug\myhomo.exe'
+$StageDir = Join-Path $RepoRoot 'target\verify-sandbox\stage'
+$GuestHelperSource = Join-Path $PSScriptRoot 'verify-myhomo-guest.ps1'
+$FixturesSource = Join-Path $SkillRoot 'fixtures'
 
 function Fail([string]$Message) {
     Write-Error $Message -ErrorAction Continue
     exit 1
 }
 
+function Get-OptionalProperty($Object, [string]$Name) {
+    if ($null -eq $Object) { return $null }
+    $prop = $Object.PSObject.Properties[$Name]
+    if ($null -eq $prop) { return $null }
+    return $prop.Value
+}
+
+function Add-LoopbackNoProxy {
+    $parts = @()
+    if ($env:NO_PROXY) { $parts += ($env:NO_PROXY -split ',') }
+    foreach ($hostName in 'localhost', '127.0.0.1', '::1') {
+        if ($parts -notcontains $hostName) { $parts += $hostName }
+    }
+    $env:NO_PROXY = (@($parts | Where-Object { $_ } | Select-Object -Unique) -join ',')
+}
+
+function Invoke-Winapp([string[]]$Arguments) {
+    $output = & winapp @Arguments
+    if ($LASTEXITCODE -ne 0) {
+        throw "winapp $($Arguments -join ' ') 失败（退出码 $LASTEXITCODE）。"
+    }
+    return (($output | Out-String).Trim())
+}
+
+function Invoke-WinappJson([string[]]$Arguments) {
+    $text = Invoke-Winapp $Arguments
+    try {
+        return ($text | ConvertFrom-Json)
+    } catch {
+        throw "winapp 返回的 JSON 无法解析：$text"
+    }
+}
+
+function Get-SandboxSnapshot {
+    return Invoke-WinappJson @('target', 'snapshot', 'sandbox', '--json')
+}
+
+function Assert-SandboxAttached($Snapshot, [string]$Context) {
+    if (-not $Snapshot.running -or -not $Snapshot.attached) {
+        Fail "$Context 需要已连接的 Windows Sandbox（running=$($Snapshot.running), attached=$($Snapshot.attached)）。先 launch；不要自动启动、重启或停止 Sandbox。"
+    }
+    if (-not $Snapshot.workRoot) {
+        Fail 'Sandbox 快照没有返回 workRoot。'
+    }
+}
+
 function Get-RunMeta([string]$Dir) {
-    $metaPath = Join-Path $Dir 'run.json'
+    $fullDir = [IO.Path]::GetFullPath($Dir).TrimEnd('\')
+    $metaPath = Join-Path $fullDir 'run.json'
     if (-not (Test-Path -LiteralPath $metaPath)) {
         Fail "缺少运行元数据：$metaPath。先用 launch 启动实例。"
     }
     $meta = Get-Content -LiteralPath $metaPath -Raw | ConvertFrom-Json
-    if ($meta.tool -ne 'myhomo-verify' -or [int]$meta.version -ne $ToolVersion) {
-        Fail "不是本技能创建的运行目录：$metaPath"
+    $metaVersion = Get-OptionalProperty $meta 'version'
+    $metaTarget = Get-OptionalProperty $meta 'target'
+    if ((Get-OptionalProperty $meta 'tool') -ne 'myhomo-verify' -or [int]$metaVersion -ne $ToolVersion -or [string]$metaTarget -ne 'sandbox') {
+        Fail "不是当前 verify-myhomo 创建的沙盒运行目录：$metaPath"
     }
-    $fullDir = [IO.Path]::GetFullPath($Dir)
-    if (-not $meta.runDir -or ([IO.Path]::GetFullPath([string]$meta.runDir)) -ne $fullDir) {
+    $metaRunDir = [string](Get-OptionalProperty $meta 'runDir')
+    if (-not $metaRunDir -or ([IO.Path]::GetFullPath($metaRunDir).TrimEnd('\') -ne $fullDir)) {
         Fail "运行元数据与目录不匹配：$metaPath"
     }
     return $meta
 }
 
-function Get-ExitedChildren([int]$ParentPid) {
+function Invoke-GuestHelper([string]$GuestRunDir, [string]$RunId, [string[]]$HelperArgs) {
+    Invoke-Winapp @(
+        'target', 'push', 'sandbox', $GuestHelperSource,
+        "verify-myhomo/$RunId/verify-myhomo-guest.ps1", '--json'
+    ) | Out-Null
+    $winappArgs = @(
+        'target', 'exec', 'sandbox', '--cwd', $GuestRunDir, '--',
+        'powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        '-File', '.\verify-myhomo-guest.ps1'
+    ) + $HelperArgs
+    $text = Invoke-Winapp $winappArgs
     try {
-        return @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$ParentPid" -ErrorAction SilentlyContinue)
+        return ($text | ConvertFrom-Json)
     } catch {
-        return @()
+        throw "guest helper 返回的 JSON 无法解析：$text"
     }
+}
+
+function Get-GuestUiStatus([int]$GuestPid) {
+    $json = & winapp ui status --on sandbox -a "$GuestPid" --json 2>$null
+    if ($LASTEXITCODE -ne 0) { return $null }
+    try {
+        return (($json | Out-String) | ConvertFrom-Json)
+    } catch {
+        return $null
+    }
+}
+
+function Sync-File([string]$Source, [string]$Dest) {
+    if (Test-Path -LiteralPath $Dest -PathType Leaf) {
+        $srcHash = (Get-FileHash -LiteralPath $Source -Algorithm SHA256).Hash
+        $dstHash = (Get-FileHash -LiteralPath $Dest -Algorithm SHA256).Hash
+        if ($srcHash -eq $dstHash) { return }
+    }
+    Copy-Item -LiteralPath $Source -Destination $Dest -Force
+}
+
+function Assert-SafeRelativePath([string]$Value, [string]$Name) {
+    if ([string]::IsNullOrWhiteSpace($Value)) { Fail "$Name 不能为空。" }
+    if ([IO.Path]::IsPathRooted($Value) -or $Value.Contains(':')) {
+        Fail "$Name 必须是相对路径：$Value"
+    }
+    $segments = @($Value -split '[\\/]')
+    if ($segments -contains '..') { Fail "$Name 不允许包含 ..：$Value" }
+    if (-not ($segments | Where-Object { $_ -and $_ -ne '.' })) { Fail "$Name 路径为空。" }
 }
 
 function Invoke-Launch {
@@ -76,7 +177,7 @@ function Invoke-Launch {
     }
 
     if (-not $SkipBuild -and -not $customExe) {
-        Write-Host "Building myhomo... ($RepoRoot)"
+        Write-Host "Building myhomo on the host... ($RepoRoot)"
         Push-Location $RepoRoot
         try {
             & cargo build --locked --bin myhomo
@@ -98,15 +199,15 @@ function Invoke-Launch {
             $n++
         }
     }
-    $runFull = [IO.Path]::GetFullPath($RunDir)
+    $runFull = [IO.Path]::GetFullPath($RunDir).TrimEnd('\')
     if (Test-Path -LiteralPath $runFull) {
         $existing = @(Get-ChildItem -LiteralPath $runFull -Force)
         if ($existing.Count -gt 0) { Fail "运行目录已存在且非空：$runFull" }
     }
-    $appdata = Join-Path $runFull 'appdata'
-    $dataDir = Join-Path $appdata 'myhomo'
+    $runId = Split-Path -Leaf $runFull
+    $seedDir = Join-Path $runFull 'seed\myhomo'
     $artifacts = Join-Path $runFull 'artifacts'
-    New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+    New-Item -ItemType Directory -Force -Path $seedDir | Out-Null
     New-Item -ItemType Directory -Force -Path $artifacts | Out-Null
 
     $settings = @'
@@ -135,8 +236,8 @@ function Invoke-Launch {
         $seed.tun = $true
         $settings = $seed | ConvertTo-Json -Depth 4
     }
-    $settingsPath = Join-Path $dataDir 'settings.json'
-    Set-Content -LiteralPath $settingsPath -Value $settings -Encoding utf8
+    $seedPath = Join-Path $seedDir 'settings.json'
+    Set-Content -LiteralPath $seedPath -Value $settings -Encoding utf8
 
     $sha = (Get-FileHash -LiteralPath $exeFull -Algorithm SHA256).Hash
     $gitHead = ''
@@ -149,63 +250,104 @@ function Invoke-Launch {
         Pop-Location
     }
 
-    $meta = [ordered]@{
-        tool          = 'myhomo-verify'
-        version       = $ToolVersion
-        runDir        = $runFull
-        appdata       = $appdata
-        settings      = $settingsPath
-        artifacts     = $artifacts
-        exe           = $exeFull
-        exeSha256     = $sha
-        gitHead       = $gitHead
-        startedAt     = (Get-Date).ToString('o')
-        pid           = 0
-        workflowId    = ''
-        windowTitle   = ''
-        childWarnings = @()
-    }
-
-    $oldAppData = $env:APPDATA
-    try {
-        $env:APPDATA = $appdata
-        $p = Start-Process -FilePath $exeFull -PassThru -WorkingDirectory $RepoRoot
-    } finally {
-        if ($null -eq $oldAppData) {
-            Remove-Item Env:APPDATA -ErrorAction SilentlyContinue
-        } else {
-            $env:APPDATA = $oldAppData
+    New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
+    Sync-File -Source $exeFull -Dest (Join-Path $StageDir 'myhomo.exe')
+    foreach ($dllName in 'vcruntime140.dll', 'vcruntime140_1.dll') {
+        $dllSrc = Join-Path $env:SystemRoot "System32\$dllName"
+        if (Test-Path -LiteralPath $dllSrc -PathType Leaf) {
+            Sync-File -Source $dllSrc -Dest (Join-Path $StageDir $dllName)
+        } elseif ($dllName -eq 'vcruntime140.dll') {
+            Fail "宿主 %SystemRoot%\System32 缺少 $dllName；Sandbox 镜像不带 MSVC 运行库，无法启动这个 debug 构建。"
         }
     }
-    $meta.pid = $p.Id
-    $meta.workflowId = "verify-myhomo-$($p.Id)"
+    if (-not (Test-Path -LiteralPath (Join-Path $StageDir 'Package.appxmanifest') -PathType Leaf)) {
+        Push-Location $StageDir
+        try {
+            Invoke-Winapp @(
+                'manifest', 'generate', '.',
+                '--package-name', $PackageName,
+                '--publisher-name', "CN=$PackageName",
+                '--entrypoint', 'myhomo.exe',
+                '--template', 'packaged',
+                '--description', 'myhomo sandbox verification',
+                '--if-exists', 'overwrite'
+            ) | Out-Null
+        } finally {
+            Pop-Location
+        }
+    }
+
+    Invoke-WinappJson @('run', $StageDir, '--on', 'sandbox', '--no-launch', '--json') | Out-Null
+    $snapshot = Get-SandboxSnapshot
+    Assert-SandboxAttached $snapshot 'launch'
+    $workRoot = [string]$snapshot.workRoot
+    $guestRunDir = Join-Path $workRoot "verify-myhomo\$runId"
+    $guestFixtures = Join-Path $guestRunDir 'fixtures'
+
+    Invoke-Winapp @('target', 'push', 'sandbox', $FixturesSource, "verify-myhomo/$runId/fixtures", '--json') | Out-Null
+    Invoke-Winapp @('target', 'push', 'sandbox', $seedDir, "verify-myhomo/$runId/seed/myhomo", '--json') | Out-Null
+    $prep = Invoke-GuestHelper $guestRunDir $runId @(
+        '-Action', 'prepare', '-SeedFile', '.\seed\myhomo\settings.json'
+    )
+
+    $startedAt = (Get-Date).ToString('o')
+    $runResult = Invoke-WinappJson @('run', $StageDir, '--on', 'sandbox', '--detach', '--json')
+    $appPid = [int](Get-OptionalProperty $runResult 'ProcessId')
+    if ($appPid -le 0) { Fail 'winapp run 没有返回 guest PID。' }
+    $uiTargetArgs = [string](Get-OptionalProperty $runResult 'UiTargetArgs')
 
     $deadline = (Get-Date).AddSeconds(20)
     $windowTitle = ''
     while ((Get-Date) -lt $deadline) {
-        $live = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
-        if (-not $live) {
-            Fail "myhomo 启动后立即退出（PID $($p.Id)）。检查 APPDATA=$appdata 下的 settings.json。"
-        }
-        $live.Refresh()
-        if ($live.MainWindowHandle -ne 0 -and $live.MainWindowTitle -eq 'myhomo') {
-            $windowTitle = $live.MainWindowTitle
+        $st = Get-GuestUiStatus $appPid
+        if ($st -and [int](Get-OptionalProperty $st 'hwnd') -ne 0 -and [string](Get-OptionalProperty $st 'windowTitle') -eq 'myhomo') {
+            $windowTitle = 'myhomo'
             break
         }
         Start-Sleep -Milliseconds 250
     }
     if (-not $windowTitle) {
-        try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch {}
-        Fail "myhomo 在 20 秒内没有出现标题为 myhomo 的窗口（PID $($p.Id)）。"
+        try {
+            & winapp target exec sandbox -- taskkill.exe /PID "$appPid" /T /F 2>$null | Out-Null
+        } catch {}
+        Fail "myhomo 在 20 秒内没有在沙盒中出现标题为 myhomo 的主窗口（guest PID $appPid）。"
     }
-    $meta.windowTitle = $windowTitle
+
+    $aumid = [string](Get-OptionalProperty $runResult 'AUMID')
+    $meta = [ordered]@{
+        tool          = 'myhomo-verify'
+        version       = $ToolVersion
+        target        = 'sandbox'
+        runDir        = $runFull
+        seedDir       = $seedDir
+        artifacts     = $artifacts
+        exe           = $exeFull
+        exeSha256     = $sha
+        gitHead       = $gitHead
+        startedAt     = $startedAt
+        pid           = $appPid
+        workflowId    = "verify-myhomo-$appPid"
+        windowTitle   = $windowTitle
+        uiTargetArgs  = $uiTargetArgs
+        aumid         = $aumid
+        stageDir      = $StageDir
+        guestWorkRoot = $workRoot
+        guestRunDir   = $guestRunDir
+        guestFixtures = $guestFixtures
+        guestAppdata  = [string]$prep.appdata
+        guestSettings = [string]$prep.settings
+        childWarnings = @()
+    }
     $meta | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $runFull 'run.json') -Encoding utf8
-    Set-Content -LiteralPath (Join-Path $runFull 'pid.txt') -Value "$($p.Id)" -Encoding ascii
+    Set-Content -LiteralPath (Join-Path $runFull 'pid.txt') -Value "$appPid" -Encoding ascii
 
     Write-Host "RUN_DIR=$runFull"
-    Write-Host "PID=$($p.Id)"
-    Write-Host "APPDATA=$appdata"
+    Write-Host "PID=$appPid"
+    Write-Host "WORKFLOW_ID=verify-myhomo-$appPid"
+    Write-Host "UI_TARGET=$uiTargetArgs"
     Write-Host "ARTIFACTS=$artifacts"
+    Write-Host "GUEST_APPDATA=$($prep.appdata)"
+    Write-Host "GUEST_FIXTURES=$guestFixtures"
     exit 0
 }
 
@@ -213,61 +355,86 @@ function Invoke-Doctor {
     if (-not $RunDir) { Fail 'doctor 需要 -RunDir <runDir>。' }
     $meta = Get-RunMeta $RunDir
     $runFull = [string]$meta.runDir
+    $runId = Split-Path -Leaf $runFull
     $failures = @()
     $warnings = @()
 
-    if (-not (Test-Path -LiteralPath ([string]$meta.appdata) -PathType Container)) {
-        $failures += "隔离数据目录不存在：$($meta.appdata)"
+    if (-not (Test-Path -LiteralPath ([string]$meta.artifacts) -PathType Container)) {
+        $failures += "artifacts 目录不存在：$($meta.artifacts)"
     }
-    if (-not (Test-Path -LiteralPath ([string]$meta.settings) -PathType Leaf)) {
-        $failures += "设置文件不存在：$($meta.settings)"
+    if (-not (Test-Path -LiteralPath ([string]$meta.exe) -PathType Leaf)) {
+        $failures += "宿主可执行文件不存在：$($meta.exe)"
     } else {
         try {
-            $s = Get-Content -LiteralPath ([string]$meta.settings) -Raw | ConvertFrom-Json
-            foreach ($mustBeFalse in @('auto_launch', 'hotkeys_enabled', 'system_proxy', 'tun', 'close_to_tray')) {
-                if ($null -ne $s.$mustBeFalse -and [bool]$s.$mustBeFalse) {
-                    $warnings += "settings.$mustBeFalse 已变为 true（运行期间被修改过，属预期仅当该 journey 针对此设置）。"
+            $currentHash = (Get-FileHash -LiteralPath ([string]$meta.exe) -Algorithm SHA256).Hash
+            if ($currentHash -ne [string]$meta.exeSha256) {
+                $failures += "宿主可执行文件在启动后已变化（hash 不匹配）；重新 launch。"
+            }
+        } catch {
+            $failures += "无法读取宿主可执行文件 hash：$($_.Exception.Message)"
+        }
+    }
+
+    $snapshot = $null
+    try {
+        $snapshot = Get-SandboxSnapshot
+    } catch {
+        $failures += "无法获取 Sandbox 快照：$($_.Exception.Message)"
+    }
+    $guestUsable = $false
+    if ($snapshot) {
+        if (-not $snapshot.running -or -not $snapshot.attached) {
+            $failures += "Windows Sandbox 未运行或未连接（running=$($snapshot.running), attached=$($snapshot.attached)）。"
+        } else {
+            $guestUsable = $true
+            $desktop = Get-OptionalProperty $snapshot 'desktop'
+            $inputReady = Get-OptionalProperty $desktop 'effectiveInputReady'
+            $captureReady = Get-OptionalProperty $desktop 'effectiveCaptureReady'
+            if (-not $inputReady -or -not $captureReady) {
+                $why = [string](Get-OptionalProperty $desktop 'unavailable')
+                if (-not $why) { $why = 'desktop not ready' }
+                $failures += "Sandbox 桌面不可用于真实输入/截图：$why（恢复非最小化的 Sandbox 桌面后重试）。"
+            }
+        }
+    }
+
+    if ($guestUsable) {
+        $uiStatus = Get-GuestUiStatus ([int]$meta.pid)
+        if (-not $uiStatus) {
+            $failures += "guest PID $($meta.pid) 不存在或 winapp ui status 失败。"
+        } else {
+            $uiTitle = [string](Get-OptionalProperty $uiStatus 'windowTitle')
+            $uiHwnd = [int](Get-OptionalProperty $uiStatus 'hwnd')
+            if ($uiHwnd -eq 0 -or $uiTitle -ne 'myhomo') {
+                $failures += "guest PID $($meta.pid) 没有标题为 myhomo 的主窗口（hwnd=$uiHwnd, title=$uiTitle）。"
+            }
+        }
+
+        try {
+            $st = Invoke-GuestHelper ([string]$meta.guestRunDir) $runId @('-Action', 'status')
+            if (-not $st.settingsExists) {
+                $failures += "guest 设置文件不存在：$($st.settingsPath)"
+            } elseif (-not $st.settingsValid) {
+                $failures += "guest settings.json 无法解析：$($st.settingsPath)"
+            } else {
+                $s = $st.settings
+                foreach ($mustBeFalse in 'auto_launch', 'hotkeys_enabled', 'system_proxy', 'tun', 'close_to_tray') {
+                    $val = Get-OptionalProperty $s $mustBeFalse
+                    if ($null -ne $val -and [bool]$val) {
+                        $warnings += "settings.$mustBeFalse 已变为 true（属预期仅当该 journey 针对此设置）。"
+                    }
                 }
             }
-        } catch {
-            $failures += "settings.json 无法解析：$($_.Exception.Message)"
-        }
-    }
-
-    $proc = Get-Process -Id ([int]$meta.pid) -ErrorAction SilentlyContinue
-    if (-not $proc) {
-        $failures += "记录的进程已退出：PID $($meta.pid)"
-    } else {
-        $proc.Refresh()
-        $actualPath = ''
-        try { $actualPath = [IO.Path]::GetFullPath($proc.Path) } catch {}
-        if ($actualPath -and ($actualPath -ne [IO.Path]::GetFullPath([string]$meta.exe))) {
-            $failures += "PID $($meta.pid) 的可执行文件不是本会话启动的：$actualPath"
-        }
-        if ($proc.MainWindowHandle -eq 0 -or $proc.MainWindowTitle -ne 'myhomo') {
-            $failures += "PID $($meta.pid) 没有标题为 myhomo 的主窗口。"
-        }
-        if (-not $proc.Responding) {
-            $failures += "PID $($meta.pid) 无响应。"
-        }
-        $currentHash = (Get-FileHash -LiteralPath ([string]$meta.exe) -Algorithm SHA256).Hash
-        if ($currentHash -ne [string]$meta.exeSha256) {
-            $failures += "可执行文件在启动后已变化（hash 不匹配）。重新 launch。"
-        }
-        try {
-            $status = & winapp ui status -a "$($meta.pid)" 2>&1 | Out-String
-            if ($LASTEXITCODE -ne 0) {
-                $failures += "winapp ui status 失败：$($status.Trim())"
+            $guestPids = @($st.processes | ForEach-Object { [int]$_.pid })
+            if ($guestPids -notcontains [int]$meta.pid) {
+                $failures += "guest 进程列表中找不到记录的 PID $($meta.pid)。"
+            }
+            $others = @($guestPids | Where-Object { $_ -ne [int]$meta.pid })
+            if ($others.Count -gt 0) {
+                $warnings += "Sandbox 内还有其他 myhomo 进程：$($others -join ', ')。"
             }
         } catch {
-            $failures += "无法运行 winapp ui：$($_.Exception.Message)"
-        }
-
-        $children = Get-ExitedChildren ([int]$meta.pid)
-        foreach ($child in $children) {
-            if ([string]$child.Name -like 'concord*') {
-                $warnings += "本实例仍有子进程 $($child.Name)（PID $($child.ProcessId)）；仅当刚启动过内核时属预期。"
-            }
+            $failures += "无法读取 guest 状态：$($_.Exception.Message)"
         }
     }
 
@@ -276,9 +443,10 @@ function Invoke-Doctor {
         foreach ($f in $failures) { Write-Host "FAIL: $f" }
         exit 1
     }
-    Write-Host "DOCTOR OK: myhomo PID=$($meta.pid) run=$runFull"
-    Write-Host "APP=$($meta.exe) ($($meta.exeSha256.Substring(0,12)))"
-    Write-Host "APPDATA=$($meta.appdata) (isolated)"
+    Write-Host "DOCTOR OK: myhomo guest PID=$($meta.pid) run=$runFull"
+    Write-Host "EXE=$($meta.exe) ($($meta.exeSha256.Substring(0,12)))"
+    Write-Host "GUEST_APPDATA=$($meta.guestAppdata) (sandbox scratch)"
+    Write-Host "GUEST_FIXTURES=$($meta.guestFixtures)"
     exit 0
 }
 
@@ -286,108 +454,106 @@ function Invoke-Stop {
     if (-not $RunDir) { Fail 'stop 需要 -RunDir <runDir>。' }
     $meta = Get-RunMeta $RunDir
     $runFull = [string]$meta.runDir
-    $pidToStop = [int]$meta.pid
-    $stopMethod = 'already-exited'
+    $runId = Split-Path -Leaf $runFull
+    $recordedPid = [int]$meta.pid
+    $stopMethod = 'sandbox-not-running'
+    $killedChildren = @()
+    $warnings = @()
+    $remaining = @()
+    $appdataCleaned = $false
 
-    $childrenBefore = @()
-    $proc = Get-Process -Id $pidToStop -ErrorAction SilentlyContinue
-    if ($proc) {
-        $childrenBefore = Get-ExitedChildren $pidToStop
-        $closed = $false
-        try { $closed = $proc.CloseMainWindow() } catch { $closed = $false }
-        if ($closed) {
-            $deadline = (Get-Date).AddSeconds(6)
-            while ((Get-Date) -lt $deadline) {
-                if (-not (Get-Process -Id $pidToStop -ErrorAction SilentlyContinue)) { break }
-                Start-Sleep -Milliseconds 150
-            }
-        }
-        if (Get-Process -Id $pidToStop -ErrorAction SilentlyContinue) {
-            try {
-                Stop-Process -Id $pidToStop -Force -ErrorAction Stop
-                $stopMethod = 'force-killed-app-by-pid'
-            } catch {
-                Fail "无法结束 PID $pidToStop：$($_.Exception.Message)"
-            }
-            Start-Sleep -Milliseconds 300
-        } else {
-            $stopMethod = 'graceful-close-main-window'
-        }
-    }
+    $snapshot = Get-SandboxSnapshot
+    if ($snapshot.running -and $snapshot.attached) {
+        $st = Invoke-GuestHelper ([string]$meta.guestRunDir) $runId @(
+            '-Action', 'stop', '-ProcessId', "$recordedPid"
+        )
+        $stopMethod = [string](Get-OptionalProperty $st 'stopMethod')
+        $killedChildren = @((Get-OptionalProperty $st 'killedLeftoverChildren') | ForEach-Object { [int]$_ })
+        $warnings = @((Get-OptionalProperty $st 'childWarnings') | ForEach-Object { [string]$_ })
+        $remaining = @((Get-OptionalProperty $st 'remainingMyhomoPids') | ForEach-Object { [int]$_ })
 
-    $leftoverChildren = @()
-    foreach ($child in $childrenBefore) {
-        $childPid = [int]$child.ProcessId
-        $now = Get-Process -Id $childPid -ErrorAction SilentlyContinue
-        if ($now) {
-            if ([string]$child.Name -like 'concord*') {
-                try {
-                    Stop-Process -Id $childPid -Force -ErrorAction Stop
-                    $leftoverChildren += $childPid
-                } catch {
-                    Write-Warning "无法结束本实例的内核子进程 PID $childPid：$($_.Exception.Message)"
-                }
+        if ($remaining -contains $recordedPid) {
+            Fail "guest PID $recordedPid 在 stop 后仍存在。"
+        }
+        if ($remaining.Count -eq 0) {
+            $cleanup = Invoke-GuestHelper ([string]$meta.guestRunDir) $runId @('-Action', 'cleanup')
+            $remaining = @((Get-OptionalProperty $cleanup 'remainingMyhomoPids') | ForEach-Object { [int]$_ })
+            if ($remaining.Count -eq 0) {
+                $appdataCleaned = $true
             } else {
-                Write-Warning "本实例的未知子进程仍在运行，未自动结束：$($child.Name) PID $childPid"
+                $warnings += "guest 仍有其他 myhomo 进程（PID $($remaining -join ', ')）；保留共享 appdata。"
             }
+        } else {
+            $warnings += "guest 仍有其他 myhomo 进程（PID $($remaining -join ', ')）；保留共享 appdata。"
         }
-    }
-
-    $appdata = [string]$meta.appdata
-    $expectedPrefix = [IO.Path]::GetFullPath($runFull).TrimEnd('\') + '\'
-    if (-not ([IO.Path]::GetFullPath($appdata)).StartsWith($expectedPrefix, [StringComparison]::OrdinalIgnoreCase)) {
-        Fail "拒绝清理不在运行目录内的路径：$appdata"
-    }
-    $cleanupErrors = @()
-    if (Test-Path -LiteralPath $appdata -PathType Container) {
-        $files = @(Get-ChildItem -LiteralPath $appdata -Recurse -Force -File -ErrorAction SilentlyContinue)
-        foreach ($file in $files) {
-            try {
-                Remove-Item -LiteralPath $file.FullName -Force -ErrorAction Stop
-            } catch {
-                $cleanupErrors += "文件 $($file.FullName)：$($_.Exception.Message)"
-            }
+        if ($remaining -contains $recordedPid) {
+            Fail "guest PID $recordedPid 在 stop 后仍存在。"
         }
-        $dirs = @(Get-ChildItem -LiteralPath $appdata -Recurse -Force -Directory -ErrorAction SilentlyContinue |
-            Sort-Object { $_.FullName.Length } -Descending)
-        foreach ($dir in $dirs) {
-            try {
-                if (-not (Get-ChildItem -LiteralPath $dir.FullName -Force -ErrorAction SilentlyContinue)) {
-                    Remove-Item -LiteralPath $dir.FullName -Force -ErrorAction Stop
-                } else {
-                    $cleanupErrors += "目录非空，保留：$($dir.FullName)"
-                }
-            } catch {
-                $cleanupErrors += "目录 $($dir.FullName)：$($_.Exception.Message)"
-            }
-        }
-        if (-not (Get-ChildItem -LiteralPath $appdata -Force -ErrorAction SilentlyContinue)) {
-            try { Remove-Item -LiteralPath $appdata -Force -ErrorAction Stop } catch {
-                $cleanupErrors += "目录 $appdata：$($_.Exception.Message)"
-            }
-        }
+    } elseif ($snapshot.running -and -not $snapshot.attached) {
+        Fail 'Windows Sandbox 正在运行但未连接；无法清理 guest 进程或数据。恢复连接后重试。'
+    } else {
+        $appdataCleaned = $true
     }
 
     $meta | Add-Member -NotePropertyName stoppedAt -NotePropertyValue ((Get-Date).ToString('o')) -Force
     $meta | Add-Member -NotePropertyName stopMethod -NotePropertyValue $stopMethod -Force
-    $meta | Add-Member -NotePropertyName killedLeftoverChildren -NotePropertyValue $leftoverChildren -Force
+    $meta | Add-Member -NotePropertyName killedLeftoverChildren -NotePropertyValue $killedChildren -Force
+    $meta | Add-Member -NotePropertyName childWarnings -NotePropertyValue $warnings -Force
+    $meta | Add-Member -NotePropertyName remainingMyhomoPids -NotePropertyValue $remaining -Force
+    $meta | Add-Member -NotePropertyName guestAppdataCleaned -NotePropertyValue $appdataCleaned -Force
     $meta | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $runFull 'run.json') -Encoding utf8
 
-    if ($cleanupErrors.Count -gt 0) {
-        foreach ($e in $cleanupErrors) { Write-Host "CLEANUP: $e" }
-        Write-Host "CLEANUP INCOMPLETE: scratch appdata remains under $appdata"
-        exit 1
-    }
+    foreach ($w in $warnings) { Write-Host "WARN: $w" }
     if (-not (Test-Path -LiteralPath ([string]$meta.artifacts) -PathType Container)) {
         Fail "清理后发现 artifacts 目录不存在：$($meta.artifacts)"
     }
-    Write-Host "STOP OK: PID $pidToStop ($stopMethod); scratch appdata removed"
+    Write-Host "STOP OK: guest PID $recordedPid ($stopMethod); guest appdata cleaned=$appdataCleaned"
     Write-Host "EVIDENCE: $($meta.artifacts)"
     exit 0
 }
 
-switch ($Command) {
-    'launch' { Invoke-Launch }
-    'doctor' { Invoke-Doctor }
-    'stop'   { Invoke-Stop }
+function Invoke-Capture {
+    if (-not $RunDir) { Fail 'capture 需要 -RunDir <runDir>。' }
+    $meta = Get-RunMeta $RunDir
+    $runFull = [string]$meta.runDir
+    $runId = Split-Path -Leaf $runFull
+    $relFile = $File.Trim()
+    $relOut = if ($Out) { $Out.Trim() } else { $relFile }
+    Assert-SafeRelativePath $relFile 'File'
+    Assert-SafeRelativePath $relOut 'Out'
+
+    $snapshot = Get-SandboxSnapshot
+    Assert-SandboxAttached $snapshot 'capture'
+
+    Invoke-GuestHelper ([string]$meta.guestRunDir) $runId @(
+        '-Action', 'capture', '-Source', $relFile, '-OutDir', '.\outbox'
+    ) | Out-Null
+
+    $artifactsRoot = [IO.Path]::GetFullPath([string]$meta.artifacts).TrimEnd('\') + '\'
+    $artifactPath = [IO.Path]::GetFullPath((Join-Path ([string]$meta.artifacts) $relOut))
+    if (-not $artifactPath.StartsWith($artifactsRoot, [StringComparison]::OrdinalIgnoreCase)) {
+        Fail "拒绝写出 artifacts 目录：$artifactPath"
+    }
+    $artifactParent = Split-Path -Parent $artifactPath
+    if ($artifactParent) { New-Item -ItemType Directory -Force -Path $artifactParent | Out-Null }
+
+    $guestRel = "verify-myhomo/$runId/outbox/$($relFile -replace '\\', '/')"
+    Invoke-Winapp @('target', 'pull', 'sandbox', $guestRel, $artifactPath, '--json') | Out-Null
+    if (-not (Test-Path -LiteralPath $artifactPath)) {
+        Fail "capture 后宿主未找到 artifact：$artifactPath"
+    }
+    Write-Host "CAPTURED=$artifactPath"
+    exit 0
+}
+
+Add-LoopbackNoProxy
+try {
+    switch ($Command) {
+        'launch'  { Invoke-Launch }
+        'doctor'  { Invoke-Doctor }
+        'stop'    { Invoke-Stop }
+        'capture' { Invoke-Capture }
+    }
+} catch {
+    Fail $_.Exception.Message
 }

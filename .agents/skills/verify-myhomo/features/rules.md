@@ -45,11 +45,12 @@ Preconditions:
   `settings.md` first (no `MyHomoHelperService`, ports 38910/38911 free), import
   a local profile via `subscriptions.md` (the fixture contains
   `- "MATCH,VERIFY"`), start the kernel, and wait for `内核运行中`.
-  For the providers tab, import `fixtures/sample-rule-provider.yaml` instead
-  (http `verify-block` provider plus `RULE-SET,verify-block,REJECT` and
+  For the providers tab, import `$run.guestFixtures\sample-rule-provider.yaml`
+  instead (http `verify-block` provider plus `RULE-SET,verify-block,REJECT` and
   `MATCH,VERIFY` rules). The provider URL is loopback
-  `http://127.0.0.1:38912/verify-block.yaml`: serve the `fixtures/` directory
-  on port 38912 before starting the kernel (confirm the port is free first),
+  `http://127.0.0.1:38912/verify-block.yaml`: serve the guest fixtures directory
+  inside the guest on port 38912 before starting the kernel (confirm the port
+  is free in the guest first; the host's loopback is not reachable),
   apply the fixture, start the kernel, and wait for `内核运行中` and the
   `提供者` option. An inline provider does not register in this kernel, so do
   not use one. If the kernel's provider fetch is routed through a proxy from
@@ -58,38 +59,38 @@ Preconditions:
 - Without a running kernel only the empty and control states below are
   meaningful; do not count the populated-list steps as verified then.
 
-- **Open Rules (empty state).** Run `winapp ui invoke "规则" -a $AppPid` and
-  `winapp ui wait-for "刷新规则" -a $AppPid --timeout 5000`; wait for the page to
-  switch with `winapp ui inspect -a $AppPid --interactive`. The search field
+- **Open Rules (empty state).** Run `winapp ui invoke "规则" --on sandbox -a $AppPid` and
+  `winapp ui wait-for "刷新规则" --on sandbox -a $AppPid --timeout 5000`; wait for the page to
+  switch with `winapp ui inspect --on sandbox -a $AppPid --interactive`. The search field
   `搜索域名、类型或策略` and `刷新规则` (disabled without a kernel) appear.
   The page body reads `规则尚未加载` / `启动内核后可用。`.
 - **Search loaded rules.** With a kernel running and at least one rule
   loaded, run
-  `winapp ui set-value "搜索域名、类型或策略" "MATCH" -a $AppPid`; wait until the
+  `winapp ui set-value "搜索域名、类型或策略" "MATCH" --on sandbox -a $AppPid`; wait until the
   list/count updates. Inspecting the tree or a screenshot shows
   `规则 · 匹配 N / M 条` and the matching row (for the fixture, a row whose
   text contains `MATCH,VERIFY`). A query with no match shows
   `没有匹配的规则`.
-- **Clear search.** Click `winapp ui click "清除搜索" -a $AppPid`; the field
+- **Clear search.** Click `winapp ui click "清除搜索" --on sandbox -a $AppPid`; the field
   empties and the full list returns.
-- **Refresh.** Click `winapp ui click "刷新规则" -a $AppPid`; wait for the list
+- **Refresh.** Click `winapp ui click "刷新规则" --on sandbox -a $AppPid`; wait for the list
   to reload (the count settles; any `已停用` marks return to active after the
   reload). With no kernel the button is `[disabled]`.
 - **Switch to rule providers.** With the rule-provider fixture running, the
   heading area shows the connected group `规则（2）` / `提供者` and no
   `规则 · 共` text and no `开关停用仅在重载前有效。` text anywhere. Run
-  `winapp ui invoke "提供者" -a $AppPid` (fall back to `click`); wait until the
+  `winapp ui invoke "提供者" --on sandbox -a $AppPid` (fall back to `click`); wait until the
   tree shows `规则提供者 · 1 个` and a row with `verify-block` and an `更新`
   button (clicking it runs the kernel update for that provider; under the
   proxy-env caveat above it ends in a failure toast). Run
-  `winapp ui invoke "规则（2）" -a $AppPid`;
+  `winapp ui invoke "规则（2）" --on sandbox -a $AppPid`;
   the rule rows (`RULE-SET,verify-block` / `MATCH,VERIFY`) return. With the
   plain fixture (`sample-local.yaml`, no rule-providers) running instead, the
   page shows `规则 · 共 1 条` and no `提供者` option.
 - **Disable one rule.** Inspect the row's trailing switch with
-  `winapp ui inspect -a $AppPid --interactive`; its accessible name is the rule
+  `winapp ui inspect --on sandbox -a $AppPid --interactive`; its accessible name is the rule
   text (for the fixture `MATCH,VERIFY`). Toggle it with
-  `winapp ui invoke "<switch-slug-from-inspect>" -a $AppPid` (or click its
+  `winapp ui invoke "<switch-slug-from-inspect>" --on sandbox -a $AppPid` (or click its
   selector). The row gains `已停用` and the screenshot shows the disabled
   state. Invoke the same switch again to re-enable it.
 - **Evidence.** Capture the UIA tree and a screenshot showing the rule row and
@@ -117,6 +118,6 @@ Preconditions:
 - Search matching is over rule text/type/policy; confirm the count label
   changes, not just the input value. GPUI updates asynchronously, so wait for
   the count or row change before capturing.
-- Kernel logs and rules need the isolated kernel preconditions; never use a
-  Helper service or default ports while the user's real instance may be using
-  them.
+- Kernel logs and rules need the isolated guest kernel preconditions; never
+  use a Helper service or default ports while the host's real instance may be
+  using them.

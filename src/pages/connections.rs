@@ -2,12 +2,14 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::ops::Range;
 
+use gpui_kit::base::{SelectableText, TextSelection};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{prelude::*, *};
 use gpui_kit_material::prelude::*;
 
 use crate::app::{
     CONN_REFRESH_OPTIONS, CONN_SORTS, ConnSpeed, DEFAULT_CONN_REFRESH_MS, Myhomo,
+    clean_detail_selection,
 };
 use crate::backend::api::{ConnMetadata, Connection};
 use crate::backend::config::{ConnsSort, split_bytes, split_speed};
@@ -70,6 +72,141 @@ fn target(meta: &ConnMetadata) -> String {
     } else {
         format!("{host}:{}", meta.destination_port)
     }
+}
+
+fn host_port(host: &str, port: &str) -> String {
+    if host.is_empty() {
+        "-".to_owned()
+    } else if port.is_empty() {
+        host.to_owned()
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+fn source_address(meta: &ConnMetadata) -> String {
+    host_port(&meta.source_ip, &meta.source_port)
+}
+
+fn destination_address(meta: &ConnMetadata) -> String {
+    let host = if !meta.destination_ip.is_empty() {
+        &meta.destination_ip
+    } else {
+        &meta.host
+    };
+    host_port(host, &meta.destination_port)
+}
+
+fn start_time_text(start: &str) -> String {
+    if start.is_empty() {
+        return "-".to_owned();
+    }
+    if let Some(time) = start.split_once('T').map(|(_, time)| time) {
+        let bytes = time.as_bytes();
+        let clock = bytes.len() >= 8
+            && bytes[0].is_ascii_digit()
+            && bytes[1].is_ascii_digit()
+            && bytes[2] == b':'
+            && bytes[3].is_ascii_digit()
+            && bytes[4].is_ascii_digit()
+            && bytes[5] == b':'
+            && bytes[6].is_ascii_digit()
+            && bytes[7].is_ascii_digit();
+        if clock {
+            return time[..8].to_owned();
+        }
+    }
+    start.to_owned()
+}
+
+fn dash(value: &str) -> String {
+    if value.is_empty() {
+        "-".to_owned()
+    } else {
+        value.to_owned()
+    }
+}
+
+const BREAK_HINT: char = '\u{200B}';
+
+/// Inserts zero-width break hints so unbroken values (paths, ids) stay inside
+/// the value column instead of overflowing into the label.
+fn wrap_value(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + text.len() / 16);
+    let mut run = 0usize;
+    for ch in text.chars() {
+        out.push(ch);
+        if ch.is_whitespace() {
+            run = 0;
+        } else {
+            run += 1;
+            if run >= 24 {
+                out.push(BREAK_HINT);
+                run = 0;
+            }
+        }
+    }
+    out
+}
+
+/// `order` 为本行起始序号：label 占它、value 占下一个，函数内递增 2。
+fn detail_row(
+    label: &'static str,
+    value: String,
+    order: &mut u64,
+    label_style: &TextStyleRefinement,
+    value_style: &TextStyleRefinement,
+) -> AnyElement {
+    let label_order = *order;
+    *order += 2;
+    div()
+        .flex()
+        .items_start()
+        .gap(rem(16.))
+        .px(rem(16.))
+        .py(rem(8.))
+        .cursor_text()
+        .child(
+            div().w(rem(88.)).flex_none().child(
+                SelectableText::new(("conn-detail-label", label_order), label)
+                    .document_order(label_order)
+                    .text_style(label_style.clone()),
+            ),
+        )
+        .child(
+            div().flex_1().min_w_0().child(
+                SelectableText::new(
+                    ("conn-detail-value", label_order + 1),
+                    wrap_value(&value),
+                )
+                .document_order(label_order + 1)
+                .text_style(value_style.clone()),
+            ),
+        )
+        .into_any_element()
+}
+
+/// `title_order` 由调用方在构造 `rows` 前分配，保证标题排在各行之前。
+fn detail_section(
+    label: &'static str,
+    title_order: u64,
+    title_style: &TextStyleRefinement,
+    rows: Vec<AnyElement>,
+) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(rem(8.))
+        .cursor_text()
+        .child(
+            div().px(rem(4.)).child(
+                SelectableText::new(("conn-detail-section", title_order), label)
+                    .document_order(title_order)
+                    .text_style(title_style.clone()),
+            ),
+        )
+        .child(group(rows))
+        .into_any_element()
 }
 
 fn rule_text(conn: &Connection) -> String {
@@ -253,6 +390,7 @@ impl Myhomo {
                         .selected(self.conns_settings_open)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.conns_settings_open = true;
+                            this.conns_detail_id = None;
                             cx.notify();
                         })),
                 )
@@ -346,6 +484,35 @@ impl Myhomo {
     }
 
     pub(crate) fn render_conns_sheet(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(detail_id) = self.conns_detail_id.as_deref() {
+            let conn = self
+                .conns
+                .connections
+                .iter()
+                .find(|conn| conn.id == detail_id)?;
+            let dismiss = {
+                let view = cx.weak_entity();
+                move |_: &mut Window, cx: &mut App| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.conns_detail_id = None;
+                        this.conns_detail_selection.clear();
+                        cx.notify();
+                    });
+                }
+            };
+            return Some(
+                MaterialSideSheet::new("conns-detail-sheet")
+                    .open(true)
+                    .modal(true)
+                    .contained(true)
+                    .headline("连接详情")
+                    .close_button("关闭")
+                    .width(rem(380.))
+                    .on_dismiss(dismiss)
+                    .child(self.connection_detail_content(conn, cx))
+                    .into_any_element(),
+            );
+        }
         if !self.conns_settings_open {
             return None;
         }
@@ -490,6 +657,287 @@ impl Myhomo {
                 .child(content)
                 .into_any_element(),
         )
+    }
+
+    fn connection_detail_content(
+        &self,
+        conn: &Connection,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let meta = &conn.metadata;
+        let speed = self.conn_speeds.get(&conn.id).copied().unwrap_or_default();
+        let (down, down_unit) = split_bytes(conn.download);
+        let (up, up_unit) = split_bytes(conn.upload);
+        let (down_rate, down_rate_unit) = split_speed(speed.down);
+        let (up_rate, up_rate_unit) = split_speed(speed.up);
+        let title_style = type_role(div(), TypeRole::TitleSmall)
+            .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+            .text_style()
+            .clone();
+        let label_style = type_role(div(), TypeRole::BodyMedium)
+            .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+            .text_style()
+            .clone();
+        let value_style = latin(
+            type_role(div(), TypeRole::BodyMedium).text_color(color(ColorRole::ON_SURFACE)),
+        )
+        .text_style()
+        .clone();
+        let mut order = 0u64;
+        let mut sections = Vec::new();
+        let title_order = order;
+        order += 1;
+        sections.push(detail_section(
+            "基本信息",
+            title_order,
+            &title_style,
+            vec![
+                detail_row("ID", dash(&conn.id), &mut order, &label_style, &value_style),
+                detail_row(
+                    "开始时间",
+                    start_time_text(&conn.start),
+                    &mut order,
+                    &label_style,
+                    &value_style,
+                ),
+                detail_row("规则", dash(&conn.rule), &mut order, &label_style, &value_style),
+                detail_row(
+                    "规则载荷",
+                    dash(&conn.rule_payload),
+                    &mut order,
+                    &label_style,
+                    &value_style,
+                ),
+            ],
+        ));
+        let title_order = order;
+        order += 1;
+        sections.push(detail_section(
+            "流量",
+            title_order,
+            &title_style,
+            vec![
+                detail_row(
+                    "下载",
+                    format!("{down} {down_unit}"),
+                    &mut order,
+                    &label_style,
+                    &value_style,
+                ),
+                detail_row(
+                    "上传",
+                    format!("{up} {up_unit}"),
+                    &mut order,
+                    &label_style,
+                    &value_style,
+                ),
+                detail_row(
+                    "下载速度",
+                    format!("{down_rate} {down_rate_unit}"),
+                    &mut order,
+                    &label_style,
+                    &value_style,
+                ),
+                detail_row(
+                    "上传速度",
+                    format!("{up_rate} {up_rate_unit}"),
+                    &mut order,
+                    &label_style,
+                    &value_style,
+                ),
+            ],
+        ));
+        let title_order = order;
+        order += 1;
+        sections.push(detail_section(
+            "元数据",
+            title_order,
+            &title_style,
+            vec![
+                detail_row("网络", dash(&meta.network), &mut order, &label_style, &value_style),
+                detail_row("类型", dash(&meta.kind), &mut order, &label_style, &value_style),
+                detail_row("主机", dash(&meta.host), &mut order, &label_style, &value_style),
+                detail_row(
+                    "嗅探域名",
+                    dash(&meta.sniff_host),
+                    &mut order,
+                    &label_style,
+                    &value_style,
+                ),
+                detail_row(
+                    "DNS 模式",
+                    dash(&meta.dns_mode),
+                    &mut order,
+                    &label_style,
+                    &value_style,
+                ),
+            ],
+        ));
+        let title_order = order;
+        order += 1;
+        sections.push(detail_section(
+            "源与目标",
+            title_order,
+            &title_style,
+            vec![
+                detail_row("源", source_address(meta), &mut order, &label_style, &value_style),
+                detail_row(
+                    "目标地址",
+                    destination_address(meta),
+                    &mut order,
+                    &label_style,
+                    &value_style,
+                ),
+                detail_row(
+                    "远程目的地",
+                    dash(&meta.remote_destination),
+                    &mut order,
+                    &label_style,
+                    &value_style,
+                ),
+            ],
+        ));
+        let title_order = order;
+        order += 1;
+        sections.push(detail_section(
+            "入站",
+            title_order,
+            &title_style,
+            vec![
+                detail_row(
+                    "入站名称",
+                    dash(&meta.inbound_name),
+                    &mut order,
+                    &label_style,
+                    &value_style,
+                ),
+                detail_row(
+                    "入站 IP",
+                    host_port(&meta.inbound_ip, &meta.inbound_port),
+                    &mut order,
+                    &label_style,
+                    &value_style,
+                ),
+                detail_row(
+                    "入站用户",
+                    dash(&meta.inbound_user),
+                    &mut order,
+                    &label_style,
+                    &value_style,
+                ),
+            ],
+        ));
+        let title_order = order;
+        order += 1;
+        sections.push(detail_section(
+            "进程",
+            title_order,
+            &title_style,
+            vec![
+                detail_row(
+                    "进程名称",
+                    dash(&meta.process),
+                    &mut order,
+                    &label_style,
+                    &value_style,
+                ),
+                detail_row(
+                    "进程路径",
+                    dash(&meta.process_path),
+                    &mut order,
+                    &label_style,
+                    &value_style,
+                ),
+                detail_row("UID", dash(&meta.uid), &mut order, &label_style, &value_style),
+            ],
+        ));
+        let title_order = order;
+        order += 1;
+        sections.push(detail_section(
+            "链路",
+            title_order,
+            &title_style,
+            vec![detail_row(
+                "代理链",
+                dash(&chain_text(conn)),
+                &mut order,
+                &label_style,
+                &value_style,
+            )],
+        ));
+        if !meta.special_proxy.is_empty() || !meta.special_rules.is_empty() {
+            let title_order = order;
+            order += 1;
+            sections.push(detail_section(
+                "特殊",
+                title_order,
+                &title_style,
+                vec![
+                    detail_row(
+                        "特殊代理",
+                        dash(&meta.special_proxy),
+                        &mut order,
+                        &label_style,
+                        &value_style,
+                    ),
+                    detail_row(
+                        "特殊规则",
+                        dash(&meta.special_rules),
+                        &mut order,
+                        &label_style,
+                        &value_style,
+                    ),
+                ],
+            ));
+        }
+        let context_selection = self.conns_detail_selection.clone();
+        let context_menu =
+            MaterialContextMenu::new("conns-detail-context-menu", move |_window, _cx| {
+                let selected = context_selection.clone();
+                let has_selection = !selected.trim().is_empty();
+                MaterialMenu::new("conns-detail-context-menu-items").item(
+                    MaterialMenuItem::new("复制选中文本")
+                        .leading(symbol("content_copy", false))
+                        .trailing_text("Ctrl+C")
+                        .disabled(!has_selection)
+                        .on_click(move |_, _, cx| {
+                            if !selected.trim().is_empty() {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    selected.clone(),
+                                ));
+                            }
+                        }),
+                )
+            });
+        let scroll = div()
+            .id("conns-detail-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .px(rem(24.))
+            .py(rem(8.))
+            .flex()
+            .flex_col()
+            .gap(rem(18.))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    this.conns_detail_selection = clean_detail_selection(
+                        TextSelection::selected_text(window, cx),
+                    );
+                    cx.notify();
+                }),
+            )
+            .children(sections);
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(context_menu)
+            .child(scroll)
+            .into_any_element()
     }
 
     fn connections_sort_popup(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -681,6 +1129,7 @@ impl Myhomo {
                 let meta = &conn.metadata;
                 let network = meta.network.to_uppercase();
                 let target_text = target(meta);
+                let detail_aria = format!("查看连接详情 {target_text}");
                 let path_text = path_line(conn, meta);
                 let target_highlights =
                     match_highlights(&target_text, &include, include_active, match_style);
@@ -746,8 +1195,12 @@ impl Myhomo {
                 let id = conn.id.clone();
                 let close = MaterialTooltip::plain(("close-conn-tip", i), "关闭连接").trigger(
                     IconButton::new(("close-conn", i), symbol("close", false), "关闭连接")
-                        .on_click(click_action(cx, move |this| this.close_connection(id.clone()))),
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.close_connection(id.clone());
+                        })),
                 );
+                let detail_id = conn.id.clone();
                 list_row(
                     (i, count),
                     None,
@@ -757,6 +1210,16 @@ impl Myhomo {
                         close.into_any_element(),
                     ],
                 )
+                .id(("conn-row", i))
+                .cursor_pointer()
+                .role(Role::Button)
+                .aria_label(detail_aria)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.conns_detail_id = Some(detail_id.clone());
+                    this.conns_detail_selection.clear();
+                    this.conns_settings_open = false;
+                    cx.notify();
+                }))
                 .into_any_element()
             })
             .collect();
@@ -907,5 +1370,47 @@ mod tests {
         assert_eq!(count(true, "DIRECT"), 1);
         assert_eq!(count(true, "["), 2);
         assert_eq!(count(true, "   "), 2);
+    }
+
+    #[test]
+    fn wraps_long_detail_values_without_changing_short_ones() {
+        assert_eq!(wrap_value("DIRECT"), "DIRECT");
+        assert_eq!(wrap_value(""), "");
+        let long = "C:\\Users\\nobody\\AppData\\Local\\Programs\\Python\\Python312\\python.exe";
+        let wrapped = wrap_value(long);
+        assert!(wrapped.contains('\u{200B}'));
+        assert_eq!(wrapped.replace('\u{200B}', ""), long);
+    }
+
+    #[test]
+    fn detail_selection_strips_break_hints() {
+        assert_eq!(clean_detail_selection("abc".to_owned()), "abc");
+        assert_eq!(clean_detail_selection(String::new()), "");
+        let long = "C:\\Users\\nobody\\AppData\\Local\\Programs\\Python\\Python312\\python.exe";
+        assert_eq!(clean_detail_selection(wrap_value(long)), long);
+    }
+
+    #[test]
+    fn formats_detail_addresses_and_start_time() {
+        assert_eq!(start_time_text("2026-12-25T08:39:34.406Z"), "08:39:34");
+        assert_eq!(start_time_text("2026-12-25T08:39:34+08:00"), "08:39:34");
+        assert_eq!(start_time_text(""), "-");
+        assert_eq!(start_time_text("08:39:34"), "08:39:34");
+
+        assert_eq!(host_port("", "443"), "-");
+        assert_eq!(host_port("example.com", ""), "example.com");
+        assert_eq!(host_port("example.com", "443"), "example.com:443");
+
+        let mut meta = ConnMetadata {
+            host: "example.com".into(),
+            destination_port: "443".into(),
+            source_ip: "127.0.0.1".into(),
+            source_port: "50964".into(),
+            ..Default::default()
+        };
+        assert_eq!(destination_address(&meta), "example.com:443");
+        assert_eq!(source_address(&meta), "127.0.0.1:50964");
+        meta.destination_ip = "93.184.216.34".into();
+        assert_eq!(destination_address(&meta), "93.184.216.34:443");
     }
 }

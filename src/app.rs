@@ -4291,16 +4291,18 @@ impl Myhomo {
                         (None, None) => natural_cmp(sort_name(&a.name), sort_name(&b.name)),
                     }
                 });
+                let changed = !self.rule_providers_loaded || self.rule_providers != providers;
                 self.rule_providers = providers;
                 self.rule_providers_loaded = true;
-                notify = matches!(self.page, "rules" | "home");
+                notify = changed && matches!(self.page, "rules" | "home");
             }
             CoreEvent::ProxyProviders(providers) => {
                 let mut providers = providers;
                 providers.sort_by(|a, b| natural_cmp(sort_name(&a.name), sort_name(&b.name)));
+                let changed = !self.proxy_providers_loaded || self.proxy_providers != providers;
                 self.proxy_providers = providers;
                 self.proxy_providers_loaded = true;
-                notify = self.page == "profiles";
+                notify = changed && self.page == "profiles";
             }
             CoreEvent::RuleSetUpdated { name, message } => {
                 self.rule_set_updating = None;

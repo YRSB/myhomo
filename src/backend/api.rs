@@ -101,7 +101,7 @@ pub struct RulesResp {
 }
 
 /// 规则集：规则以 `RULE-SET` 引用它，来源是本地文件或网络。
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RuleProvider {
     pub name: String,
@@ -129,7 +129,7 @@ pub struct RuleProvidersResp {
 }
 
 /// 代理提供者：`proxy-providers` 里的一项，节点由内核加载后列在 `proxies`。
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ProxyProvider {
     pub name: String,

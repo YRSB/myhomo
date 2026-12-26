@@ -1168,7 +1168,8 @@ fn spawn_monitor(core: Arc<Core>, session: SessionToken, api: Api) {
 }
 
 /// 定期读取 `/proxies`，让界面跟上内核自动测速组（如按 `interval`
-/// 定时测速的 url-test）更新后的延迟历史和当前节点。
+/// 定时测速的 url-test）更新后的延迟历史和当前节点；同时读取提供者列表，
+/// 内核的远程 provider 在启动或重载后异步拉取，首次界面拉取可能只看到空壳。
 fn spawn_proxy_monitor(core: Arc<Core>, session: SessionToken, api: Api) {
     std::thread::spawn(move || {
         while core.session.is_active(session) {
@@ -1183,6 +1184,18 @@ fn spawn_proxy_monitor(core: Arc<Core>, session: SessionToken, api: Api) {
                     return;
                 }
                 core.emit(CoreEvent::Proxies(proxies));
+            }
+            if let Ok(providers) = api.proxy_providers() {
+                if !core.session.is_active(session) {
+                    return;
+                }
+                core.emit(CoreEvent::ProxyProviders(providers));
+            }
+            if let Ok(providers) = api.rule_providers() {
+                if !core.session.is_active(session) {
+                    return;
+                }
+                core.emit(CoreEvent::RuleProviders(providers));
             }
         }
     });

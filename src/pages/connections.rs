@@ -1,9 +1,10 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui_kit::base::{SelectableText, TextSelection};
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::scroll::{ScrollableElement as _, ScrollbarHandle};
 use gpui_kit::{prelude::*, *};
 use gpui_kit_material::prelude::*;
 
@@ -16,7 +17,57 @@ use crate::backend::config::{ConnsSort, split_bytes, split_speed};
 use crate::pages::logs::{QueryMatcher, combined_highlights, hide_rule_error};
 use crate::ui::*;
 
-const MAX_SHOWN_CONNECTIONS: usize = 300;
+const CONN_ROW_MIN_HEIGHT: f32 = 72.;
+const CONN_ROW_GAP: f32 = 2.;
+const CONN_ROW_HEIGHT_HINT: Pixels = px(CONN_ROW_MIN_HEIGHT + CONN_ROW_GAP);
+
+struct ConnRowData {
+    id: String,
+    target_text: String,
+    detail_aria: String,
+    path_text: String,
+    network: String,
+    down: f64,
+    up: f64,
+    total: u64,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ConnViewKey {
+    revision: u64,
+    query: String,
+    hide_enabled: bool,
+    hide_query: String,
+    sort: ConnsSort,
+    desc: bool,
+}
+
+pub(crate) struct ConnRowsCache {
+    key: ConnViewKey,
+    rows: Rc<Vec<ConnRowData>>,
+    matched: usize,
+}
+
+#[derive(Clone)]
+struct ConnScrollbar(ListState);
+
+impl ScrollbarHandle for ConnScrollbar {
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        self.0.viewport_bounds()
+    }
+
+    fn offset(&self) -> Point<Pixels> {
+        self.0.scroll_px_offset_for_scrollbar()
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>) {
+        self.0.set_offset_from_scrollbar(offset);
+    }
+
+    fn content_size(&self) -> Size<Pixels> {
+        self.0.viewport_bounds().size + self.0.max_offset_for_scrollbar().into()
+    }
+}
 
 fn traffic_stat(
     icon_name: &'static str,
@@ -375,7 +426,6 @@ impl Myhomo {
     }
 
     pub(crate) fn page_connections(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let body = self.connections_body(cx);
         let running = self.kernel_running;
         let total = self.conns.connections.len();
         let actions = vec![
@@ -404,16 +454,16 @@ impl Myhomo {
                 .on_click(click_action(cx, |this| this.close_all_connections()))
                 .into_any_element(),
         ];
+        let top = self.conns_list.logical_scroll_top();
+        let list_scrolled = top.item_ix > 0
+            || top.offset_in_item > px(0.)
+            || is_scrolled(&self.scrolls.connections);
         div()
             .size_full()
             .flex()
             .flex_col()
-            .child(page_header(
-                "连接",
-                is_scrolled(&self.scrolls.connections),
-                actions,
-            ))
-            .child(page_body(&self.scrolls.connections, body))
+            .child(page_header("连接", list_scrolled, actions))
+            .child(self.connections_body(cx))
             .into_any_element()
     }
 
@@ -1025,7 +1075,36 @@ impl Myhomo {
             .into_any_element()
     }
 
-    fn connections_body(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn sync_conns_list(&mut self, count: usize, rows_changed: bool) {
+        if self.conns_list.item_count() == count {
+            if rows_changed && count > 0 && self.conns_list.viewport_bounds().size.height > px(0.) {
+                self.conns_list.remeasure_items(0..count);
+            }
+            return;
+        }
+        if count == 0 {
+            self.conns_list.reset(0);
+            self.conns_list_hints_pending = false;
+            self.conns_list_hints_requested = false;
+            return;
+        }
+        let previous = self.conns_list.logical_scroll_top();
+        if self.conns_list.viewport_bounds().size.height <= px(0.) {
+            self.conns_list.reset(count);
+            self.conns_list_hints_pending = true;
+            self.conns_list_hints_requested = false;
+        } else {
+            self.conns_list
+                .reset_with_uniform_height(count, CONN_ROW_HEIGHT_HINT);
+            self.conns_list_hints_pending = false;
+            self.conns_list_hints_requested = false;
+            if previous.item_ix > 0 || previous.offset_in_item > px(0.) {
+                self.conns_list.scroll_to(previous);
+            }
+        }
+    }
+
+    fn connections_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let running = self.kernel_running;
         let total = self.conns.connections.len();
         let (down, down_unit) = split_bytes(self.conns.download_total);
@@ -1037,19 +1116,69 @@ impl Myhomo {
         let include_active = include.active();
         let exclude = self.connections_exclude();
         let filtering = !query.is_empty() || exclude.is_some();
-        let mut matching: Vec<&Connection> = self
-            .conns
-            .connections
-            .iter()
-            .filter(|conn| connection_matches(conn, &include) && !excluded_by(exclude.as_ref(), conn))
-            .collect();
-        sort_connections(
-            &mut matching,
-            &self.conn_speeds,
-            self.settings.conns_sort,
-            self.settings.conns_sort_desc,
-        );
-        let matched = matching.len();
+        let key = ConnViewKey {
+            revision: self.conns_revision,
+            query,
+            hide_enabled: self.settings.conns_hide_enabled,
+            hide_query: self.settings.conns_hide_regex.clone(),
+            sort: self.settings.conns_sort,
+            desc: self.settings.conns_sort_desc,
+        };
+        let cached = self
+            .conns_rows_cache
+            .as_ref()
+            .filter(|cache| cache.key == key)
+            .map(|cache| (cache.rows.clone(), cache.matched));
+        let rows_changed = cached.is_none();
+        let (rows, matched) = match cached {
+            Some(cached) => cached,
+            None => {
+                let mut matching: Vec<&Connection> = self
+                    .conns
+                    .connections
+                    .iter()
+                    .filter(|conn| {
+                        connection_matches(conn, &include) && !excluded_by(exclude.as_ref(), conn)
+                    })
+                    .collect();
+                sort_connections(
+                    &mut matching,
+                    &self.conn_speeds,
+                    self.settings.conns_sort,
+                    self.settings.conns_sort_desc,
+                );
+                let matched = matching.len();
+                let rows: Rc<Vec<ConnRowData>> = Rc::new(
+                    matching
+                        .iter()
+                        .map(|conn| {
+                            let meta = &conn.metadata;
+                            let target_text = target(meta);
+                            let detail_aria = format!("查看连接详情 {target_text}");
+                            let speed =
+                                self.conn_speeds.get(&conn.id).copied().unwrap_or_default();
+                            ConnRowData {
+                                id: conn.id.clone(),
+                                target_text,
+                                detail_aria,
+                                path_text: path_line(conn, meta),
+                                network: meta.network.to_uppercase(),
+                                down: speed.down,
+                                up: speed.up,
+                                total: conn.download.saturating_add(conn.upload),
+                            }
+                        })
+                        .collect(),
+                );
+                drop(matching);
+                self.conns_rows_cache = Some(ConnRowsCache {
+                    key,
+                    rows: rows.clone(),
+                    matched,
+                });
+                (rows, matched)
+            }
+        };
         let muted = ColorRole::ON_SURFACE_VARIANT;
         let summary = hero(
             HeroTone::Neutral,
@@ -1082,155 +1211,211 @@ impl Myhomo {
                     .into_any_element(),
                 traffic_stat("arrow_upward", "上传速度", rate_up, rate_up_unit).into_any_element(),
             ],
-        );
-        let mut els = vec![summary.into_any_element()];
+        )
+        .into_any_element();
         if !running {
-            els.push(
-                empty("swap_vert", "内核未运行", "")
-                .into_any_element(),
-            );
-            return els;
+            self.sync_conns_list(0, false);
+            return page_body(
+                &self.scrolls.connections,
+                vec![
+                    summary,
+                    empty("swap_vert", "内核未运行", "").into_any_element(),
+                ],
+            )
+            .into_any_element();
         }
         if total == 0 {
-            els.push(
-                empty(
-                    "swap_vert",
-                    "当前没有活动连接",
-                    "新连接会在下次刷新时出现。",
-                )
-                .into_any_element(),
-            );
-            return els;
+            self.sync_conns_list(0, false);
+            return page_body(
+                &self.scrolls.connections,
+                vec![
+                    summary,
+                    empty(
+                        "swap_vert",
+                        "当前没有活动连接",
+                        "新连接会在下次刷新时出现。",
+                    )
+                    .into_any_element(),
+                ],
+            )
+            .into_any_element();
         }
-
         if matched == 0 {
-            els.push(
-                empty(
-                    "search_off",
-                    "没有匹配的连接",
-                    "调整搜索条件或排除规则。",
-                )
-                .into_any_element(),
-            );
-            return els;
+            self.sync_conns_list(0, false);
+            return page_body(
+                &self.scrolls.connections,
+                vec![
+                    summary,
+                    empty(
+                        "search_off",
+                        "没有匹配的连接",
+                        "调整搜索条件或排除规则。",
+                    )
+                    .into_any_element(),
+                ],
+            )
+            .into_any_element();
         }
 
-        let count = matched.min(MAX_SHOWN_CONNECTIONS);
-        let muted = ColorRole::ON_SURFACE_VARIANT;
+        let count = matched;
         let match_style = HighlightStyle {
             background_color: Some(color(ColorRole::TERTIARY_CONTAINER).into()),
             ..Default::default()
         };
-        let rows = matching
-            .iter()
-            .take(MAX_SHOWN_CONNECTIONS)
-            .enumerate()
-            .map(|(i, conn)| {
-                let meta = &conn.metadata;
-                let network = meta.network.to_uppercase();
-                let target_text = target(meta);
-                let detail_aria = format!("查看连接详情 {target_text}");
-                let path_text = path_line(conn, meta);
-                let target_highlights =
-                    match_highlights(&target_text, &include, include_active, match_style);
-                let path_highlights =
-                    match_highlights(&path_text, &include, include_active, match_style);
-                let network_highlights =
-                    match_highlights(&network, &include, include_active, match_style);
-                let title = div()
-                    .flex()
-                    .items_center()
-                    .gap(rem(8.))
-                    .min_w_0()
-                    .child(latin(highlighted_line(
-                        TypeRole::BodyLarge,
-                        ColorRole::ON_SURFACE,
-                        target_text,
-                        target_highlights,
-                    )))
-                    .when(!network.is_empty(), move |d| {
-                        d.child(highlighted_tag(network, network_highlights))
-                    });
-                let content = div()
-                    .flex()
-                    .flex_col()
-                    .gap(rem(2.))
-                    .child(title)
-                    .child(latin(highlighted_line(
-                        TypeRole::BodyMedium,
-                        muted,
-                        path_text,
-                        path_highlights,
-                    )))
-                    .into_any_element();
-                let speed = self.conn_speeds.get(&conn.id).copied().unwrap_or_default();
-                let (down_rate, down_rate_unit) = split_speed(speed.down);
-                let (up_rate, up_rate_unit) = split_speed(speed.up);
-                let (total, total_unit) = split_bytes(conn.download.saturating_add(conn.upload));
-                let speed_ink = if speed.down > 0.5 || speed.up > 0.5 {
-                    ColorRole::PRIMARY
-                } else {
-                    muted
-                };
-                let traffic = div()
-                    .flex_none()
-                    .w(rem(196.))
-                    .flex()
-                    .flex_col()
-                    .items_end()
-                    .gap(rem(2.))
-                    .pl(rem(12.))
-                    .border_l_1()
-                    .border_color(color(ColorRole::OUTLINE_VARIANT))
-                    .child(latin(text(
-                        TypeRole::LabelLarge,
-                        speed_ink,
-                        format!("↓ {down_rate} {down_rate_unit} · ↑ {up_rate} {up_rate_unit}"),
-                    )))
-                    .child(latin(text(
-                        TypeRole::BodyMedium,
-                        muted,
-                        format!("{total} {total_unit}"),
-                    )));
-                let id = conn.id.clone();
-                let close = MaterialTooltip::plain(("close-conn-tip", i), "关闭连接").trigger(
-                    IconButton::new(("close-conn", i), symbol("close", false), "关闭连接")
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.close_connection(id.clone());
-                        })),
-                );
-                let detail_id = conn.id.clone();
-                list_row(
-                    (i, count),
-                    None,
-                    content,
-                    vec![
-                        traffic.into_any_element(),
-                        close.into_any_element(),
-                    ],
-                )
-                .id(("conn-row", i))
-                .cursor_pointer()
-                .role(Role::Button)
-                .aria_label(detail_aria)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        self.sync_conns_list(count, rows_changed);
+        if self.conns_list_hints_pending {
+            if self.conns_list.viewport_bounds().size.height > px(0.) {
+                self.conns_list
+                    .reset_with_uniform_height(count, CONN_ROW_HEIGHT_HINT);
+                self.conns_list_hints_pending = false;
+                self.conns_list_hints_requested = false;
+            } else if !self.conns_list_hints_requested {
+                self.conns_list_hints_requested = true;
+                cx.notify();
+            }
+        }
+
+        let view = cx.weak_entity();
+        let include = include.clone();
+        let list = list(self.conns_list.clone(), move |ix, _window, _app| {
+            let Some(row) = rows.get(ix) else {
+                return div().into_any_element();
+            };
+            let target_highlights =
+                match_highlights(&row.target_text, &include, include_active, match_style);
+            let path_highlights =
+                match_highlights(&row.path_text, &include, include_active, match_style);
+            let network_highlights =
+                match_highlights(&row.network, &include, include_active, match_style);
+            let title = div()
+                .flex()
+                .items_center()
+                .gap(rem(8.))
+                .min_w_0()
+                .child(latin(highlighted_line(
+                    TypeRole::BodyLarge,
+                    ColorRole::ON_SURFACE,
+                    row.target_text.clone(),
+                    target_highlights,
+                )))
+                .when(!row.network.is_empty(), move |d| {
+                    d.child(highlighted_tag(
+                        row.network.clone(),
+                        network_highlights,
+                    ))
+                });
+            let content = div()
+                .flex()
+                .flex_col()
+                .gap(rem(2.))
+                .child(title)
+                .child(latin(highlighted_line(
+                    TypeRole::BodyMedium,
+                    muted,
+                    row.path_text.clone(),
+                    path_highlights,
+                )))
+                .into_any_element();
+            let (down_rate, down_rate_unit) = split_speed(row.down);
+            let (up_rate, up_rate_unit) = split_speed(row.up);
+            let (total, total_unit) = split_bytes(row.total);
+            let speed_ink = if row.down > 0.5 || row.up > 0.5 {
+                ColorRole::PRIMARY
+            } else {
+                muted
+            };
+            let traffic = div()
+                .flex_none()
+                .w(rem(196.))
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap(rem(2.))
+                .pl(rem(12.))
+                .border_l_1()
+                .border_color(color(ColorRole::OUTLINE_VARIANT))
+                .child(latin(text(
+                    TypeRole::LabelLarge,
+                    speed_ink,
+                    format!("↓ {down_rate} {down_rate_unit} · ↑ {up_rate} {up_rate_unit}"),
+                )))
+                .child(latin(text(
+                    TypeRole::BodyMedium,
+                    muted,
+                    format!("{total} {total_unit}"),
+                )));
+            let close_view = view.clone();
+            let close_id = row.id.clone();
+            let close = MaterialTooltip::plain(("close-conn-tip", ix), "关闭连接").trigger(
+                IconButton::new(("close-conn", ix), symbol("close", false), "关闭连接")
+                    .on_click(move |_: &ClickEvent, _, app| {
+                        app.stop_propagation();
+                        let _ = close_view.update(app, |this, _| {
+                            this.close_connection(close_id.clone());
+                        });
+                    }),
+            );
+            let detail_view = view.clone();
+            let detail_id = row.id.clone();
+            let row_element = list_row(
+                (ix, count),
+                None,
+                content,
+                vec![
+                    traffic.into_any_element(),
+                    close.into_any_element(),
+                ],
+            )
+            .id(("conn-row", ix))
+            .cursor_pointer()
+            .role(Role::Button)
+            .aria_label(row.detail_aria.clone())
+            .on_click(move |_: &ClickEvent, _, app| {
+                let _ = detail_view.update(app, |this, cx| {
                     this.conns_detail_id = Some(detail_id.clone());
                     this.conns_detail_selection.clear();
                     this.conns_settings_open = false;
                     cx.notify();
-                }))
-                .into_any_element()
+                });
             })
-            .collect();
-        els.push(segment_rows(rows).into_any_element());
-        if matched > MAX_SHOWN_CONNECTIONS {
-            els.push(
-                footnote(format!("仅显示前 {MAX_SHOWN_CONNECTIONS} 条活动连接（匹配共 {matched} 条）。"))
-                    .into_any_element(),
-            );
-        }
-        els
+            .into_any_element();
+            div()
+                .w_full()
+                .pb(rem(CONN_ROW_GAP))
+                .px(rem(PAGE_PAD))
+                .child(row_element)
+                .into_any_element()
+        })
+        .w_full()
+        .flex_1()
+        .min_h_0();
+
+        let list_area = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(list)
+            .child(scrollbar_overlay(&ConnScrollbar(self.conns_list.clone())));
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_none()
+                    .px(rem(PAGE_PAD))
+                    .pt(rem(16.))
+                    .pb(rem(16.))
+                    .child(summary),
+            )
+            .child(list_area)
+            .into_any_element()
     }
 }
 

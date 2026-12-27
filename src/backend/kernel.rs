@@ -955,7 +955,11 @@ impl Core {
             }
         };
         let log_path = self.data_dir.join("concord.log");
-        let api = Api::new(settings.controller_port, &settings.secret);
+        let probe_api = Api::with_connect_timeout(
+            settings.controller_port,
+            &settings.secret,
+            Duration::from_millis(15),
+        );
         let mut via_helper = plan.owner == TunOwner::Helper;
         let mut tun_effective = plan.effective_tun;
         let mut tun_failure = plan.failure;
@@ -1004,13 +1008,14 @@ impl Core {
         };
 
         let mut version = None;
-        for _ in 0..80 {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while Instant::now() < deadline {
             if !self.session.is_active(session) {
                 self.kill_child();
                 self.pid.store(0, Ordering::SeqCst);
                 return;
             }
-            if let Ok(info) = api.version() {
+            if let Ok(info) = probe_api.version() {
                 version = Some(info.version);
                 break;
             }
@@ -1040,7 +1045,6 @@ impl Core {
                 });
                 return;
             }
-            std::thread::sleep(Duration::from_millis(150));
         }
         let Some(version) = version else {
             self.kill_child();
@@ -1049,6 +1053,7 @@ impl Core {
             self.fail(format!("Concord 内核启动超时：{tail}"));
             return;
         };
+        let api = Api::new(settings.controller_port, &settings.secret);
         if let Ok(mut slot) = self.api.write() {
             *slot = Some(api.clone());
         }

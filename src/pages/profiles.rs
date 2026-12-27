@@ -1,5 +1,3 @@
-use std::ops::Range;
-
 use gpui_kit::component::input::{Editor, GutterStyle};
 use gpui_kit::{prelude::*, *};
 use gpui_kit_material::prelude::*;
@@ -8,7 +6,6 @@ use crate::app::{Myhomo, ProfilesView};
 use crate::backend::api::{ProxyProvider, RuleProvider};
 use crate::backend::config::{ago_text, editor_font_size_px, rfc3339_to_unix};
 use crate::ui::*;
-use crate::yaml;
 
 const TINTS: [Tint; 4] = [Tint::Blue, Tint::Teal, Tint::Purple, Tint::Green];
 
@@ -60,103 +57,52 @@ fn provider_look(remote: bool) -> (&'static str, Tint) {
     }
 }
 
-fn code_panel(
-    id: &'static str,
-    handle: &ScrollHandle,
-    content: &str,
-    document: &yaml::Document,
-    font_px: f32,
-) -> AnyElement {
-    let line_height = (font_px * 1.55).ceil();
-    let lines: Vec<AnyElement> = if content.is_empty() {
-        vec![div()
-            .px(rem(16.))
-            .py(rem(12.))
-            .child(text(
-                TypeRole::BodyMedium,
-                ColorRole::ON_SURFACE_VARIANT,
-                "（空）",
-            ))
-            .into_any_element()]
-    } else {
-        let mut lines = Vec::new();
-        let mut offset = 0usize;
-        for (index, raw) in content.split_inclusive('\n').enumerate() {
-            let line = raw.strip_suffix('\n').unwrap_or(raw);
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            let line_start = offset;
-            offset += raw.len();
-            let line_end = line_start + line.len();
-            let highlights: Vec<(Range<usize>, HighlightStyle)> = document
-                .overlapping(&(line_start..line_end))
-                .iter()
-                .filter_map(|span| {
-                    let start = span.start.max(line_start);
-                    let end = span.end.min(line_end);
-                    (start < end).then(|| {
-                        (
-                            start - line_start..end - line_start,
-                            yaml::highlight_style(span.kind),
-                        )
-                    })
-                })
-                .collect();
-            lines.push(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(rem(12.))
-                    .px(rem(16.))
-                    .child(
-                        mono((index + 1).to_string())
-                            .flex_none()
-                            .w(rem(40.))
-                            .text_size(rem(font_px))
-                            .line_height(rem(line_height))
-                            .text_color(color(ColorRole::OUTLINE)),
-                    )
-                    .child(
-                        mono_style(div())
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(rem(font_px))
-                            .line_height(rem(line_height))
-                            .text_color(color(ColorRole::ON_SURFACE))
-                            .child(
-                                StyledText::new(line.to_string()).with_highlights(highlights),
-                            ),
-                    )
-                    .into_any_element(),
-            );
-        }
-        lines
-    };
-    let content = div()
-        .id(id)
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .track_scroll(handle)
-        .overflow_y_scroll()
-        .child(div().flex().flex_col().py(rem(8.)).children(lines));
-    div()
-        .relative()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .flex()
-        .flex_col()
-        .rounded(rem(16.))
-        .border_1()
-        .border_color(color(ColorRole::CARD_LINE))
-        .bg(color(ColorRole::SURFACE_CONTAINER_HIGH))
-        .overflow_hidden()
-        .child(content)
-        .child(scrollbar_overlay(handle))
-        .into_any_element()
-}
-
 impl Myhomo {
+    fn yaml_editor_panel(
+        &self,
+        id: &'static str,
+        state: Entity<gpui_kit::base::input::EditorState>,
+        editable: bool,
+        border: ColorRole,
+        aria_label: &'static str,
+    ) -> Div {
+        let gutter_style = GutterStyle::default()
+            .with_gap(rem(12.))
+            .with_line_number_color(color(ColorRole::OUTLINE).into())
+            .with_active_line_number_color(color(ColorRole::ON_SURFACE_VARIANT).into());
+        let font_px = editor_font_size_px(&self.settings.editor_font_size);
+        let editor = mono_style(Editor::new(&state))
+            .appearance(false)
+            .bordered(false)
+            .readonly(!editable)
+            .h(relative(1.))
+            .text_size(rem(font_px))
+            .line_height(rem((font_px * 1.55).ceil()))
+            .text_color(color(ColorRole::ON_SURFACE))
+            .gutter_style(gutter_style)
+            .aria_label(aria_label);
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .rounded(rem(16.))
+            .border_1()
+            .border_color(color(border))
+            .bg(color(ColorRole::SURFACE_CONTAINER_LOWEST))
+            .overflow_hidden()
+            .child(
+                editor_context_menu(id, state, editor, self.editor_menu_row.clone())
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col(),
+            )
+    }
+
     pub(crate) fn page_profiles(&mut self, cx: &mut Context<Self>) -> AnyElement {
         match self.profiles_view.clone() {
             ProfilesView::List => self.profiles_list(cx),
@@ -185,8 +131,8 @@ impl Myhomo {
                 symbol("article", false),
                 "运行时配置",
             )
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.open_runtime_config(cx);
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.open_runtime_config(window, cx);
             })),
         );
         div()
@@ -313,8 +259,8 @@ impl Myhomo {
                         symbol("edit", false),
                         "查看与编辑配置",
                     )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.open_profile_config(&profile_id, cx);
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.open_profile_config(&profile_id, window, cx);
                     }));
                     let edit = MaterialTooltip::plain(("edit-profile-tip", i), "查看与编辑配置")
                         .trigger(edit);
@@ -417,8 +363,8 @@ impl Myhomo {
     ) -> Div {
         let back = IconButton::new("profiles-sub-back", symbol("arrow_back", false), back_tip)
             .disabled(back_disabled)
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.leave_profiles_subview(cx);
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.leave_profiles_subview(window, cx);
             }));
         div()
             .flex_none()
@@ -486,8 +432,8 @@ impl Myhomo {
                 material_button("profile-config-cancel", ButtonVariant::Text)
                     .label("取消")
                     .disabled(saving)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.cancel_edit_config(cx);
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.cancel_edit_config(window, cx);
                     }))
                     .into_any_element(),
             );
@@ -517,94 +463,61 @@ impl Myhomo {
                     .into_any_element(),
             );
         }
+        actions.push(
+            material_button("profile-config-fold-all", ButtonVariant::Text)
+                .label("全部折叠")
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.fold_all_config(true, cx);
+                }))
+                .into_any_element(),
+        );
+        actions.push(
+            material_button("profile-config-unfold-all", ButtonVariant::Text)
+                .label("全部展开")
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.fold_all_config(false, cx);
+                }))
+                .into_any_element(),
+        );
         let scrolled = false;
         let header =
             self.subview_header(profile.name.clone(), Some(subtitle), scrolled, back_tip, saving, actions, cx);
-        let body = if editing {
-            let gutter_style = GutterStyle::default()
-                .with_gap(rem(12.))
-                .with_line_number_color(color(ColorRole::OUTLINE).into())
-                .with_active_line_number_color(color(ColorRole::ON_SURFACE_VARIANT).into());
-            let font_px = editor_font_size_px(&self.settings.editor_font_size);
-            let editor = mono_style(Editor::new(&self.editor_text))
-                .appearance(false)
-                .bordered(false)
-                .h(relative(1.))
-                .text_size(rem(font_px))
-                .line_height(rem((font_px * 1.55).ceil()))
-                .text_color(color(ColorRole::ON_SURFACE))
-                .gutter_style(gutter_style)
-                .aria_label("配置文件内容（YAML）");
-            let error = self.config_error.is_some();
-            let panel = div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .flex()
-                .flex_col()
-                .rounded(rem(16.))
-                .border_1()
-                .border_color(if error {
-                    color(ColorRole::ERROR)
-                } else {
-                    color(ColorRole::PRIMARY)
-                })
-                .bg(color(ColorRole::SURFACE_CONTAINER_LOWEST))
-                .overflow_hidden()
-                .child(
-                    input_context_menu(
-                        "input-menu-profile-editor",
-                        self.editor_text.clone(),
-                        editor,
-                    )
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .flex()
-                    .flex_col(),
-                );
-            div()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .flex()
-                .flex_col()
-                .px(rem(PAGE_PAD))
-                .pt(rem(16.))
-                .pb(rem(PAGE_PAD))
-                .gap(rem(12.))
-                .when_some(self.config_error.clone(), |d, error| {
-                    d.child(notice_banner(
-                        "profile-config-error",
-                        NoticeKind::Danger,
-                        error,
-                    ))
-                })
-                .child(panel)
-                .into_any_element()
+        let error = self.config_error.clone();
+        let border_role = if editing && error.is_some() {
+            ColorRole::ERROR
+        } else if editing {
+            ColorRole::PRIMARY
         } else {
-            let mut body = div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .px(rem(PAGE_PAD))
-                .pt(rem(16.))
-                .pb(rem(PAGE_PAD))
-                .gap(rem(12.));
-            if !local {
-                body = body.child(footnote("远程订阅下次更新会覆盖这里的修改。"));
-            }
-            body.child(code_panel(
-                "profile-config-scroll",
-                &self.scrolls.profile_config,
-                &self.config_text,
-                &self.config_yaml,
-                editor_font_size_px(&self.settings.editor_font_size),
-            ))
-            .into_any_element()
+            ColorRole::CARD_LINE
         };
+        let body = div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .px(rem(PAGE_PAD))
+            .pt(rem(16.))
+            .pb(rem(PAGE_PAD))
+            .gap(rem(12.))
+            .when(!editing && !local, |d| {
+                d.child(footnote("远程订阅下次更新会覆盖这里的修改。"))
+            })
+            .when_some(if editing { error } else { None }, |d, error| {
+                d.child(notice_banner(
+                    "profile-config-error",
+                    NoticeKind::Danger,
+                    error,
+                ))
+            })
+            .child(self.yaml_editor_panel(
+                "profile-config-editor",
+                self.editor_text.clone(),
+                editing,
+                border_role,
+                "配置文件内容（YAML）",
+            ))
+            .into_any_element();
         div()
             .size_full()
             .flex()
@@ -737,8 +650,8 @@ impl Myhomo {
     fn runtime_config_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let refresh = MaterialTooltip::plain("refresh-runtime-tip", "重新读取").trigger(
             IconButton::new("refresh-runtime", symbol("refresh", false), "重新读取运行时配置")
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.refresh_runtime_config(cx);
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.refresh_runtime_config(window, cx);
                 })),
         );
         let header = self.subview_header(
@@ -748,6 +661,18 @@ impl Myhomo {
             "返回订阅",
             false,
             vec![
+                material_button("runtime-config-fold-all", ButtonVariant::Text)
+                    .label("全部折叠")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.fold_all_runtime(true, cx);
+                    }))
+                    .into_any_element(),
+                material_button("runtime-config-unfold-all", ButtonVariant::Text)
+                    .label("全部展开")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.fold_all_runtime(false, cx);
+                    }))
+                    .into_any_element(),
                 pill(
                     "只读",
                     ColorRole::SURFACE_CONTAINER_HIGHEST,
@@ -771,12 +696,12 @@ impl Myhomo {
         if let Some(error) = self.runtime_error.clone() {
             body = body.child(notice_banner("runtime-config-error", NoticeKind::Danger, error));
         } else {
-            body = body.child(code_panel(
-                "runtime-config-scroll",
-                &self.scrolls.runtime_config,
-                &self.runtime_text,
-                &self.runtime_yaml,
-                editor_font_size_px(&self.settings.editor_font_size),
+            body = body.child(self.yaml_editor_panel(
+                "runtime-config-editor",
+                self.runtime_editor.clone(),
+                false,
+                ColorRole::CARD_LINE,
+                "运行时配置内容（YAML）",
             ));
         }
         div()

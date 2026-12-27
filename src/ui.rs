@@ -1094,7 +1094,7 @@ pub fn editor_context_menu(
                 follow_menu_focus(window, follow_input.clone(), follow_handle.clone(), 0);
             }
         }
-        let (line, has_fold_here, has_folds) = {
+        let (line, has_fold_here, has_candidates, has_folds) = {
             let input = menu_state.read(cx);
             let value = input.value();
             let line = match menu_clicked_row.get() {
@@ -1114,13 +1114,14 @@ pub fn editor_context_menu(
                     .iter()
                     .any(|candidate| candidate.start_line == line),
                 !candidates.is_empty(),
+                !input.display_map().folded_ranges().is_empty(),
             )
         };
         let fold_state = menu_state.clone();
         let unfold_state = menu_state.clone();
         let fold_all_state = menu_state.clone();
         let unfold_all_state = menu_state.clone();
-        MaterialMenu::new(menu_id.clone())
+        let mut menu = MaterialMenu::new(menu_id.clone())
             .items(text_edit_menu_items(menu_state.clone(), cx))
             .item(
                 MaterialMenuItem::new("折叠此节点")
@@ -1139,19 +1140,21 @@ pub fn editor_context_menu(
                             state.set_folded(line, false, cx);
                         });
                     }),
-            )
-            .item(
+            );
+        if has_folds {
+            menu = menu.item(MaterialMenuItem::new("全部展开").on_click(move |_, _, cx| {
+                unfold_all_state.update(cx, |state, cx| state.unfold_all(cx));
+            }));
+        } else {
+            menu = menu.item(
                 MaterialMenuItem::new("全部折叠")
-                    .disabled(!has_folds)
+                    .disabled(!has_candidates)
                     .on_click(move |_, _, cx| {
                         fold_all_state.update(cx, |state, cx| state.fold_all(cx));
                     }),
-            )
-            .item(
-                MaterialMenuItem::new("全部展开").on_click(move |_, _, cx| {
-                    unfold_all_state.update(cx, |state, cx| state.unfold_all(cx));
-                }),
-            )
+            );
+        }
+        menu
     })
     .handle(&handle);
     let probe_row = clicked_row.clone();

@@ -463,22 +463,21 @@ impl Myhomo {
                     .into_any_element(),
             );
         }
-        actions.push(
-            material_button("profile-config-fold-all", ButtonVariant::Text)
-                .label("全部折叠")
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.fold_all_config(true, cx);
-                }))
-                .into_any_element(),
-        );
-        actions.push(
+        actions.push(if self.config_has_folds {
             material_button("profile-config-unfold-all", ButtonVariant::Text)
                 .label("全部展开")
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.fold_all_config(false, cx);
                 }))
-                .into_any_element(),
-        );
+                .into_any_element()
+        } else {
+            material_button("profile-config-fold-all", ButtonVariant::Text)
+                .label("全部折叠")
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.fold_all_config(true, cx);
+                }))
+                .into_any_element()
+        });
         let scrolled = false;
         let header =
             self.subview_header(profile.name.clone(), Some(subtitle), scrolled, back_tip, saving, actions, cx);
@@ -661,18 +660,21 @@ impl Myhomo {
             "返回订阅",
             false,
             vec![
-                material_button("runtime-config-fold-all", ButtonVariant::Text)
-                    .label("全部折叠")
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.fold_all_runtime(true, cx);
-                    }))
-                    .into_any_element(),
-                material_button("runtime-config-unfold-all", ButtonVariant::Text)
-                    .label("全部展开")
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.fold_all_runtime(false, cx);
-                    }))
-                    .into_any_element(),
+                if self.runtime_has_folds {
+                    material_button("runtime-config-unfold-all", ButtonVariant::Text)
+                        .label("全部展开")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.fold_all_runtime(false, cx);
+                        }))
+                        .into_any_element()
+                } else {
+                    material_button("runtime-config-fold-all", ButtonVariant::Text)
+                        .label("全部折叠")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.fold_all_runtime(true, cx);
+                        }))
+                        .into_any_element()
+                },
                 pill(
                     "只读",
                     ColorRole::SURFACE_CONTAINER_HIGHEST,

@@ -435,6 +435,11 @@ pub struct Myhomo {
     /// The editor row under the latest right-click, shared across renders for
     /// the YAML fold context menu.
     pub(crate) editor_menu_row: EditorMenuRow,
+    /// Whether the config editor currently has at least one folded node, which
+    /// switches the header between `全部折叠` and `全部展开`.
+    pub(crate) config_has_folds: bool,
+    /// Same as `config_has_folds` for the runtime config editor.
+    pub(crate) runtime_has_folds: bool,
     pub(crate) rules_query: Entity<InputState>,
     pub(crate) proxies_query: Entity<InputState>,
     pub(crate) logs_query: Entity<InputState>,
@@ -799,6 +804,20 @@ impl Myhomo {
             cx.observe(&rules_query, |_, _, cx| cx.notify()),
             cx.observe(&proxies_query, |_, _, cx| cx.notify()),
             cx.observe(&usage_query, |_, _, cx| cx.notify()),
+            cx.observe(&editor_text, |this, state, cx| {
+                let has_folds = !state.read(cx).display_map().folded_ranges().is_empty();
+                if this.config_has_folds != has_folds {
+                    this.config_has_folds = has_folds;
+                    cx.notify();
+                }
+            }),
+            cx.observe(&runtime_editor, |this, state, cx| {
+                let has_folds = !state.read(cx).display_map().folded_ranges().is_empty();
+                if this.runtime_has_folds != has_folds {
+                    this.runtime_has_folds = has_folds;
+                    cx.notify();
+                }
+            }),
             cx.observe(&logs_query, |this, _, cx| {
                 if this.log_follow {
                     this.log_scroll_to_top();
@@ -922,6 +941,8 @@ impl Myhomo {
             editor_text,
             runtime_editor,
             editor_menu_row: Default::default(),
+            config_has_folds: false,
+            runtime_has_folds: false,
             rules_query,
             proxies_query,
             logs_query,
@@ -2315,6 +2336,12 @@ impl Myhomo {
                 state.unfold_all(cx);
             }
         });
+        self.config_has_folds = !self
+            .editor_text
+            .read(cx)
+            .display_map()
+            .folded_ranges()
+            .is_empty();
         cx.notify();
     }
 
@@ -2326,6 +2353,12 @@ impl Myhomo {
                 state.unfold_all(cx);
             }
         });
+        self.runtime_has_folds = !self
+            .runtime_editor
+            .read(cx)
+            .display_map()
+            .folded_ranges()
+            .is_empty();
         cx.notify();
     }
 

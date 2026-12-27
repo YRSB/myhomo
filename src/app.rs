@@ -451,6 +451,11 @@ pub struct Myhomo {
     pub(crate) conns_refresh_open: bool,
     pub(crate) conns_settings_open: bool,
     pub(crate) conns_detail_id: Option<String>,
+    pub(crate) conns_list: ListState,
+    pub(crate) conns_list_hints_pending: bool,
+    pub(crate) conns_list_hints_requested: bool,
+    pub(crate) conns_revision: u64,
+    pub(crate) conns_rows_cache: Option<crate::pages::connections::ConnRowsCache>,
     /// 详情抽屉最近一次右键时选中的文本，供右键菜单与 Ctrl+C 复制。
     pub(crate) conns_detail_selection: String,
     pub(crate) conns_sort_open: bool,
@@ -958,6 +963,11 @@ impl Myhomo {
             conns_refresh_open: false,
             conns_settings_open: false,
             conns_detail_id: None,
+            conns_list: ListState::new(0, ListAlignment::Top, px(480.)),
+            conns_list_hints_pending: false,
+            conns_list_hints_requested: false,
+            conns_revision: 0,
+            conns_rows_cache: None,
             conns_detail_selection: String::new(),
             conns_sort_open: false,
             group_options_open: false,
@@ -3535,6 +3545,7 @@ impl Myhomo {
     pub(crate) fn close_connection(&mut self, id: String) {
         self.conns.connections.retain(|c| c.id != id);
         self.conn_speeds.remove(&id);
+        self.conns_revision = self.conns_revision.wrapping_add(1);
         if self.conns_detail_id.as_ref() == Some(&id) {
             self.conns_detail_id = None;
         }
@@ -3551,6 +3562,7 @@ impl Myhomo {
     pub(crate) fn close_all_connections(&mut self) {
         self.conns.connections.clear();
         self.conn_speeds.clear();
+        self.conns_revision = self.conns_revision.wrapping_add(1);
         self.conns_detail_id = None;
         if let Some(api) = self.core.api() {
             let tx = self.core.events.clone();
@@ -4202,6 +4214,7 @@ impl Myhomo {
                 self.rate_down = 0.;
                 self.rate_up = 0.;
                 self.conn_speeds.clear();
+                self.conns_revision = self.conns_revision.wrapping_add(1);
                 self.conns_detail_id = None;
                 self.usage_tracker.reset();
                 self.delays.clear();
@@ -4250,6 +4263,7 @@ impl Myhomo {
                 self.usage_tracker.reset();
                 self.flush_usage();
                 self.conn_speeds.clear();
+                self.conns_revision = self.conns_revision.wrapping_add(1);
                 self.conns_detail_id = None;
                 self.delays.clear();
                 self.testing.clear();
@@ -4277,6 +4291,7 @@ impl Myhomo {
                 self.usage_tracker.reset();
                 self.flush_usage();
                 self.conn_speeds.clear();
+                self.conns_revision = self.conns_revision.wrapping_add(1);
                 self.conns_detail_id = None;
                 self.delays.clear();
                 self.testing.clear();
@@ -4456,6 +4471,7 @@ impl Myhomo {
                 self.measure_conn_speeds(&conns);
                 conns.connections.sort_by(|a, b| b.start.cmp(&a.start));
                 self.conns = conns;
+                self.conns_revision = self.conns_revision.wrapping_add(1);
                 if self
                     .conns_detail_id
                     .as_ref()

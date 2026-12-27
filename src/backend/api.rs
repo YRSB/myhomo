@@ -250,9 +250,13 @@ pub struct LogEntry {
 
 impl Api {
     pub fn new(port: u16, secret: &str) -> Self {
+        Self::with_connect_timeout(port, secret, Duration::from_secs(3))
+    }
+
+    pub fn with_connect_timeout(port: u16, secret: &str, connect_timeout: Duration) -> Self {
         let client = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(8))
-            .connect_timeout(Duration::from_secs(3))
+            .connect_timeout(connect_timeout)
             .no_proxy()
             .build()
             .expect("build http client");

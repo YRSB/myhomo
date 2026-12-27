@@ -1,4 +1,4 @@
-mod connections;
+pub(crate) mod connections;
 mod groups;
 mod home;
 pub(crate) mod logs;

@@ -104,8 +104,8 @@ handles, required state, commands, and observable proof.
   and theme switching.
 - [Subscriptions](./subscriptions.md) covers importing remote/local configs,
   applying, viewing/editing, deleting, providers and runtime config.
-- [Rules](./rules.md) covers the rules list, search, refresh and per-rule
-  toggles.
+- [Rules](./rules.md) covers the rules list, auto-synced hit counts, rule
+  providers, search, refresh and per-rule toggles.
 - [Logs](./logs.md) covers the log stream, search, level/source filters, log
   settings and export.
 - [Connections](./connections.md) covers the connection list, search, sorting,

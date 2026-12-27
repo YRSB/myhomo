@@ -1,7 +1,8 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     ops::Range,
+    rc::Rc,
 };
 
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle, ScrollbarMode};
@@ -975,6 +976,68 @@ pub fn theme_dot_icon(place: usize, mode: ThemeMode, size: f32) -> Icon {
         .color(theme_primary(place, mode))
 }
 
+/// The cut, copy, paste and select-all items shared by the text-field and
+/// editor context menus.
+fn text_edit_menu_items<M: gpui_kit::base::input::InputModeKind + 'static>(
+    state: Entity<gpui_kit::base::input::InputBaseState<M>>,
+    cx: &mut App,
+) -> Vec<MaterialMenuItem> {
+    let (editable, copyable, selectable, focus) = {
+        let input = state.read(cx);
+        let capabilities = input.context_menu_capabilities();
+        (
+            capabilities.is_editable(),
+            capabilities.is_copyable(),
+            !input.value().is_empty() && input.selected_value() != input.value(),
+            input.presentation().focus_handle().clone(),
+        )
+    };
+
+    let cut_state = state.clone();
+    let cut_focus = focus.clone();
+    let copy_state = state.clone();
+    let copy_focus = focus.clone();
+    let paste_state = state.clone();
+    let paste_focus = focus.clone();
+    let all_state = state;
+    let all_focus = focus;
+
+    vec![
+        MaterialMenuItem::new("剪切")
+            .leading(symbol("content_cut", false))
+            .trailing_text("Ctrl+X")
+            .disabled(!(editable && copyable))
+            .on_click(move |_, window, cx| {
+                cut_state.update(cx, |input, cx| input.focus(window, cx));
+                cut_focus.dispatch_action(&gpui_kit::base::input::Cut, window, cx);
+            }),
+        MaterialMenuItem::new("复制")
+            .leading(symbol("content_copy", false))
+            .trailing_text("Ctrl+C")
+            .disabled(!copyable)
+            .on_click(move |_, window, cx| {
+                copy_state.update(cx, |input, cx| input.focus(window, cx));
+                copy_focus.dispatch_action(&gpui_kit::base::input::Copy, window, cx);
+            }),
+        MaterialMenuItem::new("粘贴")
+            .leading(symbol("content_paste", false))
+            .trailing_text("Ctrl+V")
+            .disabled(!editable)
+            .on_click(move |_, window, cx| {
+                paste_state.update(cx, |input, cx| input.focus(window, cx));
+                paste_focus.dispatch_action(&gpui_kit::base::input::Paste, window, cx);
+            }),
+        MaterialMenuItem::new("全选")
+            .leading(symbol("select_all", false))
+            .trailing_text("Ctrl+A")
+            .disabled(!selectable)
+            .on_click(move |_, window, cx| {
+                all_state.update(cx, |input, cx| input.focus(window, cx));
+                all_focus.dispatch_action(&gpui_kit::base::input::SelectAll, window, cx);
+            }),
+    ]
+}
+
 /// Wraps a text field with the app's Material context menu instead of the
 /// native OS menu, offering cut, copy, paste and select all.
 pub fn input_context_menu<M: gpui_kit::base::input::InputModeKind + 'static>(
@@ -995,66 +1058,132 @@ pub fn input_context_menu<M: gpui_kit::base::input::InputModeKind + 'static>(
                 follow_menu_focus(window, follow_input.clone(), follow_handle.clone(), 0);
             }
         }
-        let input = menu_state.read(cx);
-        let capabilities = input.context_menu_capabilities();
-        let editable = capabilities.is_editable();
-        let copyable = capabilities.is_copyable();
-        let selectable = !input.value().is_empty() && input.selected_value() != input.value();
-        let focus = input.presentation().focus_handle().clone();
-
-        let cut_state = menu_state.clone();
-        let cut_focus = focus.clone();
-        let copy_state = menu_state.clone();
-        let copy_focus = focus.clone();
-        let paste_state = menu_state.clone();
-        let paste_focus = focus.clone();
-        let all_state = menu_state.clone();
-        let all_focus = focus.clone();
-
-        MaterialMenu::new(menu_id.clone())
-            .item(
-                MaterialMenuItem::new("剪切")
-                    .leading(symbol("content_cut", false))
-                    .trailing_text("Ctrl+X")
-                    .disabled(!(editable && copyable))
-                    .on_click(move |_, window, cx| {
-                        cut_state.update(cx, |input, cx| input.focus(window, cx));
-                        cut_focus.dispatch_action(&gpui_kit::base::input::Cut, window, cx);
-                    }),
-            )
-            .item(
-                MaterialMenuItem::new("复制")
-                    .leading(symbol("content_copy", false))
-                    .trailing_text("Ctrl+C")
-                    .disabled(!copyable)
-                    .on_click(move |_, window, cx| {
-                        copy_state.update(cx, |input, cx| input.focus(window, cx));
-                        copy_focus.dispatch_action(&gpui_kit::base::input::Copy, window, cx);
-                    }),
-            )
-            .item(
-                MaterialMenuItem::new("粘贴")
-                    .leading(symbol("content_paste", false))
-                    .trailing_text("Ctrl+V")
-                    .disabled(!editable)
-                    .on_click(move |_, window, cx| {
-                        paste_state.update(cx, |input, cx| input.focus(window, cx));
-                        paste_focus.dispatch_action(&gpui_kit::base::input::Paste, window, cx);
-                    }),
-            )
-            .item(
-                MaterialMenuItem::new("全选")
-                    .leading(symbol("select_all", false))
-                    .trailing_text("Ctrl+A")
-                    .disabled(!selectable)
-                    .on_click(move |_, window, cx| {
-                        all_state.update(cx, |input, cx| input.focus(window, cx));
-                        all_focus.dispatch_action(&gpui_kit::base::input::SelectAll, window, cx);
-                    }),
-            )
+        MaterialMenu::new(menu_id.clone()).items(text_edit_menu_items(menu_state.clone(), cx))
     })
     .handle(&handle);
     div().relative().child(field).child(menu)
+}
+
+/// The editor buffer row under the latest right-click, shared across renders so
+/// the context menu can target the YAML node the user clicked.
+pub type EditorMenuRow = Rc<Cell<Option<usize>>>;
+
+/// Wraps a code editor with the same Material context menu, plus YAML folding
+/// for the node under the right-clicked pointer (falling back to the caret's
+/// line) and for the whole document.
+pub fn editor_context_menu(
+    id: &'static str,
+    state: Entity<gpui_kit::base::input::EditorState>,
+    field: impl IntoElement + 'static,
+    clicked_row: EditorMenuRow,
+) -> Div {
+    let menu_state = state.clone();
+    let menu_id = format!("{id}-items");
+    let handle = ContextMenuHandle::default();
+    let follow_handle = handle.clone();
+    let follow_input = state.clone();
+    // The MaterialContextMenu overlay consumes the right-click before the
+    // editor sees it, so the caret stays where it was. The probe below
+    // captures the pointer's buffer row on the press instead.
+    let menu_clicked_row = clicked_row.clone();
+    let menu = MaterialContextMenu::new(id, move |window, cx| {
+        if follow_handle.is_open(cx) {
+            let input = follow_input.read(cx);
+            let input_focus = input.presentation().focus_handle().clone();
+            if window.focused(cx).as_ref() == Some(&input_focus) {
+                follow_menu_focus(window, follow_input.clone(), follow_handle.clone(), 0);
+            }
+        }
+        let (line, has_fold_here, has_candidates, has_folds) = {
+            let input = menu_state.read(cx);
+            let value = input.value();
+            let line = match menu_clicked_row.get() {
+                Some(row) => row,
+                None => {
+                    let offset = input.cursor().min(value.len());
+                    value.as_bytes()[..offset]
+                        .iter()
+                        .filter(|&&byte| byte == b'\n')
+                        .count()
+                }
+            };
+            let candidates = input.fold_candidates();
+            (
+                line,
+                candidates
+                    .iter()
+                    .any(|candidate| candidate.start_line == line),
+                !candidates.is_empty(),
+                !input.display_map().folded_ranges().is_empty(),
+            )
+        };
+        let fold_state = menu_state.clone();
+        let unfold_state = menu_state.clone();
+        let fold_all_state = menu_state.clone();
+        let unfold_all_state = menu_state.clone();
+        let mut menu = MaterialMenu::new(menu_id.clone())
+            .items(text_edit_menu_items(menu_state.clone(), cx))
+            .item(
+                MaterialMenuItem::new("折叠此节点")
+                    .disabled(!has_fold_here)
+                    .on_click(move |_, _, cx| {
+                        fold_state.update(cx, |state, cx| {
+                            state.set_folded(line, true, cx);
+                        });
+                    }),
+            )
+            .item(
+                MaterialMenuItem::new("展开此节点")
+                    .disabled(!has_fold_here)
+                    .on_click(move |_, _, cx| {
+                        unfold_state.update(cx, |state, cx| {
+                            state.set_folded(line, false, cx);
+                        });
+                    }),
+            );
+        if has_folds {
+            menu = menu.item(MaterialMenuItem::new("全部展开").on_click(move |_, _, cx| {
+                unfold_all_state.update(cx, |state, cx| state.unfold_all(cx));
+            }));
+        } else {
+            menu = menu.item(
+                MaterialMenuItem::new("全部折叠")
+                    .disabled(!has_candidates)
+                    .on_click(move |_, _, cx| {
+                        fold_all_state.update(cx, |state, cx| state.fold_all(cx));
+                    }),
+            );
+        }
+        menu
+    })
+    .handle(&handle);
+    let probe_row = clicked_row.clone();
+    let probe_state = state.clone();
+    let probe = canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            let slot = probe_row.clone();
+            let input = probe_state.clone();
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture && event.button == MouseButton::Right {
+                    let row = input
+                        .read(cx)
+                        .hit_test(event.position)
+                        .and_then(|hit| hit.row);
+                    slot.set(row);
+                }
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
+    div()
+        .relative()
+        .child(field)
+        .child(probe)
+        .child(menu)
 }
 
 /// Keeps the input's selected text highlighted while the context menu owns

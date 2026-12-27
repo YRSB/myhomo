@@ -15,6 +15,14 @@ the generated runtime config.
   active marker once selected).
 - `subs-view-edit` opens `查看与编辑配置` with a YAML editor (`编辑`, `保存`,
   `取消`, `返回订阅`).
+- `subs-config-fold` folds and unfolds YAML nodes by hierarchy in the config
+  view/edit panel and in `运行时配置`: the header shows one mutually exclusive
+  toggle, `全部折叠` while all YAML is expanded and `全部展开` once any node is
+  folded; gutter chevrons sit on every foldable node, and the editor
+  right-click menu offers `折叠此节点` / `展开此节点` plus the same mutually
+  exclusive `全部折叠` or `全部展开`. Folding only changes what is shown; the
+  editor text stays complete and `保存` without edits writes the original bytes
+  unchanged.
 - `subs-update` refreshes a remote subscription (`更新订阅`).
 - `subs-delete` removes a profile after confirmation (`删除本地配置` /
   `删除订阅`).
@@ -37,6 +45,11 @@ the generated runtime config.
 - Row actions: `查看与编辑配置`, `自动更新设置`, `更新订阅` (remote only),
   `删除本地配置`/`删除订阅`, and `应用` when the row is not active.
 - Below the profile table, the inline `代理提供者` section.
+- In the config view/edit panel and `运行时配置`: a single header toggle that
+  reads `全部折叠` while everything is expanded and `全部展开` once any node is
+  folded, gutter fold chevrons on foldable node lines, and the editor
+  right-click menu (`折叠此节点` / `展开此节点` plus one of `全部折叠` /
+  `全部展开` matching the current fold state).
 
 ## Driving it with winapp ui
 
@@ -78,6 +91,32 @@ Preconditions:
   `保存` writes the edited text back and refreshes stats, `取消` discards the
   edit. A red validation message appears for invalid YAML or a config with no
   proxies/providers/groups.
+- **Fold and unfold YAML (`subs-config-fold`).** Open `查看与编辑配置` for an
+  imported `sample-local.yaml`. Opening loads the file with no folds, so the
+  header shows `全部折叠` only and no `全部展开` (check the `Button` names from
+  `winapp ui inspect --json`). The gutter shows unnamed `Button` chevrons
+  (bounds from the same JSON; the first sits on the `proxies:` line);
+  `winapp ui click --at <gutter-x>,<line-y>` on that chevron hides lines 3–8
+  (`type`..`password`) and jumps line numbers 2 → 9. A partial fold already
+  flips the header: `全部展开` appears and `全部折叠` is gone. Clicking
+  `全部展开` restores every line and brings back `全部折叠`. Clicking header
+  `全部折叠` folds every node (visible rows 1, 2, 9, 13, 15) and the header
+  swaps to `全部展开` only. While folded,
+  `winapp ui get-value "配置文件内容（YAML）"` still returns all 14 lines of
+  YAML. Click `编辑`, then right-click on the `proxies:` text (`winapp ui click
+  --at <text-x>,<line-y> --right`): while expanded the menu lists `折叠此节点`,
+  `展开此节点`, and `全部折叠` but not `全部展开`. Clicking the menu's
+  `全部折叠` (use its `MenuItem` center from the UIA JSON so it is the menu
+  item, not the header button) folds everything and the header shows
+  `全部展开` only. Reopening the menu now lists `全部展开` and not `全部折叠`;
+  clicking it restores all lines and the header returns to `全部折叠`.
+  `折叠此节点` / `展开此节点` still target the right-clicked line, and gutter
+  chevrons fold/unfold in edit mode too. Save proof: with the text unedited,
+  `winapp ui invoke "保存"` returns to view mode; capture
+  `profiles/<id>.yaml` before and after with `capture` and compare sha256
+  (byte-identical). `profiles.json` changes only `updated_at`. On
+  `运行时配置`, the header likewise shows only `全部折叠` while nothing is
+  folded.
 - **Delete the profile.** Run `winapp ui click "删除本地配置" --on sandbox -a $AppPid`; inspect
   the confirmation dialog headed `删除本地配置？` and containing `取消` and
   `删除`. Click `取消` to back out; click `删除` only in a journey that intends
@@ -137,3 +176,18 @@ Preconditions:
 - The row's `应用` button appears only when another profile is active; after
   the first import the new row is already active and shows the view/delete
   actions instead. Use two fixtures to verify switching.
+- `保存` validates the config by running the embedded Concord kernel extracted
+  to guest `%APPDATA%\myhomo\bin`; the Sandbox image lacks the MSVC runtime and
+  `launch` stages it only beside `myhomo.exe`. Before saving, put
+  `vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll`, `msvcp140_1.dll`
+  into guest `C:\Users\WDAGUtilityAccount\AppData\Roaming\myhomo\bin` (push
+  them to the guest work area, then `robocopy.exe` them into that directory).
+  Without them validation hangs or reports `Concord 配置校验失败（退出码 Some(1)）`.
+- The header toggle and the open right-click menu carry the same label at the
+  same time: both read `全部折叠` while expanded, both read `全部展开` once any
+  node is folded. A selector click on that label can hit either one; take the
+  `MenuItem` center from `inspect --json` to prove the menu item. The
+  `折叠此节点` / `展开此节点` items target the right-clicked line, not the
+  caret line.
+- Gutter fold chevrons are unnamed `Button` elements in UIA; get their bounds
+  from `inspect --json` or use the named header and menu controls.

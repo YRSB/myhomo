@@ -43,6 +43,22 @@ use crate::pages::logs::{LogFilter, LogFilterSpec};
 use crate::pages::usage::{UsageBarFocus, UsageBarHover};
 use crate::ui::*;
 
+fn yaml_editor_state(
+    window: &mut Window,
+    cx: &mut gpui_kit::Context<EditorState>,
+    line_wrap: bool,
+) -> EditorState {
+    let mut state = EditorState::new(window, cx)
+        .language("yaml")
+        .folding(true)
+        .auto_close(false)
+        .smart_indent(false)
+        .searchable(false)
+        .soft_wrap(line_wrap);
+    state.set_highlighter_factory(crate::yaml::highlighter_factory(), cx);
+    state
+}
+
 /// Keeps the component code editor's ground and gutter colours in step with
 /// the painted Material scheme, including while a theme transition runs.
 pub(crate) fn sync_component_highlight_theme(cx: &mut App) {
@@ -338,8 +354,6 @@ pub(crate) struct Scrolls {    pub home: ScrollHandle,
     pub groups: ScrollHandle,
     pub groups_tabs: ScrollHandle,
     pub profiles: ScrollHandle,
-    pub profile_config: ScrollHandle,
-    pub runtime_config: ScrollHandle,
     pub rules: ScrollHandle,
     pub rules_providers: ScrollHandle,
     pub connections: ScrollHandle,
@@ -417,6 +431,15 @@ pub struct Myhomo {
     pub(crate) sub_url: Entity<InputState>,
     pub(crate) local_path: Entity<InputState>,
     pub(crate) editor_text: Entity<EditorState>,
+    pub(crate) runtime_editor: Entity<EditorState>,
+    /// The editor row under the latest right-click, shared across renders for
+    /// the YAML fold context menu.
+    pub(crate) editor_menu_row: EditorMenuRow,
+    /// Whether the config editor currently has at least one folded node, which
+    /// switches the header between `全部折叠` and `全部展开`.
+    pub(crate) config_has_folds: bool,
+    /// Same as `config_has_folds` for the runtime config editor.
+    pub(crate) runtime_has_folds: bool,
     pub(crate) rules_query: Entity<InputState>,
     pub(crate) proxies_query: Entity<InputState>,
     pub(crate) logs_query: Entity<InputState>,
@@ -501,13 +524,10 @@ pub struct Myhomo {
     pub(crate) local_error: Option<String>,
 
     pub(crate) config_text: String,
-    pub(crate) config_yaml: crate::yaml::Document,
     pub(crate) config_editing: bool,
     config_focus: bool,
     pub(crate) config_saving: bool,
     pub(crate) config_error: Option<String>,
-    pub(crate) runtime_text: String,
-    pub(crate) runtime_yaml: crate::yaml::Document,
     pub(crate) runtime_error: Option<String>,
 
     pub(crate) kernel_running: bool,
@@ -657,17 +677,9 @@ impl Myhomo {
                 "/path/to/config.yaml"
             })
         });
-        let editor_text = cx.new(|cx| {
-            let mut state = EditorState::new(window, cx)
-                .language("yaml")
-                .folding(false)
-                .auto_close(false)
-                .smart_indent(false)
-                .searchable(false)
-                .soft_wrap(settings.editor_line_wrap);
-            state.set_highlighter_factory(crate::yaml::highlighter_factory(), cx);
-            state
-        });
+        let line_wrap = settings.editor_line_wrap;
+        let editor_text = cx.new(|cx| yaml_editor_state(window, cx, line_wrap));
+        let runtime_editor = cx.new(|cx| yaml_editor_state(window, cx, line_wrap));
         let rules_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索域名、类型或策略"));
         let proxies_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索代理组或节点"));
         let usage_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索名称"));
@@ -792,6 +804,20 @@ impl Myhomo {
             cx.observe(&rules_query, |_, _, cx| cx.notify()),
             cx.observe(&proxies_query, |_, _, cx| cx.notify()),
             cx.observe(&usage_query, |_, _, cx| cx.notify()),
+            cx.observe(&editor_text, |this, state, cx| {
+                let has_folds = !state.read(cx).display_map().folded_ranges().is_empty();
+                if this.config_has_folds != has_folds {
+                    this.config_has_folds = has_folds;
+                    cx.notify();
+                }
+            }),
+            cx.observe(&runtime_editor, |this, state, cx| {
+                let has_folds = !state.read(cx).display_map().folded_ranges().is_empty();
+                if this.runtime_has_folds != has_folds {
+                    this.runtime_has_folds = has_folds;
+                    cx.notify();
+                }
+            }),
             cx.observe(&logs_query, |this, _, cx| {
                 if this.log_follow {
                     this.log_scroll_to_top();
@@ -913,6 +939,10 @@ impl Myhomo {
             sub_url,
             local_path,
             editor_text,
+            runtime_editor,
+            editor_menu_row: Default::default(),
+            config_has_folds: false,
+            runtime_has_folds: false,
             rules_query,
             proxies_query,
             logs_query,
@@ -987,13 +1017,10 @@ impl Myhomo {
             pending_local_path: None,
             local_error: None,
             config_text: String::new(),
-            config_yaml: crate::yaml::Document::default(),
             config_editing: false,
             config_focus: false,
             config_saving: false,
             config_error: None,
-            runtime_text: String::new(),
-            runtime_yaml: crate::yaml::Document::default(),
             runtime_error: None,
             kernel_running: false,
             kernel_starting: false,
@@ -2162,20 +2189,25 @@ impl Myhomo {
     }
 
     /// 打开某个订阅或本地配置的配置文件查看页；读取失败时留在列表并提示。
-    pub(crate) fn open_profile_config(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn open_profile_config(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(profile) = self.profiles.iter().find(|p| p.id == id).cloned() else {
             return;
         };
         let path = profile.yaml_path(&self.core.data_dir);
         match fs::read_to_string(&path) {
             Ok(text) => {
-                self.config_text = text;
-                self.config_yaml = crate::yaml::Document::parse(&self.config_text);
+                self.config_text = text.clone();
                 self.config_editing = false;
                 self.config_error = None;
                 self.config_saving = false;
                 self.profiles_view = ProfilesView::Config(profile.id);
-                self.scrolls.profile_config.set_offset(Point::default());
+                self.editor_text
+                    .update(cx, |state, cx| state.set_value(text, window, cx));
             }
             Err(e) => self.show_snackbar(format!("读取配置文件失败：{e}")),
         }
@@ -2186,21 +2218,28 @@ impl Myhomo {
         if self.config_saving {
             return;
         }
-        let text = self.config_text.clone();
-        self.editor_text
-            .update(cx, |state, cx| state.set_value(text, window, cx));
+        if self.editor_text.read(cx).value().as_ref() != self.config_text.as_str() {
+            let text = self.config_text.clone();
+            self.editor_text
+                .update(cx, |state, cx| state.set_value(text, window, cx));
+        }
         self.config_editing = true;
         self.config_error = None;
         self.config_focus = true;
         cx.notify();
     }
 
-    pub(crate) fn cancel_edit_config(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn cancel_edit_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.config_saving {
             return;
         }
         self.config_editing = false;
         self.config_error = None;
+        if self.editor_text.read(cx).value().as_ref() != self.config_text.as_str() {
+            let text = self.config_text.clone();
+            self.editor_text
+                .update(cx, |state, cx| state.set_value(text, window, cx));
+        }
         cx.notify();
     }
 
@@ -2240,13 +2279,18 @@ impl Myhomo {
     }
 
     /// 返回订阅列表，或在编辑配置时先回到查看状态。
-    pub(crate) fn leave_profiles_subview(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn leave_profiles_subview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.config_saving {
             return;
         }
         if self.config_editing && matches!(self.profiles_view, ProfilesView::Config(_)) {
             self.config_editing = false;
             self.config_error = None;
+            if self.editor_text.read(cx).value().as_ref() != self.config_text.as_str() {
+                let text = self.config_text.clone();
+                self.editor_text
+                    .update(cx, |state, cx| state.set_value(text, window, cx));
+            }
         } else {
             self.profiles_view = ProfilesView::List;
             self.config_editing = false;
@@ -2255,38 +2299,66 @@ impl Myhomo {
         cx.notify();
     }
 
-    fn load_runtime_text(&mut self) {
+    fn load_runtime_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let path = self.core.data_dir.join("runtime.yaml");
-        match fs::read_to_string(&path) {
-            Ok(text) => {
-                self.runtime_text = text;
-                self.runtime_yaml = crate::yaml::Document::parse(&self.runtime_text);
-                self.runtime_error = None;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                self.runtime_text.clear();
-                self.runtime_yaml = crate::yaml::Document::default();
-                self.runtime_error = Some(
-                    "尚未生成运行时配置：启动内核或切换订阅后会自动生成 runtime.yaml。".into(),
-                );
-            }
-            Err(e) => {
-                self.runtime_text.clear();
-                self.runtime_yaml = crate::yaml::Document::default();
-                self.runtime_error = Some(format!("读取运行时配置失败：{e}"));
-            }
-        }
+        let (text, error) = match fs::read_to_string(&path) {
+            Ok(text) => (text, None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
+                String::new(),
+                Some("尚未生成运行时配置：启动内核或切换订阅后会自动生成 runtime.yaml。".into()),
+            ),
+            Err(e) => (
+                String::new(),
+                Some(format!("读取运行时配置失败：{e}")),
+            ),
+        };
+        self.runtime_error = error;
+        self.runtime_editor
+            .update(cx, |state, cx| state.set_value(text, window, cx));
     }
 
-    pub(crate) fn open_runtime_config(&mut self, cx: &mut Context<Self>) {
-        self.load_runtime_text();
+    pub(crate) fn open_runtime_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_runtime_text(window, cx);
         self.profiles_view = ProfilesView::Runtime;
-        self.scrolls.runtime_config.set_offset(Point::default());
         cx.notify();
     }
 
-    pub(crate) fn refresh_runtime_config(&mut self, cx: &mut Context<Self>) {
-        self.load_runtime_text();
+    pub(crate) fn refresh_runtime_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_runtime_text(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn fold_all_config(&mut self, folded: bool, cx: &mut Context<Self>) {
+        self.editor_text.update(cx, |state, cx| {
+            if folded {
+                state.fold_all(cx);
+            } else {
+                state.unfold_all(cx);
+            }
+        });
+        self.config_has_folds = !self
+            .editor_text
+            .read(cx)
+            .display_map()
+            .folded_ranges()
+            .is_empty();
+        cx.notify();
+    }
+
+    pub(crate) fn fold_all_runtime(&mut self, folded: bool, cx: &mut Context<Self>) {
+        self.runtime_editor.update(cx, |state, cx| {
+            if folded {
+                state.fold_all(cx);
+            } else {
+                state.unfold_all(cx);
+            }
+        });
+        self.runtime_has_folds = !self
+            .runtime_editor
+            .read(cx)
+            .display_map()
+            .folded_ranges()
+            .is_empty();
         cx.notify();
     }
 
@@ -2727,6 +2799,8 @@ impl Myhomo {
         self.settings.editor_line_wrap = on;
         self.persist_settings();
         self.editor_text
+            .update(cx, |state, cx| state.set_soft_wrap(on, window, cx));
+        self.runtime_editor
             .update(cx, |state, cx| state.set_soft_wrap(on, window, cx));
         cx.notify();
     }
@@ -3309,6 +3383,9 @@ impl Myhomo {
             input.update(cx, |input, cx| input.set_value(value, window, cx));
         }
         self.editor_text.update(cx, |state, cx| {
+            state.set_soft_wrap(self.settings.editor_line_wrap, window, cx)
+        });
+        self.runtime_editor.update(cx, |state, cx| {
             state.set_soft_wrap(self.settings.editor_line_wrap, window, cx)
         });
         self.ports_editing = false;
@@ -4330,7 +4407,6 @@ impl Myhomo {
                 self.config_editing = false;
                 self.config_error = None;
                 self.config_text = text;
-                self.config_yaml = crate::yaml::Document::parse(&self.config_text);
                 if let Some(existing) = self.profiles.iter_mut().find(|p| p.id == profile.id) {
                     *existing = profile.clone();
                 }

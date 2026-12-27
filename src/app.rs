@@ -545,8 +545,8 @@ pub struct Myhomo {
     /// The proxy providers of the current config, in name order.
     pub(crate) proxy_providers: Vec<ProxyProvider>,
     pub(crate) proxy_providers_loaded: bool,
-    pub(crate) proxy_provider_updating: Option<String>,
-    pub(crate) rule_set_updating: Option<String>,
+    pub(crate) proxy_provider_updating: HashSet<String>,
+    pub(crate) rule_set_updating: HashSet<String>,
     pub(crate) conns: Connections,
     pub(crate) usage: TrafficUsage,
     /// 跟踪连接与内核累计流量，用于计算每次采样的流量增量。
@@ -1022,8 +1022,8 @@ impl Myhomo {
             rule_providers_loaded: false,
             proxy_providers: Vec::new(),
             proxy_providers_loaded: false,
-            proxy_provider_updating: None,
-            rule_set_updating: None,
+            proxy_provider_updating: HashSet::new(),
+            rule_set_updating: HashSet::new(),
             conns: Connections::default(),
             usage,
             usage_tracker: usage::TrafficTracker::default(),
@@ -1718,15 +1718,15 @@ impl Myhomo {
     }
 
     /// Fetches a rule set again: from its URL, or from its file. Returns
-    /// whether it started; one set is fetched at a time.
+    /// whether it started; each set updates at most once at a time.
     pub(crate) fn update_rule_set(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
-        if self.rule_set_updating.is_some() {
+        if self.rule_set_updating.contains(name) {
             return false;
         }
         let Some(api) = self.core.api() else {
             return false;
         };
-        self.rule_set_updating = Some(name.to_owned());
+        self.rule_set_updating.insert(name.to_owned());
         let tx = self.core.events.clone();
         let name = name.to_owned();
         std::thread::spawn(move || {
@@ -1743,15 +1743,15 @@ impl Myhomo {
         true
     }
 
-    /// 重新拉取一个代理提供者：远程的重新下载，本地的重读文件。一次只更新一个。
+    /// 重新拉取一个代理提供者：远程的重新下载，本地的重读文件。每个提供者单独更新。
     pub(crate) fn update_proxy_provider(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
-        if self.proxy_provider_updating.is_some() {
+        if self.proxy_provider_updating.contains(name) {
             return false;
         }
         let Some(api) = self.core.api() else {
             return false;
         };
-        self.proxy_provider_updating = Some(name.to_owned());
+        self.proxy_provider_updating.insert(name.to_owned());
         let tx = self.core.events.clone();
         let name = name.to_owned();
         std::thread::spawn(move || {
@@ -4163,7 +4163,7 @@ impl Myhomo {
                 self.rules.clear();
                 self.proxy_providers.clear();
                 self.proxy_providers_loaded = false;
-                self.proxy_provider_updating = None;
+                self.proxy_provider_updating.clear();
                 self.conns = Connections::default();
                 self.usage_tracker.reset();
                 self.flush_usage();
@@ -4190,7 +4190,7 @@ impl Myhomo {
                 self.rules_loaded = false;
                 self.proxy_providers.clear();
                 self.proxy_providers_loaded = false;
-                self.proxy_provider_updating = None;
+                self.proxy_provider_updating.clear();
                 self.conns = Connections::default();
                 self.usage_tracker.reset();
                 self.flush_usage();
@@ -4305,7 +4305,7 @@ impl Myhomo {
                 notify = changed && self.page == "profiles";
             }
             CoreEvent::RuleSetUpdated { name, message } => {
-                self.rule_set_updating = None;
+                self.rule_set_updating.remove(&name);
                 match message {
                     Some(text) => self.show_snackbar(format!(
                         "更新规则提供者「{name}」失败：{}",
@@ -4315,7 +4315,7 @@ impl Myhomo {
                 }
             }
             CoreEvent::ProxyProviderUpdated { name, message } => {
-                self.proxy_provider_updating = None;
+                self.proxy_provider_updating.remove(&name);
                 match message {
                     Some(text) => self.show_snackbar(format!(
                         "更新代理提供者「{name}」失败：{}",
@@ -4427,7 +4427,7 @@ impl Myhomo {
                 self.rules_loaded = false;
                 self.rule_providers_loaded = false;
                 self.proxy_providers_loaded = false;
-                self.proxy_provider_updating = None;
+                self.proxy_provider_updating.clear();
                 self.delays.clear();
                 self.testing.clear();
                 self.testing_nodes.clear();

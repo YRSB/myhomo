@@ -627,7 +627,7 @@ impl Myhomo {
         if self.rule_providers.is_empty() {
             els.push(footnote("当前配置没有规则提供者（rule-providers）。").into_any_element());
         } else {
-            let updating = self.rule_set_updating.as_deref();
+            let updating = &self.rule_set_updating;
             let running = self.kernel_running;
             let rows = self
                 .rule_providers
@@ -639,7 +639,7 @@ impl Myhomo {
                     let leading = tinted_icon(symbol(icon_name, false), tint, rem(40.))
                         .into_any_element();
                     let name = provider.name.clone();
-                    let busy = updating == Some(provider.name.as_str());
+                    let busy = updating.contains(provider.name.as_str());
                     let mut trailing = Vec::new();
                     if !provider.vehicle_type.eq_ignore_ascii_case("inline") {
                         trailing.push(
@@ -651,7 +651,7 @@ impl Myhomo {
                                 busy,
                                 cx,
                             )
-                            .disabled(!running || updating.is_some())
+                            .disabled(!running || busy)
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.update_rule_set(&name, cx);
                             }))
@@ -694,7 +694,7 @@ impl Myhomo {
         if !self.proxy_providers_loaded {
             section = section.child(footnote("正在加载提供者…"));
         } else {
-            let updating = self.proxy_provider_updating.as_deref();
+            let updating = &self.proxy_provider_updating;
             let rows = self
                 .proxy_providers
                 .iter()
@@ -704,7 +704,7 @@ impl Myhomo {
                     let leading = tinted_icon(symbol(icon_name, false), tint, rem(40.))
                         .into_any_element();
                     let name = provider.name.clone();
-                    let busy = updating == Some(provider.name.as_str());
+                    let busy = updating.contains(provider.name.as_str());
                     let trailing = vec![
                         busy_button(
                             ("update-proxy-provider", i),
@@ -714,7 +714,6 @@ impl Myhomo {
                             busy,
                             cx,
                         )
-                        .disabled(updating.is_some())
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.update_proxy_provider(&name, cx);
                         }))

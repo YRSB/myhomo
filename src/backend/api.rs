@@ -82,7 +82,7 @@ pub struct RuleExtra {
     pub miss_count: u64,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
 #[serde(default)]
 pub struct RuleItem {
     /// 规则在列表中的序号，停用规则时用它指定规则。

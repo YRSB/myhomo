@@ -127,22 +127,42 @@ impl Myhomo {
 
     pub(crate) fn page_rules(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let body = self.rules_body(cx);
-        let query = self.rules_query.read(cx).value();
-        let search = SearchField::new(&self.rules_query)
-            .id("rules-search")
+        let running = self.kernel_running;
+        let providers_tab = self.rules_providers_tab();
+        let active_query = if providers_tab {
+            &self.rule_providers_query
+        } else {
+            &self.rules_query
+        };
+        let (search_id, menu_id, clear_id) = if providers_tab {
+            (
+                "rule-providers-search",
+                "input-menu-rule-providers-search",
+                "clear-rule-providers-search",
+            )
+        } else {
+            ("rules-search", "input-menu-rules-search", "clear-rules-search")
+        };
+        let query = active_query.read(cx).value();
+        let search = SearchField::new(active_query)
+            .id(search_id)
             .density(SearchFieldDensity::Dense)
             .leading(icon("search", 20., ColorRole::ON_SURFACE_VARIANT))
             .when(!query.is_empty(), |field| {
                 field.trailing(
-                    IconButton::new("clear-rules-search", symbol("close", false), "清除搜索")
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.rules_query
-                                .update(cx, |input, cx| input.set_value("", window, cx));
-                        })),
+                    IconButton::new(clear_id, symbol("close", false), "清除搜索").on_click(
+                        cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            if providers_tab {
+                                this.rule_providers_query
+                                    .update(cx, |input, cx| input.set_value("", window, cx));
+                            } else {
+                                this.rules_query
+                                    .update(cx, |input, cx| input.set_value("", window, cx));
+                            }
+                        }),
+                    ),
                 )
             });
-        let running = self.kernel_running;
-        let providers_tab = self.rules_providers_tab();
         let handle = if providers_tab {
             &self.scrolls.rules_providers
         } else {
@@ -160,20 +180,14 @@ impl Myhomo {
                     })),
             )
             .into_any_element()];
-        if !providers_tab {
-            actions.insert(
-                0,
-                div()
-                    .w(rem(300.))
-                    .max_w_full()
-                    .child(input_context_menu(
-                        "input-menu-rules-search",
-                        self.rules_query.clone(),
-                        search,
-                    ))
-                    .into_any_element(),
-            );
-        }
+        actions.insert(
+            0,
+            div()
+                .w(rem(300.))
+                .max_w_full()
+                .child(input_context_menu(menu_id, active_query.clone(), search))
+                .into_any_element(),
+        );
         div()
             .size_full()
             .flex()
@@ -216,7 +230,7 @@ impl Myhomo {
             let providers_tab = self.rules_providers_tab();
             let selector = ConnectedButtonGroup::new("rules-view", "规则视图")
                 .options([
-                    ("rules", format!("规则（{total}）")),
+                    ("rules", "规则".to_string()),
                     ("providers", "提供者".to_string()),
                 ])
                 .button_size(ButtonSize::Small)

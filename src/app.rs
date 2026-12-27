@@ -441,6 +441,7 @@ pub struct Myhomo {
     /// Same as `config_has_folds` for the runtime config editor.
     pub(crate) runtime_has_folds: bool,
     pub(crate) rules_query: Entity<InputState>,
+    pub(crate) rule_providers_query: Entity<InputState>,
     pub(crate) proxies_query: Entity<InputState>,
     pub(crate) logs_query: Entity<InputState>,
     pub(crate) logs_hide_query: Entity<InputState>,
@@ -681,6 +682,8 @@ impl Myhomo {
         let editor_text = cx.new(|cx| yaml_editor_state(window, cx, line_wrap));
         let runtime_editor = cx.new(|cx| yaml_editor_state(window, cx, line_wrap));
         let rules_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索域名、类型或策略"));
+        let rule_providers_query =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索规则提供者"));
         let proxies_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索代理组或节点"));
         let usage_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索名称"));
         let logs_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索日志"));
@@ -802,6 +805,7 @@ impl Myhomo {
         core.set_conns_interval_ms(settings.conns_refresh_ms);
         let mut subs = vec![
             cx.observe(&rules_query, |_, _, cx| cx.notify()),
+            cx.observe(&rule_providers_query, |_, _, cx| cx.notify()),
             cx.observe(&proxies_query, |_, _, cx| cx.notify()),
             cx.observe(&usage_query, |_, _, cx| cx.notify()),
             cx.observe(&editor_text, |this, state, cx| {
@@ -944,6 +948,7 @@ impl Myhomo {
             config_has_folds: false,
             runtime_has_folds: false,
             rules_query,
+            rule_providers_query,
             proxies_query,
             logs_query,
             logs_hide_query,
@@ -4349,9 +4354,10 @@ impl Myhomo {
                 notify = changed && matches!(self.page, "home" | "groups");
             }
             CoreEvent::Rules(rules) => {
+                let changed = !self.rules_loaded || self.rules != rules;
                 self.rules = rules;
                 self.rules_loaded = true;
-                notify = matches!(self.page, "rules" | "home");
+                notify = changed && matches!(self.page, "rules" | "home");
             }
             CoreEvent::RuleProviders(providers) => {
                 let first_use = |name: &str| {

@@ -1,8 +1,8 @@
 # Rules
 
 The Rules page lists the active routing rules loaded by a running kernel.
-Users search the list, refresh it, and temporarily disable individual rules
-with the switch at the end of each row.
+Users search rules or rule providers, refresh them, and temporarily disable
+individual rules with the switch at the end of each row.
 
 ## Sub-features
 
@@ -11,17 +11,24 @@ with the switch at the end of each row.
 - `rules-list` renders `规则 · 共 N 条` with each rule's type/content, policy
   and hit count when the running config has no rule-providers. When it has
   rule-providers, the count text is replaced by a connected button group:
-  `规则（N）` plus `提供者`.
+  `规则` plus `提供者`.
+- `rules-auto-sync` keeps each rule row's `命中 N 次` text in step with the
+  running kernel without pressing `刷新规则`; hit count changes appear within
+  a few seconds while the kernel runs.
 - `rules-providers-tab` switches the page body to the rule-provider list
-  (`规则提供者 · M 个`, each provider's name/behavior/format/rule count and an
-  `更新` button for non-inline providers); `规则（N）` switches back. The
-  group and the `提供者` sub-page exist only while the kernel reports loaded
-  rule-providers for the running config.
-- `rules-search` filters by 域名、类型或策略 and shows `规则 · 匹配 N / M 条`
-  (without rule-providers) or a `匹配 N / M 条` caption next to the button
-  group (with rule-providers), or `没有匹配的规则`.
-- `rules-clear-search` restores the full list with `清除搜索`.
-- `rules-refresh` reloads rules from the running kernel (`刷新规则`).
+  without a count heading; each row shows the provider's name,
+  behavior/format/rule count and an `更新` button for non-inline providers.
+  `规则` switches back. The group and the `提供者` sub-page exist only while
+  the kernel reports loaded rule-providers for the running config.
+- `rules-search` filters rules by 域名、类型或策略 and shows
+  `规则 · 匹配 N / M 条` (without rule-providers) or a `匹配 N / M 条`
+  caption next to the button group (with rule-providers), or
+  `没有匹配的规则`. On the `提供者` sub-page, the search field placeholder
+  is `搜索规则提供者`, filters providers by name/behavior/format/source, and
+  shows `没有匹配的规则提供者` when none match.
+- `rules-clear-search` restores the full active list with `清除搜索`.
+- `rules-refresh` reloads rules from the running kernel (`刷新规则`); on the
+  `提供者` sub-page it also reloads rule providers.
 - `rules-toggle` switches one rule between active and disabled; the disabled
   row shows `已停用`. The page carries no note about the toggle; changes
   last only until the kernel reloads its config.
@@ -32,6 +39,7 @@ with the switch at the end of each row.
 
 - Choose `规则` in the main navigation rail.
 - Use the `搜索域名、类型或策略` field at the top right.
+- On the `提供者` sub-page, use the `搜索规则提供者` field in the same spot.
 - Use the `刷新规则` icon button next to the search field.
 - Use the switch at the right end of a rule row to disable or re-enable it.
 
@@ -76,14 +84,24 @@ Preconditions:
 - **Refresh.** Click `winapp ui click "刷新规则" --on sandbox -a $AppPid`; wait for the list
   to reload (the count settles; any `已停用` marks return to active after the
   reload). With no kernel the button is `[disabled]`.
+- **Auto-sync hit counts.** With the Rules page open and the kernel running,
+  generate a connection through the mixed port that matches a rule (for the
+  fixtures, any connection matching `MATCH,VERIFY`; the upstream node need not
+  accept it). Wait without invoking `刷新规则`: within a few seconds a fresh
+  inspect/screenshot shows the matching row's `命中 N 次` count increased. If
+  no traffic can be generated in the guest, report that precondition missing.
 - **Switch to rule providers.** With the rule-provider fixture running, the
-  heading area shows the connected group `规则（2）` / `提供者` and no
-  `规则 · 共` text and no `开关停用仅在重载前有效。` text anywhere. Run
+  heading area shows the connected group `规则` / `提供者` (with no count on
+  `规则`) and no `规则 · 共` text, no `规则提供者 ·` text and no
+  `开关停用仅在重载前有效。` text anywhere. Run
   `winapp ui invoke "提供者" --on sandbox -a $AppPid` (fall back to `click`); wait until the
-  tree shows `规则提供者 · 1 个` and a row with `verify-block` and an `更新`
-  button (clicking it runs the kernel update for that provider; under the
-  proxy-env caveat above it ends in a failure toast). Run
-  `winapp ui invoke "规则（2）" --on sandbox -a $AppPid`;
+  tree shows the `搜索规则提供者` field and a row with `verify-block` and an
+  `更新` button (clicking it runs the kernel update for that provider; under
+  the proxy-env caveat above it ends in a failure toast). Then run
+  `winapp ui set-value "搜索规则提供者" "verify-block" --on sandbox -a $AppPid`
+  and confirm the matching row remains; set a query with no match and confirm
+  `没有匹配的规则提供者`, then clear the field with `清除搜索`. Run
+  `winapp ui invoke "规则" --on sandbox -a $AppPid`;
   the rule rows (`RULE-SET,verify-block` / `MATCH,VERIFY`) return. With the
   plain fixture (`sample-local.yaml`, no rule-providers) running instead, the
   page shows `规则 · 共 1 条` and no `提供者` option.
@@ -110,14 +128,17 @@ Preconditions:
   verify state before reload if that is the claim. The page no longer states
   this; do not search the tree for the old note text.
 - The connected group replaces the count heading only while the kernel has
-  loaded rule-providers. The search field hides on the `提供者` sub-page (it
-  filters rules only); the refresh button there also refreshes the providers.
+  loaded rule-providers and is labelled `规则` / `提供者` with no rule count.
+  The search field is present on both sub-pages and each tab keeps its own
+  query (rules by 域名、类型或策略; providers by name/behavior/format/source);
+  the refresh button on the `提供者` sub-page also refreshes the providers.
 - The list displays at most 200 matching rows and adds the footnote
   `仅显示前 200 条（共 N 条匹配）。`; searching narrows it, scrolling does not
   reveal more rows.
-- Search matching is over rule text/type/policy; confirm the count label
-  changes, not just the input value. GPUI updates asynchronously, so wait for
-  the count or row change before capturing.
+- Rule search matches rule text/type/policy and provider search matches
+  provider name/behavior/format/source; confirm the count label or visible
+  row changes, not just the input value. GPUI updates asynchronously, so wait
+  for the count or row change before capturing.
 - Kernel logs and rules need the isolated guest kernel preconditions; never
   use a Helper service or default ports while the host's real instance may be
   using them.

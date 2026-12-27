@@ -31,20 +31,23 @@ pub struct Span {
     pub kind: Kind,
 }
 
-/// The highlighted spans of a whole document, sorted and non-overlapping.
+/// The highlighted spans and fold ranges of a whole document.
 #[derive(Clone, Debug, Default)]
 pub struct Document {
     spans: Vec<Span>,
+    folds: Vec<FoldRange>,
 }
 
 impl Document {
-    /// Scan `text` into highlighted spans.
+    /// Scan `text` into highlighted spans and fold candidates.
     pub fn parse(text: &str) -> Self {
         let mut spans = Vec::new();
+        let mut folds = FoldScanner::default();
         let mut block: Option<usize> = None;
         let mut quote: Option<u8> = None;
         let bytes = text.as_bytes();
         let mut pos = 0usize;
+        let mut line_index = 0usize;
         while pos < bytes.len() {
             let line_end_nl = bytes[pos..]
                 .iter()
@@ -56,20 +59,26 @@ impl Document {
             } else {
                 line_end_nl
             };
-            scan_line(
-                &text[pos..line_end],
-                pos,
-                &mut spans,
-                &mut block,
-                &mut quote,
-            );
+            let line = &text[pos..line_end];
+            scan_line(line, pos, &mut spans, &mut block, &mut quote);
+            folds.push_line(line_index, line);
             pos = if line_end_nl < bytes.len() {
                 line_end_nl + 1
             } else {
                 bytes.len()
             };
+            line_index += 1;
         }
-        Self { spans }
+        Self {
+            spans,
+            folds: folds.finish(),
+        }
+    }
+
+    /// The foldable line ranges of the document, sorted by start line with
+    /// unique starts, and all hiding at least one line.
+    pub fn fold_ranges(&self) -> &[FoldRange] {
+        &self.folds
     }
 
     /// The spans touching `range`, in source order.
@@ -202,11 +211,11 @@ impl InputHighlighter for YamlHighlighter {
     }
 
     fn fold_ranges(&self, _text: &Rope) -> Vec<FoldRange> {
-        Vec::new()
+        self.document.fold_ranges().to_vec()
     }
 
-    fn fold_ranges_for_edit(&self, _range: Range<usize>, _text: &Rope) -> Vec<FoldRange> {
-        Vec::new()
+    fn fold_ranges_for_edit(&self, _range: Range<usize>, text: &Rope) -> Vec<FoldRange> {
+        Document::parse(&text.to_string()).fold_ranges().to_vec()
     }
 }
 
@@ -903,6 +912,469 @@ fn is_bool_or_null(s: &str) -> bool {
     )
 }
 
+/// A block-level fold node still being collected.
+struct OpenFold {
+    start_line: usize,
+    indent: usize,
+    kind: FoldKind,
+    last_content: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FoldKind {
+    /// A sequence entry (`- ...`) at `indent`.
+    Sequence,
+    /// A mapping key (`key:`) at `indent` that expects a nested block value.
+    Key,
+}
+
+struct BlockScalarFold {
+    start_line: usize,
+    context_indent: usize,
+    /// `None` while auto-detecting the content indent from its first line.
+    min_indent: Option<usize>,
+    last_content: Option<usize>,
+}
+
+struct FlowFold {
+    start_line: usize,
+    depth: usize,
+    quote: Option<u8>,
+    last_content: usize,
+}
+
+enum ValueShape {
+    Empty,
+    Scalar,
+    BlockScalar(usize),
+    MultilineQuote(u8),
+    Flow { depth: usize, quote: Option<u8> },
+}
+
+/// Collects fold candidates in one pass over the buffer's lines.
+#[derive(Default)]
+struct FoldScanner {
+    raw: Vec<FoldRange>,
+    stack: Vec<OpenFold>,
+    block: Option<BlockScalarFold>,
+    flow: Option<FlowFold>,
+    quote: Option<u8>,
+}
+
+impl FoldScanner {
+    fn push_line(&mut self, line_idx: usize, line: &str) {
+        let bytes = line.as_bytes();
+        let blank = line.trim().is_empty();
+
+        if let Some(mut block) = self.block.take() {
+            if blank {
+                self.block = Some(block);
+                return;
+            }
+            let indent = leading_indent(bytes);
+            let content = match block.min_indent {
+                Some(min) => indent >= min,
+                None => {
+                    if indent > block.context_indent {
+                        block.min_indent = Some(indent);
+                        true
+                    } else {
+                        false
+                    }
+                }
+            };
+            if content {
+                block.last_content = Some(line_idx);
+                self.touch_all(line_idx);
+                self.block = Some(block);
+                return;
+            }
+            self.finish_block_scalar(block);
+        }
+
+        if let Some(mut flow) = self.flow.take() {
+            if blank {
+                self.flow = Some(flow);
+                return;
+            }
+            scan_flow(bytes, 0, &mut flow.depth, &mut flow.quote);
+            flow.last_content = line_idx;
+            self.touch_all(line_idx);
+            if flow.depth == 0 {
+                self.finish_flow(flow, line_idx, bytes);
+            } else {
+                self.flow = Some(flow);
+            }
+            return;
+        }
+
+        if let Some(quote) = self.quote {
+            if blank {
+                return;
+            }
+            if scan_quote_continuation(bytes, quote) {
+                self.quote = None;
+            }
+            self.touch_all(line_idx);
+            return;
+        }
+
+        if blank {
+            return;
+        }
+        let indent = leading_indent(bytes);
+        let Some(&first) = bytes.get(indent) else {
+            return;
+        };
+        if first == b'#' {
+            for node in &mut self.stack {
+                if indent > node.indent {
+                    node.last_content = line_idx;
+                }
+            }
+            return;
+        }
+        if is_directive(bytes, indent) {
+            self.close_all();
+            return;
+        }
+
+        let has_dash = is_sequence_dash(bytes, indent);
+        while let Some(top) = self.stack.last() {
+            let belongs = match top.kind {
+                FoldKind::Sequence => indent > top.indent,
+                FoldKind::Key => indent > top.indent || (indent == top.indent && has_dash),
+            };
+            if belongs {
+                break;
+            }
+            let node = self.stack.pop().expect("stack entry checked above");
+            self.finish_node(node);
+        }
+        self.touch_all(line_idx);
+
+        let mut p = indent;
+        let mut dash_cols: Vec<usize> = Vec::new();
+        while is_sequence_dash(bytes, p) {
+            dash_cols.push(p);
+            p = skip_horizontal_ws(bytes, p + 1);
+            if p >= bytes.len() {
+                break;
+            }
+            if bytes[p] == b'#'
+                && (p == 0 || bytes[p - 1].is_ascii_whitespace())
+            {
+                p = bytes.len();
+                break;
+            }
+        }
+        for &col in &dash_cols {
+            self.stack.push(OpenFold {
+                start_line: line_idx,
+                indent: col,
+                kind: FoldKind::Sequence,
+                last_content: line_idx,
+            });
+        }
+        if p >= bytes.len() {
+            return;
+        }
+
+        let last_dash = dash_cols.last().copied();
+        if let Some(relative) = find_mapping_colon(&line[p..]) {
+            let colon = p + relative;
+            let key_col = p;
+            let value_start = skip_horizontal_ws(bytes, colon + 1);
+            let shape = classify_value(line, value_start);
+            match shape {
+                ValueShape::Empty => self.stack.push(OpenFold {
+                    start_line: line_idx,
+                    indent: key_col,
+                    kind: FoldKind::Key,
+                    last_content: line_idx,
+                }),
+                ValueShape::BlockScalar(explicit) => {
+                    self.start_block_scalar(line_idx, key_col, explicit);
+                }
+                ValueShape::MultilineQuote(quote) => self.quote = Some(quote),
+                ValueShape::Flow { depth, quote } => {
+                    self.flow = Some(FlowFold {
+                        start_line: line_idx,
+                        depth,
+                        quote,
+                        last_content: line_idx,
+                    });
+                }
+                ValueShape::Scalar => {}
+            }
+        } else {
+            let shape = classify_value(line, p);
+            match shape {
+                ValueShape::BlockScalar(explicit) => {
+                    let context = last_dash.unwrap_or(indent);
+                    self.start_block_scalar(line_idx, context, explicit);
+                }
+                ValueShape::MultilineQuote(quote) => self.quote = Some(quote),
+                ValueShape::Flow { depth, quote } => {
+                    self.flow = Some(FlowFold {
+                        start_line: line_idx,
+                        depth,
+                        quote,
+                        last_content: line_idx,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn start_block_scalar(&mut self, line_idx: usize, context_indent: usize, explicit: usize) {
+        self.block = Some(BlockScalarFold {
+            start_line: line_idx,
+            context_indent,
+            min_indent: (explicit > 0).then_some(context_indent + explicit),
+            last_content: None,
+        });
+    }
+
+    fn touch_all(&mut self, line_idx: usize) {
+        for node in &mut self.stack {
+            node.last_content = line_idx;
+        }
+    }
+
+    fn close_all(&mut self) {
+        while let Some(node) = self.stack.pop() {
+            self.finish_node(node);
+        }
+    }
+
+    fn finish_node(&mut self, node: OpenFold) {
+        let end_line = node.last_content + 1;
+        if end_line >= node.start_line + 2 {
+            self.raw.push(FoldRange {
+                start_line: node.start_line,
+                end_line,
+            });
+        }
+    }
+
+    fn finish_block_scalar(&mut self, block: BlockScalarFold) {
+        let Some(last) = block.last_content else {
+            return;
+        };
+        let end_line = last + 1;
+        if end_line >= block.start_line + 2 {
+            self.raw.push(FoldRange {
+                start_line: block.start_line,
+                end_line,
+            });
+        }
+    }
+
+    fn finish_flow(&mut self, flow: FlowFold, close_line: usize, bytes: &[u8]) {
+        let first = skip_horizontal_ws(bytes, 0);
+        let closing_leads = matches!(bytes.get(first), Some(b']' | b'}'));
+        let end_line = if closing_leads {
+            close_line
+        } else {
+            close_line + 1
+        };
+        if end_line >= flow.start_line + 2 {
+            self.raw.push(FoldRange {
+                start_line: flow.start_line,
+                end_line,
+            });
+        }
+    }
+
+    fn finish(mut self) -> Vec<FoldRange> {
+        if let Some(block) = self.block.take() {
+            self.finish_block_scalar(block);
+        }
+        if let Some(flow) = self.flow.take() {
+            let end_line = flow.last_content + 1;
+            if end_line >= flow.start_line + 2 {
+                self.raw.push(FoldRange {
+                    start_line: flow.start_line,
+                    end_line,
+                });
+            }
+        }
+        while let Some(node) = self.stack.pop() {
+            self.finish_node(node);
+        }
+        self.raw.sort_by(|a, b| {
+            a.start_line
+                .cmp(&b.start_line)
+                .then_with(|| b.end_line.cmp(&a.end_line))
+        });
+        self.raw.dedup_by_key(|range| range.start_line);
+        self.raw.retain(|range| range.end_line >= range.start_line + 2);
+        self.raw
+    }
+}
+
+fn is_sequence_dash(bytes: &[u8], i: usize) -> bool {
+    bytes.get(i) == Some(&b'-')
+        && (i + 1 == bytes.len() || bytes[i + 1].is_ascii_whitespace())
+}
+
+fn is_directive(bytes: &[u8], i: usize) -> bool {
+    if bytes.get(i) == Some(&b'%') {
+        return true;
+    }
+    matches!(bytes.get(i..i + 3), Some(b"---" | b"..."))
+        && matches!(
+            bytes.get(i + 3),
+            None | Some(b' ' | b'\t' | b'#' | b'\r')
+        )
+}
+
+fn classify_value(line: &str, start: usize) -> ValueShape {
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut i = skip_horizontal_ws(bytes, start);
+    while i < len && matches!(bytes[i], b'&' | b'!') {
+        let marker = bytes[i];
+        i += 1;
+        if marker == b'!' && bytes.get(i) == Some(&b'<') {
+            while i < len && bytes[i] != b'>' {
+                i += 1;
+            }
+            if i < len {
+                i += 1;
+            }
+        } else {
+            while i < len && !bytes[i].is_ascii_whitespace() && !is_flow_punct(bytes[i]) {
+                i += 1;
+            }
+        }
+        i = skip_horizontal_ws(bytes, i);
+    }
+    if i >= len || (bytes[i] == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace())) {
+        return ValueShape::Empty;
+    }
+    if matches!(bytes[i], b'|' | b'>') {
+        if let Some(explicit) = parse_block_scalar_header(bytes, i) {
+            return ValueShape::BlockScalar(explicit);
+        }
+    }
+    match bytes[i] {
+        q @ (b'\'' | b'"') => {
+            let (_, closed) = scan_quoted(line, i, q);
+            if closed {
+                ValueShape::Scalar
+            } else {
+                ValueShape::MultilineQuote(q)
+            }
+        }
+        b'[' | b'{' => {
+            let mut depth = 0usize;
+            let mut quote = None;
+            scan_flow(bytes, i, &mut depth, &mut quote);
+            if depth > 0 {
+                ValueShape::Flow { depth, quote }
+            } else {
+                ValueShape::Scalar
+            }
+        }
+        _ => ValueShape::Scalar,
+    }
+}
+
+fn parse_block_scalar_header(bytes: &[u8], i: usize) -> Option<usize> {
+    let mut j = i + 1;
+    let mut chomp = false;
+    let mut explicit: Option<usize> = None;
+    while j < bytes.len() {
+        match bytes[j] {
+            b'+' | b'-' if !chomp => {
+                chomp = true;
+                j += 1;
+            }
+            b'1'..=b'9' if explicit.is_none() => {
+                explicit = Some(usize::from(bytes[j] - b'0'));
+                j += 1;
+            }
+            _ => break,
+        }
+    }
+    let after_ok = j == bytes.len()
+        || bytes[j].is_ascii_whitespace()
+        || (bytes[j] == b'#' && (j == 0 || bytes[j - 1].is_ascii_whitespace()));
+    after_ok.then(|| explicit.unwrap_or(0))
+}
+
+/// Advance flow nesting over `bytes[start..]`, skipping comments and quoted
+/// strings. Leaves `depth` and `quote` carrying into the next line.
+fn scan_flow(bytes: &[u8], start: usize, depth: &mut usize, quote: &mut Option<u8>) {
+    let len = bytes.len();
+    let mut i = start;
+    while i < len {
+        if let Some(q) = *quote {
+            if q == b'"' {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    *quote = None;
+                }
+            } else if bytes[i] == b'\'' {
+                if bytes.get(i + 1) == Some(&b'\'') {
+                    i += 2;
+                    continue;
+                }
+                *quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match bytes[i] {
+            b'\'' | b'"' => {
+                *quote = Some(bytes[i]);
+                i += 1;
+            }
+            b'#' if i == 0 || bytes[i - 1].is_ascii_whitespace() => break,
+            b'[' | b'{' => {
+                *depth += 1;
+                i += 1;
+            }
+            b']' | b'}' => {
+                *depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+}
+
+/// Scan one continuation line of a multi-line quoted scalar; returns whether
+/// the quote closed on this line.
+fn scan_quote_continuation(bytes: &[u8], q: u8) -> bool {
+    let mut i = 0;
+    while i < bytes.len() {
+        if q == b'"' {
+            if bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                return true;
+            }
+        } else if bytes[i] == b'\'' {
+            if bytes.get(i + 1) == Some(&b'\'') {
+                i += 2;
+                continue;
+            }
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1021,5 +1493,234 @@ after: 2
                 pair[1]
             );
         }
+    }
+
+    fn folds(text: &str) -> Vec<(usize, usize)> {
+        let doc = Document::parse(text);
+        let ranges = doc.fold_ranges();
+        for pair in ranges.windows(2) {
+            assert!(
+                pair[0].start_line < pair[1].start_line,
+                "unsorted or duplicate starts: {:?} {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+        for range in ranges {
+            assert!(
+                range.end_line >= range.start_line + 2,
+                "fold hides nothing: {range:?}"
+            );
+        }
+        ranges
+            .iter()
+            .map(|range| (range.start_line, range.end_line))
+            .collect()
+    }
+
+    #[test]
+    fn folds_sample_local_config() {
+        let text = "\
+name: \"sample-local\"
+proxies:
+  - name: \"verify-node\"
+    type: ss
+    server: 127.0.0.1
+    port: 443
+    cipher: aes-128-gcm
+    password: verify
+proxy-groups:
+  - name: \"VERIFY\"
+    type: select
+    proxies: [\"verify-node\"]
+rules:
+  - \"MATCH,VERIFY\"
+";
+        assert_eq!(
+            folds(text),
+            vec![
+                (1, 8),
+                (2, 8),
+                (8, 12),
+                (9, 12),
+                (12, 14),
+            ]
+        );
+    }
+
+    #[test]
+    fn folds_deeply_nested_mappings() {
+        let text = "\
+a:
+  b:
+    c:
+      d: 1
+    e: 2
+  f: 3
+g: 4
+";
+        assert_eq!(folds(text), vec![(0, 6), (1, 5), (2, 4)]);
+    }
+
+    #[test]
+    fn folds_sequence_children_and_same_indent_sequences() {
+        let text = "\
+key:
+- a
+- b
+next: 1
+";
+        assert_eq!(folds(text), vec![(0, 3)]);
+
+        let nested = "\
+items:
+  - name: one
+    nested:
+      k: v
+    end: 1
+  - name: two
+next: 1
+";
+        assert_eq!(folds(nested), vec![(0, 6), (1, 5), (2, 4)]);
+    }
+
+    #[test]
+    fn folds_block_scalars_without_inner_candidates() {
+        let text = "\
+script: |
+  def main():
+    key: value
+  # not a comment
+
+next: 1
+";
+        assert_eq!(folds(text), vec![(0, 4)]);
+
+        let chomped = "\
+a: |-
+  text
+b: >+
+  folded
+c: |2
+  indented
+d: 1
+";
+        assert_eq!(folds(chomped), vec![(0, 2), (2, 4), (4, 6)]);
+
+        let seq = "\
+- script: |
+    body
+  type: x
+- next
+";
+        assert_eq!(folds(seq), vec![(0, 3)]);
+    }
+
+    #[test]
+    fn folds_multiline_flow_collections() {
+        let leading_close = "\
+list: [
+  one,
+  two
+]
+next: 1
+";
+        assert_eq!(folds(leading_close), vec![(0, 3)]);
+
+        let trailing_content = "\
+list: [one,
+  two, three]
+next: 1
+";
+        assert_eq!(folds(trailing_content), vec![(0, 2)]);
+
+        let nested = "\
+outer: [
+  [1, 2],
+  {a: 1,
+   b: 2}
+]
+next: 1
+";
+        assert_eq!(folds(nested), vec![(0, 4)]);
+
+        let under_key = "\
+flow:
+  [
+    a,
+    b
+  ]
+next: 1
+";
+        assert_eq!(folds(under_key), vec![(0, 5), (1, 4)]);
+    }
+
+    #[test]
+    fn folds_comments_blank_lines_and_multibyte_keys() {
+        let text = "\
+# 顶部注释
+节点:
+  # 内部注释
+  子节点:
+    值: 1
+
+  同级: 2
+  # 内部尾注释
+下一个: 3
+";
+        assert_eq!(folds(text), vec![(1, 8), (3, 5)]);
+
+        let trailing_blank = "\
+key:
+  child: 1
+
+next: 1
+";
+        assert_eq!(folds(trailing_blank), vec![(0, 2)]);
+
+        let crlf = "a:\r\n  b: 1\r\nnext: 1\r\n";
+        assert_eq!(folds(crlf), vec![(0, 2)]);
+    }
+
+    #[test]
+    fn folds_single_line_nodes_produce_nothing() {
+        let text = "\
+a: 1
+b: \"x\"
+c: [1, 2]
+d: {x: 1}
+- item
+";
+        assert!(folds(text).is_empty());
+    }
+
+    #[test]
+    fn skips_inner_lines_of_multiline_quotes() {
+        let text = "\
+note: \"first line
+  second: not a key
+  - not a sequence\"
+next: 1
+";
+        assert!(folds(text).is_empty());
+    }
+
+    #[test]
+    fn handles_incomplete_input_without_panicking() {
+        for text in [
+            "a:\n  b:",
+            "a: [1,\n  2",
+            "a: |\n  text",
+            "key: \"open\n  inner",
+            "key: {\n",
+            "a:\n- - b\n  - c",
+            "- a:\n    b:\n      c: 1\n  d:",
+            "a: [\n  {b: [\n",
+        ] {
+            let _ = folds(text);
+        }
+        assert_eq!(folds("a:\n  b:"), vec![(0, 2)]);
+        assert_eq!(folds("a: [1,\n  2"), vec![(0, 2)]);
+        assert_eq!(folds("a: |\n  text"), vec![(0, 2)]);
     }
 }

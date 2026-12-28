@@ -4,6 +4,50 @@ use std::time::Duration;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Deserializer};
 
+/// 进程工作集内存（字节）。进程不存在或平台不支持时为 `None`。
+pub fn process_memory_bytes(pid: u32) -> Option<u64> {
+    if pid == 0 {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::ProcessStatus::{PROCESS_MEMORY_COUNTERS, GetProcessMemoryInfo};
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ};
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid) };
+        if handle.is_null() {
+            return None;
+        }
+        let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+        counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let ok = unsafe {
+            GetProcessMemoryInfo(
+                handle,
+                &mut counters,
+                std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            )
+        };
+        unsafe { CloseHandle(handle) };
+        if ok != 0 {
+            return Some(counters.WorkingSetSize as u64);
+        }
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("VmRSS:") {
+                let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
+                return Some(kb * 1024);
+            }
+        }
+        return None;
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
 /// Concord 外部控制 REST API 的同步客户端。只监听 127.0.0.1，且显式禁用系统代理，
 /// 避免开启系统代理后控制请求回环进入代理。
 #[derive(Clone)]
@@ -120,6 +164,36 @@ impl RuleProvider {
     pub fn is_remote(&self) -> bool {
         self.vehicle_type.eq_ignore_ascii_case("http")
     }
+}
+
+/// 生效的分流规则总数：启用的普通规则各计 1；启用的规则集引用按规则集内部条目数
+/// 计入；启用的 GeoSite 规则按本地 GeoSite.dat 中对应分类的条目数计入。
+/// 停用的规则不计入；引用了不存在的提供者或分类时按 1 计。
+pub fn effective_rule_count(
+    rules: &[RuleItem],
+    providers: &[RuleProvider],
+    geosite: &std::collections::HashMap<String, u64>,
+) -> u64 {
+    rules
+        .iter()
+        .filter(|r| !r.extra.disabled)
+        .map(|r| {
+            if r.kind == "RuleSet" {
+                providers
+                    .iter()
+                    .find(|p| p.name == r.payload)
+                    .map(|p| p.rule_count)
+                    .unwrap_or(1)
+            } else if r.kind == "GeoSite" {
+                geosite
+                    .get(&r.payload.trim().to_uppercase())
+                    .copied()
+                    .unwrap_or(1)
+            } else {
+                1
+            }
+        })
+        .sum()
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -469,6 +543,48 @@ impl Api {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rule(kind: &str, payload: &str, disabled: bool) -> RuleItem {
+        RuleItem {
+            kind: kind.to_string(),
+            payload: payload.to_string(),
+            extra: RuleExtra {
+                disabled,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn effective_rules_expand_rulesets_and_skip_disabled() {
+        let rules = vec![
+            rule("Domain", "example.com", false),
+            rule("RuleSet", "reject_domainset", false),
+            rule("MATCH", "", false),
+            rule("Domain", "off.example.com", true),
+            rule("RuleSet", "reject_domainset", true),
+        ];
+        let providers = vec![RuleProvider {
+            name: "reject_domainset".to_string(),
+            rule_count: 152_683,
+            ..Default::default()
+        }];
+        let no_geo = std::collections::HashMap::new();
+        assert_eq!(effective_rule_count(&rules, &providers, &no_geo), 152_685);
+        assert_eq!(
+            effective_rule_count(&[rule("RuleSet", "missing", false)], &[], &no_geo),
+            1
+        );
+        assert_eq!(effective_rule_count(&[], &[], &no_geo), 0);
+        let geosite = std::collections::HashMap::from([("CN".to_string(), 100)]);
+        let geo_rules = vec![
+            rule("GeoSite", "cn", false),
+            rule("GeoSite", "unknown", false),
+            rule("GeoSite", "CN", true),
+        ];
+        assert_eq!(effective_rule_count(&geo_rules, &[], &geosite), 101);
+    }
 
     #[test]
     fn conn_metadata_parses_kernel_payload() {

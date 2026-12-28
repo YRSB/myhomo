@@ -17,13 +17,14 @@ use gpui_kit_material::tokens::{elevation, shape::RADIUS_LARGE};
 
 use crate::backend::api::{
     Connections, DelayHistory, LogEntry, ProxyInfo, ProxyProvider, RuleItem, RuleProvider,
+    process_memory_bytes,
 };
 use crate::backend::autolaunch;
 use crate::backend::config::{
     BackupFile, ConnsSort, DEFAULT_DELAY_TIMEOUT_MS, DEFAULT_TEST_URL, DnsCacheAlgorithm,
     DnsEnhancedMode, DnsFakeIpFilterMode, DnsOverrideKey, EDITOR_FONT_SIZES, InterfaceNameMode,
     ProcessMatchMode, Profile, Settings, TunCongestionController, apply_backup,
-    backup_json, data_dir, download_profile,
+    backup_json, data_dir, download_profile, fetch_provider_traffic,
     import_local_profile as import_local_file, load_profiles, load_settings, parse_backup,
     parse_hosts_entries, parse_policy_entries, reset_dns_setting, save_profile_text,
     save_profiles, save_settings, split_list,
@@ -517,6 +518,8 @@ pub struct Myhomo {
     pub(crate) geo_error: Option<String>,
     /// 正在下载的地理数据类型（按 GeoKind::index）；每种文件独立下载，互不阻塞。
     pub(crate) geo_updating: [bool; 3],
+    /// 本地 GeoSite.dat 各分类的规则条目数（大写分类名为键），主页规则计数用。
+    pub(crate) geosite_counts: HashMap<String, u64>,
     /// 自动更新间隔是否处于编辑态；预览态只读展示，点编辑才出现输入框。
     pub(crate) geo_interval_editing: bool,
     /// 地理数据更新尝试时间（按 GeoKind::index），失败后 5 分钟内不重试。
@@ -611,6 +614,13 @@ pub struct Myhomo {
     /// Throughput in bytes per second, smoothed over the last polls.
     pub(crate) rate_down: f64,
     pub(crate) rate_up: f64,
+    /// 最近若干次轮询的下载速率（字节/秒），主页速率卡迷你图用。
+    pub(crate) rate_history_down: VecDeque<f64>,
+    /// 内核与界面进程的工作集内存（字节），最近一次采样。
+    pub(crate) mem_kernel: Option<u64>,
+    pub(crate) mem_self: Option<u64>,
+    /// 正在拉取代理提供者流量的配置 ID；同一时刻只拉一个配置。
+    pub(crate) provider_traffic_fetching: Option<String>,
     traffic_mark: Option<(Instant, u64, u64)>,
     pub(crate) logs: VecDeque<Rc<LogLine>>,
     /// 当前筛选条件对应的可见日志视图（新的在前）；日志到达或筛选变化时更新。
@@ -832,6 +842,7 @@ impl Myhomo {
 
         let (tx, rx) = async_channel::unbounded::<CoreEvent>();
         let core = Core::new(data_dir, tx);
+        let geosite_counts = crate::backend::geo::geosite_rule_counts(&core.data_dir);
         core.set_conns_interval_ms(settings.conns_refresh_ms);
         let mut subs = vec![
             cx.observe(&rules_query, |_, _, cx| cx.notify()),
@@ -1045,6 +1056,7 @@ impl Myhomo {
             geo_interval_input,
             geo_error: None,
             geo_updating: [false; 3],
+            geosite_counts,
             geo_interval_editing: false,
             geo_attempts: [0; 3],
             dns_cache_busy: false,
@@ -1119,6 +1131,10 @@ impl Myhomo {
             conn_speeds: HashMap::new(),
             rate_down: 0.,
             rate_up: 0.,
+            rate_history_down: VecDeque::new(),
+            mem_kernel: None,
+            mem_self: None,
+            provider_traffic_fetching: None,
             traffic_mark: None,
             logs: VecDeque::new(),
             logs_view: Rc::new(VecDeque::new()),
@@ -1563,11 +1579,6 @@ impl Myhomo {
     fn selected_profile(&self) -> Option<Profile> {
         let id = self.settings.selected_profile.as_deref()?;
         self.profiles.iter().find(|p| p.id == id).cloned()
-    }
-
-    pub(crate) fn active_profile_name(&self) -> Option<String> {
-        let id = self.settings.selected_profile.as_deref()?;
-        self.profiles.iter().find(|p| p.id == id).map(|p| p.name.clone())
     }
 
     pub(crate) fn wide(&self, width: f32) -> bool {
@@ -2493,6 +2504,29 @@ impl Myhomo {
                 Err(e) => send_event(&tx, CoreEvent::Error(format!("更新订阅失败：{e}"))),
             },
         );
+    }
+
+    /// 后台拉取一个配置的代理提供者流量并持久化到该配置上。
+    /// 只在导入、订阅更新与提供者更新时调用，不在页面进入时拉取。
+    pub(crate) fn fetch_provider_traffic_for(&mut self, profile: &Profile) {
+        if profile.proxy_providers == 0
+            || self.provider_traffic_fetching.as_deref() == Some(profile.id.as_str())
+        {
+            return;
+        }
+        self.provider_traffic_fetching = Some(profile.id.clone());
+        let tx = self.core.events.clone();
+        let dir = self.core.data_dir.clone();
+        let settings = self.settings.clone();
+        let profile = profile.clone();
+        let profile_id = profile.id.clone();
+        std::thread::spawn(move || {
+            let rows = fetch_provider_traffic(&dir, &profile, &settings);
+            send_event(
+                &tx,
+                CoreEvent::ProviderTraffic { profile_id, rows },
+            );
+        });
     }
 
     fn delete_profile(&mut self, profile: Profile) {
@@ -4375,6 +4409,12 @@ impl Myhomo {
             }
         }
         self.traffic_mark = Some((now, conns.download_total, conns.upload_total));
+        self.rate_history_down.push_back(self.rate_down);
+        while self.rate_history_down.len() > 48 {
+            self.rate_history_down.pop_front();
+        }
+        self.mem_kernel = process_memory_bytes(self.kernel_pid);
+        self.mem_self = process_memory_bytes(std::process::id());
     }
 
     fn record_node_delay(&mut self, name: &str, delay: u32) {
@@ -4492,6 +4532,9 @@ impl Myhomo {
                 self.all_tested.clear();
                 self.rate_down = 0.;
                 self.rate_up = 0.;
+                self.rate_history_down.clear();
+                self.mem_kernel = None;
+                self.mem_self = None;
                 self.traffic_mark = None;
                 if !message.is_empty() {
                     self.kernel_message = Some(message.clone());
@@ -4611,7 +4654,12 @@ impl Myhomo {
                         "更新代理提供者「{name}」失败：{}",
                         truncate(&text, 120)
                     )),
-                    None => self.show_snackbar(format!("已更新代理提供者「{name}」")),
+                    None => {
+                        self.show_snackbar(format!("已更新代理提供者「{name}」"));
+                        if let Some(profile) = self.selected_profile() {
+                            self.fetch_provider_traffic_for(&profile);
+                        }
+                    }
                 }
                 notify = self.page == "profiles";
             }
@@ -4783,6 +4831,7 @@ impl Myhomo {
                     self.profiles.push(profile.clone());
                 }
                 let _ = save_profiles(&self.core.data_dir, &self.profiles);
+                self.fetch_provider_traffic_for(&profile);
                 self.show_snackbar(format!(
                     "已导入{}「{}」（{}）",
                     if profile.is_local() { "本地配置" } else { "订阅" },
@@ -4811,6 +4860,7 @@ impl Myhomo {
                     *existing = profile.clone();
                 }
                 let _ = save_profiles(&self.core.data_dir, &self.profiles);
+                self.fetch_provider_traffic_for(&profile);
                 self.show_snackbar(format!(
                     "订阅「{}」已更新（{}）",
                     profile.name,
@@ -4822,6 +4872,17 @@ impl Myhomo {
                     self.core
                         .reload_config(self.settings.clone(), Some(profile));
                 }
+            }
+            CoreEvent::ProviderTraffic { profile_id, rows } => {
+                self.provider_traffic_fetching = None;
+                if let Some(existing) = self
+                    .profiles
+                    .iter_mut()
+                    .find(|p| p.id == profile_id)
+                {
+                    existing.provider_traffic = rows;
+                }
+                let _ = save_profiles(&self.core.data_dir, &self.profiles);
             }
             CoreEvent::LocalFilePicked { path } => {
                 self.local_browsing = false;
@@ -4883,6 +4944,10 @@ impl Myhomo {
                 match result {
                     Ok(_) => {
                         self.geo_attempts[kind.index()] = 0;
+                        if kind == GeoKind::Geosite {
+                            self.geosite_counts =
+                                crate::backend::geo::geosite_rule_counts(&self.core.data_dir);
+                        }
                         if self.kernel_running {
                             self.core.reload_config(
                                 self.settings.clone(),

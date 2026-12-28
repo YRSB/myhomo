@@ -185,10 +185,19 @@ Commands:
   matches (listing candidate slugs instead of guessing), scrolls into view
   and refuses still-offscreen targets, dispatches invoke for pattern-bearing
   controls and click/send-keys fallbacks for custom GPUI buttons, records
-  the actual mode in `DRIVE_RESULT=...` JSON, then `wait-for`s
+  the actual mode in   `DRIVE_RESULT=...` JSON, then `wait-for`s
   `-ExpectText` and re-inspects before succeeding. `-ResolveOnly` exercises
   resolution and visibility without acting. Raw `winapp ui` remains for
   read-only discovery and screenshot/inspect evidence capture.
+- Scrolling GPUI pages: the containers expose no UIA ScrollItemPattern, so
+  `--direction`/`scroll-into-view`/`drive` scrolling silently do nothing.
+  Synthesized wheel only lands when targeted at an element whose bounds are
+  inside the window; below-fold elements report unscrolled coordinates, so
+  the wheel is delivered outside the window. Use a visible element's slug
+  (for example the hero mode radio): `winapp ui scroll <slug> --on sandbox
+  -a $AppPid --wheel -12`. Negative wheel counts scroll down; positive
+  scrolls up and is a no-op at the top, which looks like failure. Verify by
+  comparing a below-fold element's bounds before and after.
 - Read-only discovery: `winapp ui inspect --on sandbox -a $AppPid --interactive`,
   `winapp ui search <text> --on sandbox -a $AppPid`,
   `winapp ui list-windows --on sandbox -a $AppPid`,

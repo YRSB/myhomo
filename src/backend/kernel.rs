@@ -15,7 +15,7 @@ use super::api::{
     Api, Configs, Connections, LogEntry, ProxyInfo, ProxyProvider, RuleItem, RuleProvider,
 };
 use super::config::{
-    BackupFile, Profile, Settings, bundled_kernel_size, kernel_sidecar_filename,
+    BackupFile, Profile, ProviderTraffic, Settings, bundled_kernel_size, kernel_sidecar_filename,
     write_runtime_config,
 };
 #[cfg(debug_assertions)]
@@ -439,6 +439,11 @@ pub enum CoreEvent {
     },
     Updated {
         profile: Profile,
+    },
+    /// 本地配置各 http 代理提供者的流量头拉取结果。
+    ProviderTraffic {
+        profile_id: String,
+        rows: Vec<ProviderTraffic>,
     },
     /// 系统文件选择对话框关闭：选中的路径，取消时为 `None`。
     LocalFilePicked {

@@ -1,0 +1,11 @@
+proxies:
+  - name: direct-node
+    type: direct
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies:
+      - direct-node
+rules:
+  - GEOSITE,cn,PROXY
+  - MATCH,DIRECT

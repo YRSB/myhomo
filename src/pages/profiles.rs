@@ -4,7 +4,10 @@ use gpui_kit_material::prelude::*;
 
 use crate::app::{Myhomo, ProfilesView};
 use crate::backend::api::{ProxyProvider, RuleProvider};
-use crate::backend::config::{ago_text, editor_font_size_px, rfc3339_to_unix};
+use crate::backend::config::{
+    ProviderTraffic, SubscriptionTraffic, ago_text, editor_font_size_px, expire_date_text,
+    rfc3339_to_unix, split_bytes,
+};
 use crate::ui::*;
 
 const TINTS: [Tint; 4] = [Tint::Blue, Tint::Teal, Tint::Purple, Tint::Green];
@@ -55,6 +58,61 @@ fn proxy_provider_line(provider: &ProxyProvider) -> String {
         parts.push(format!("测速 {}", provider.test_url.trim()));
     }
     parts.join(" · ")
+}
+
+/// 主页同款流量块：进度条加「已用 / 总量 · 剩余 · 到期」统计行。
+fn traffic_block(traffic: &SubscriptionTraffic, progress_id: String) -> Div {
+    fn bytes_text(bytes: u64) -> String {
+        let (value, unit) = split_bytes(bytes);
+        format!("{value} {unit}")
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap(rem(6.))
+        .w_full()
+        .when(traffic.total > 0, |d| {
+            d.child(
+                LinearProgress::new(progress_id, "流量")
+                    .value(Some(traffic.fraction()))
+                    .into_any_element(),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x(rem(16.))
+                .gap_y(rem(2.))
+                .when(traffic.total > 0, |d| {
+                    d.child(text(
+                        TypeRole::BodyMedium,
+                        ColorRole::ON_SURFACE,
+                        format!(
+                            "已用 {} / 总量 {}",
+                            bytes_text(traffic.used()),
+                            bytes_text(traffic.total)
+                        ),
+                    ))
+                    .child(text(
+                        TypeRole::BodyMedium,
+                        ColorRole::ON_SURFACE_VARIANT,
+                        format!("剩余 {}", bytes_text(traffic.remaining())),
+                    ))
+                })
+                .when(traffic.expire > 0, |d| {
+                    d.child(
+                        div()
+                            .ml_auto()
+                            .child(text(
+                                TypeRole::BodyMedium,
+                                ColorRole::ON_SURFACE,
+                                format!("到期时间 {}", expire_date_text(traffic.expire)),
+                            )),
+                    )
+                }),
+        )
 }
 
 fn provider_look(remote: bool) -> (&'static str, Tint) {
@@ -244,7 +302,18 @@ impl Myhomo {
                                         } else {
                                             profile.summary()
                                         },
-                                    )),
+                                    ))
+                                    .when(
+                                        !local
+                                            && (profile.traffic.total > 0
+                                                || profile.traffic.expire > 0),
+                                        |d| {
+                                            d.child(traffic_block(
+                                                &profile.traffic,
+                                                format!("profile-progress-{i}"),
+                                            ))
+                                        },
+                                    ),
                             ),
                     );
                     let updated = ago_text(profile.updated_at);
@@ -627,6 +696,14 @@ impl Myhomo {
             section = section.child(footnote("正在加载提供者…"));
         } else {
             let updating = &self.proxy_provider_updating;
+            let persisted_traffic: &[ProviderTraffic] = self
+                .profiles
+                .iter()
+                .find(|p| {
+                    Some(p.id.as_str()) == self.settings.selected_profile.as_deref()
+                })
+                .map(|p| p.provider_traffic.as_slice())
+                .unwrap_or(&[]);
             let rows = self
                 .proxy_providers
                 .iter()
@@ -651,13 +728,22 @@ impl Myhomo {
                         }))
                             .into_any_element(),
                     ];
-                    list_row(
-                        (i, proxy_count),
-                        Some(leading),
-                        list_text(provider.name.clone(), Some(proxy_provider_line(provider).into()))
-                            .into_any_element(),
-                        trailing,
-                    )
+                    let matched_traffic = persisted_traffic
+                        .iter()
+                        .find(|row| row.name == provider.name)
+                        .map(|row| row.traffic);
+                    let content = div()
+                        .flex()
+                        .flex_col()
+                        .gap(rem(6.))
+                        .child(list_text(
+                            provider.name.clone(),
+                            Some(proxy_provider_line(provider).into()),
+                        ))
+                        .when_some(matched_traffic, |d, traffic| {
+                            d.child(traffic_block(&traffic, format!("provider-progress-{i}")))
+                        });
+                    list_row((i, proxy_count), Some(leading), content.into_any_element(), trailing)
                     .into_any_element()
                 })
                 .collect();

@@ -676,6 +676,64 @@ pub fn reset_dns_setting(settings: &mut Settings, key: DnsOverrideKey) {
     }
 }
 
+/// 订阅的流量与到期信息，来自下载响应的 `subscription-userinfo` 头。
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SubscriptionTraffic {
+    pub upload: u64,
+    pub download: u64,
+    pub total: u64,
+    /// 到期 Unix 秒；0 表示未知。
+    pub expire: i64,
+}
+
+impl SubscriptionTraffic {
+    pub fn used(&self) -> u64 {
+        self.upload.saturating_add(self.download)
+    }
+
+    pub fn remaining(&self) -> u64 {
+        self.total.saturating_sub(self.used())
+    }
+
+    pub fn fraction(&self) -> f32 {
+        if self.total == 0 {
+            0.
+        } else {
+            (self.used() as f64 / self.total as f64).clamp(0.0, 1.0) as f32
+        }
+    }
+
+}
+
+/// 解析 `subscription-userinfo` 头（`upload=..; download=..; total=..; expire=..`）。
+/// 无法解析的字段保持为 0。
+pub fn parse_subscription_userinfo(header: &str) -> SubscriptionTraffic {
+    let mut traffic = SubscriptionTraffic::default();
+    for part in header.split(';') {
+        let Some((key, value)) = part.split_once('=') else {
+            continue;
+        };
+        let Ok(value) = value.trim().parse::<i64>() else {
+            continue;
+        };
+        match key.trim() {
+            "upload" if value >= 0 => traffic.upload = value as u64,
+            "download" if value >= 0 => traffic.download = value as u64,
+            "total" if value >= 0 => traffic.total = value as u64,
+            "expire" => traffic.expire = value,
+            _ => {}
+        }
+    }
+    traffic
+}
+
+/// 一个 http 代理提供者的流量（来自其订阅响应头）。
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProviderTraffic {
+    pub name: String,
+    pub traffic: SubscriptionTraffic,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Profile {
     pub id: String,
@@ -694,6 +752,12 @@ pub struct Profile {
     /// 自动更新间隔（小时），默认 24。
     #[serde(default = "default_auto_update_hours")]
     pub auto_update_interval_hours: u32,
+    /// 最近一次下载捕获的流量与到期信息；本地配置恒为空。
+    #[serde(default)]
+    pub traffic: SubscriptionTraffic,
+    /// 代理提供者流量快照，随订阅更新时同步并持久化。
+    #[serde(default)]
+    pub provider_traffic: Vec<ProviderTraffic>,
 }
 
 fn default_auto_update_hours() -> u32 {
@@ -1080,6 +1144,151 @@ fn format_amount(bytes: f64) -> String {
     format!("{value} {unit}")
 }
 
+fn http_client(settings: &Settings, timeout_secs: u64) -> Result<reqwest::blocking::Client, String> {
+    let user_agent = settings.user_agent.trim();
+    let user_agent = if user_agent.is_empty() {
+        "clash.meta"
+    } else {
+        user_agent
+    };
+    reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(timeout_secs))
+        .connect_timeout(Duration::from_secs(10))
+        .user_agent(user_agent)
+        .danger_accept_invalid_certs(!settings.check_certificate)
+        .build()
+        .map_err(|e| format!("创建下载客户端失败：{e}"))
+}
+
+/// 配置文本中带 `url` 的代理提供者（http 型），按 YAML 中的顺序返回（名称、地址）。
+pub fn provider_urls(text: &str) -> Vec<(String, String)> {
+    let Ok(yaml) = yaml_serde::from_str::<Value>(text) else {
+        return Vec::new();
+    };
+    let Some(providers) = yaml
+        .as_mapping()
+        .and_then(|map| map.get("proxy-providers"))
+        .and_then(Value::as_mapping)
+    else {
+        return Vec::new();
+    };
+    let mut urls = Vec::new();
+    for (name, entry) in providers {
+        let Some(name) = name.as_str() else { continue };
+        let url = entry
+            .as_mapping()
+            .and_then(|entry| entry.get("url"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if !url.is_empty() {
+            urls.push((name.to_string(), url.to_string()));
+        }
+    }
+    urls
+}
+
+/// 逐个拉取本地配置中 http 代理提供者的流量头。
+/// 没有返回流量头、总量为零或请求失败的提供者不出现在结果中。
+pub fn fetch_provider_traffic(
+    data_dir: &Path,
+    profile: &Profile,
+    settings: &Settings,
+) -> Vec<ProviderTraffic> {
+    let text = fs::read_to_string(profile.yaml_path(data_dir)).unwrap_or_default();
+    let urls = provider_urls(&text);
+    if urls.is_empty() {
+        return Vec::new();
+    }
+    let Ok(client) = http_client(settings, 10) else {
+        return Vec::new();
+    };
+    let mut rows = Vec::new();
+    for (name, url) in urls {
+        let Ok(resp) = client.get(&url).send() else {
+            continue;
+        };
+        let traffic = resp
+            .headers()
+            .get("subscription-userinfo")
+            .and_then(|value| value.to_str().ok())
+            .map(parse_subscription_userinfo)
+            .unwrap_or_default();
+        if traffic.total > 0 {
+            rows.push(ProviderTraffic { name, traffic });
+        }
+    }
+    rows
+}
+
+/// 把到期 Unix 秒格式化为本地日期，如「2027 年 3 月 15 日」。
+pub fn expire_date_text(expire_unix: i64) -> String {
+    format_local_date(expire_unix + tz_offset_seconds())
+}
+
+fn format_local_date(local_unix: i64) -> String {
+    let (year, month, day) = super::usage::civil_from_days(local_unix.div_euclid(86_400));
+    format!("{year} 年 {month} 月 {day} 日")
+}
+
+/// 当前时区相对 UTC 的偏移秒数（按此刻计算）。
+fn tz_offset_seconds() -> i64 {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::SYSTEMTIME;
+        use windows_sys::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
+        fn to_unix(time: &SYSTEMTIME) -> i64 {
+            days_from_civil(time.wYear as i64, time.wMonth as u32, time.wDay as u32) * 86_400
+                + time.wHour as i64 * 3_600
+                + time.wMinute as i64 * 60
+                + time.wSecond as i64
+        }
+        let mut local: SYSTEMTIME = unsafe { std::mem::zeroed() };
+        let mut utc: SYSTEMTIME = unsafe { std::mem::zeroed() };
+        unsafe {
+            GetLocalTime(&mut local);
+            GetSystemTime(&mut utc);
+        }
+        if local.wYear == 0 || utc.wYear == 0 {
+            return 0;
+        }
+        return to_unix(&local) - to_unix(&utc);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        fn to_unix(time: &libc::tm) -> i64 {
+            days_from_civil(time.tm_year as i64 + 1900, (time.tm_mon + 1) as u32, time.tm_mday as u32)
+                * 86_400
+                + time.tm_hour as i64 * 3_600
+                + time.tm_min as i64 * 60
+                + time.tm_sec as i64
+        }
+        let now = unsafe { libc::time(std::ptr::null_mut()) };
+        let mut local: libc::tm = unsafe { std::mem::zeroed() };
+        let mut utc: libc::tm = unsafe { std::mem::zeroed() };
+        if unsafe { libc::localtime_r(&now, &mut local) }.is_null()
+            || unsafe { libc::gmtime_r(&now, &mut utc) }.is_null()
+        {
+            return 0;
+        }
+        return to_unix(&local) - to_unix(&utc);
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        0
+    }
+}
+
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let yoe = year - era * 400;
+    let mp = if month > 2 { month - 3 } else { month + 9 } as i64;
+    let doy = (153 * mp + 2) / 5 + day as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
 /// 下载 Concord 可加载的 YAML 订阅并写入 `<data_dir>/profiles/<id>.yaml`。
 /// `existing` 存在时沿用其 id 与显示名，用于“更新订阅”。
 pub fn download_profile(
@@ -1096,19 +1305,7 @@ pub fn download_profile(
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err("订阅链接必须使用 http 或 https".into());
     }
-    let user_agent = settings.user_agent.trim();
-    let user_agent = if user_agent.is_empty() {
-        "clash.meta"
-    } else {
-        user_agent
-    };
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .connect_timeout(Duration::from_secs(10))
-        .user_agent(user_agent)
-        .danger_accept_invalid_certs(!settings.check_certificate)
-        .build()
-        .map_err(|e| format!("创建下载客户端失败：{e}"))?;
+    let client = http_client(settings, 30)?;
     let resp = client
         .get(url)
         .send()
@@ -1116,6 +1313,12 @@ pub fn download_profile(
     if !resp.status().is_success() {
         return Err(format!("下载订阅失败：HTTP {}", resp.status().as_u16()));
     }
+    let traffic = resp
+        .headers()
+        .get("subscription-userinfo")
+        .and_then(|value| value.to_str().ok())
+        .map(parse_subscription_userinfo)
+        .unwrap_or_default();
     let text = resp.text().map_err(|e| format!("读取订阅内容失败：{e}"))?;
     let (stats, yaml_name) = parse_profile_text(&text)?;
     let id = existing
@@ -1147,6 +1350,8 @@ pub fn download_profile(
         auto_update_interval_hours: existing
             .map(|p| p.auto_update_interval_hours.max(1))
             .unwrap_or_else(default_auto_update_hours),
+        traffic,
+        provider_traffic: Vec::new(),
     })
 }
 
@@ -1190,6 +1395,8 @@ pub fn import_local_profile(data_dir: &Path, source: &str) -> Result<Profile, St
         updated_at: now_unix(),
         auto_update: false,
         auto_update_interval_hours: default_auto_update_hours(),
+        traffic: SubscriptionTraffic::default(),
+        provider_traffic: Vec::new(),
     })
 }
 
@@ -1802,6 +2009,8 @@ rules:
             updated_at: 0,
             auto_update: false,
             auto_update_interval_hours: 24,
+            traffic: SubscriptionTraffic::default(),
+            provider_traffic: Vec::new(),
         };
         fs::create_dir_all(data.join("profiles")).unwrap();
         fs::write(profile.yaml_path(&data), "proxies: []\n").unwrap();
@@ -2001,6 +2210,8 @@ rules:
             updated_at: 123,
             auto_update: true,
             auto_update_interval_hours: 6,
+            traffic: SubscriptionTraffic::default(),
+            provider_traffic: Vec::new(),
         };
         fs::write(profile.yaml_path(&source), SAMPLE).unwrap();
         let mut settings = Settings::default();
@@ -2054,6 +2265,8 @@ rules:
             updated_at: 0,
             auto_update: false,
             auto_update_interval_hours: 24,
+            traffic: SubscriptionTraffic::default(),
+            provider_traffic: Vec::new(),
         };
         assert!(profile.is_local());
         assert_eq!(profile.summary(), "2 个代理提供者 · 1 个规则提供者");
@@ -2105,6 +2318,8 @@ rules:
             updated_at: 0,
             auto_update: false,
             auto_update_interval_hours: 24,
+            traffic: SubscriptionTraffic::default(),
+            provider_traffic: Vec::new(),
         };
         fs::write(
             profile.yaml_path(&data),
@@ -2170,6 +2385,8 @@ rules:
             updated_at: 0,
             auto_update: false,
             auto_update_interval_hours: 24,
+            traffic: SubscriptionTraffic::default(),
+            provider_traffic: Vec::new(),
         };
         fs::write(
             profile.yaml_path(&data),
@@ -2219,6 +2436,8 @@ rules:
             updated_at: 0,
             auto_update: false,
             auto_update_interval_hours: 24,
+            traffic: SubscriptionTraffic::default(),
+            provider_traffic: Vec::new(),
         };
         fs::write(
             profile.yaml_path(&data),
@@ -2365,5 +2584,53 @@ rules:
 
         reset_dns_setting(&mut settings, DnsOverrideKey::FakeIpTtl);
         assert_eq!(settings.dns_fake_ip_ttl, 1);
+    }
+
+    #[test]
+    fn subscription_userinfo_parses_all_fields() {
+        let traffic = parse_subscription_userinfo(
+            "upload=1073741824; download=2147483648; total=107374182400; expire=1800000000",
+        );
+        assert_eq!(traffic.upload, 1_073_741_824);
+        assert_eq!(traffic.download, 2_147_483_648);
+        assert_eq!(traffic.total, 107_374_182_400);
+        assert_eq!(traffic.expire, 1_800_000_000);
+        assert_eq!(traffic.used(), 3_221_225_472);
+        assert_eq!(traffic.remaining(), 107_374_182_400 - 3_221_225_472);
+    }
+
+    #[test]
+    fn subscription_userinfo_ignores_garbage() {
+        assert_eq!(
+            parse_subscription_userinfo(""), SubscriptionTraffic::default());
+        assert_eq!(
+            parse_subscription_userinfo("upload=abc; total=-1; expire=12.5"),
+            SubscriptionTraffic::default()
+        );
+        let only_expire = parse_subscription_userinfo("expire=1800000000");
+        assert_eq!(only_expire.expire, 1_800_000_000);
+        assert_eq!(only_expire.total, 0);
+    }
+
+    #[test]
+    fn provider_urls_only_http_entries_in_order() {
+        let text = "proxy-providers:\n  a:\n    type: http\n    url: https://example.com/a.yaml\n  b:\n    type: file\n    path: ./b.yaml\n  c:\n    type: http\n    url: https://example.com/c.yaml\n";
+        assert_eq!(
+            provider_urls(text),
+            vec![
+                ("a".to_string(), "https://example.com/a.yaml".to_string()),
+                ("c".to_string(), "https://example.com/c.yaml".to_string()),
+            ]
+        );
+        assert!(provider_urls("proxies: []").is_empty());
+        assert!(provider_urls(":::").is_empty());
+    }
+
+    #[test]
+    fn local_date_formats_known_timestamps() {
+        assert_eq!(format_local_date(0), "1970 年 1 月 1 日");
+        assert_eq!(format_local_date(1_700_000_000), "2023 年 11 月 14 日");
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(days_from_civil(2023, 11, 14), 1_700_000_000 / 86_400);
     }
 }

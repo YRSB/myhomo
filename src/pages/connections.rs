@@ -425,6 +425,16 @@ impl Myhomo {
         count_visible(&self.conns.connections, exclude.as_ref())
     }
 
+    /// 排除规则过滤后的全部连接引用，与计数口径一致。
+    pub(crate) fn visible_connection_refs(&self) -> Vec<&Connection> {
+        let exclude = self.connections_exclude();
+        self.conns
+            .connections
+            .iter()
+            .filter(|conn| !excluded_by(exclude.as_ref(), conn))
+            .collect()
+    }
+
     pub(crate) fn page_connections(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let running = self.kernel_running;
         let total = self.conns.connections.len();

@@ -5,6 +5,7 @@
 //! 本模块，运行配置里把内核自带的 `geo-auto-update` 关闭，避免双写。
 //! 更新时间与大小以文件本身为准（`fs::metadata`），不在设置里重复存一份。
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -282,6 +283,103 @@ pub fn download_geo_file(
     Ok(bytes.len() as u64)
 }
 
+/// 读取数据目录的 GeoSite.dat，按分类统计条目数（键为大写分类名）。
+/// 文件缺失或损坏时返回空表。内核启动时加载同一文件，口径与内核一致。
+pub fn geosite_rule_counts(data_dir: &Path) -> HashMap<String, u64> {
+    match fs::read(GeoKind::Geosite.file_path(data_dir)) {
+        Ok(bytes) => parse_geosite_counts(&bytes),
+        Err(_) => HashMap::new(),
+    }
+}
+
+/// 解析 GeoSite 数据的 protobuf 线格式：`GeoSiteList` 的每个 `entry` 是一个
+/// 分类，其 `domain` 字段出现次数即该分类的规则条目数。损坏的尾部直接停下。
+pub fn parse_geosite_counts(bytes: &[u8]) -> HashMap<String, u64> {
+    let mut counts = HashMap::new();
+    let mut pos = 0;
+    while pos < bytes.len() {
+        let Some((field, wire, next)) = read_field_header(bytes, pos) else {
+            break;
+        };
+        if field == 1 && wire == 2 {
+            let Some((payload, after)) = read_len_delimited(bytes, next) else {
+                break;
+            };
+            if let Some((code, count)) = parse_geosite_entry(payload) {
+                counts.insert(code, count);
+            }
+            pos = after;
+        } else {
+            let Some(after) = skip_field(bytes, next, wire) else {
+                break;
+            };
+            pos = after;
+        }
+    }
+    counts
+}
+
+fn parse_geosite_entry(bytes: &[u8]) -> Option<(String, u64)> {
+    let mut code: Option<String> = None;
+    let mut count: u64 = 0;
+    let mut pos = 0;
+    while pos < bytes.len() {
+        let (field, wire, next) = read_field_header(bytes, pos)?;
+        match (field, wire) {
+            (1, 2) => {
+                let (payload, after) = read_len_delimited(bytes, next)?;
+                code = Some(String::from_utf8_lossy(payload).trim().to_uppercase());
+                pos = after;
+            }
+            (2, 2) => {
+                let (_, after) = read_len_delimited(bytes, next)?;
+                count += 1;
+                pos = after;
+            }
+            _ => pos = skip_field(bytes, next, wire)?,
+        }
+    }
+    code.map(|code| (code, count))
+}
+
+fn read_varint(bytes: &[u8], mut pos: usize) -> Option<(u64, usize)> {
+    let mut value: u64 = 0;
+    let mut shift = 0;
+    loop {
+        let byte = *bytes.get(pos)?;
+        pos += 1;
+        value |= ((byte & 0x7f) as u64) << shift;
+        if byte & 0x80 == 0 {
+            return Some((value, pos));
+        }
+        shift += 7;
+        if shift >= 64 {
+            return None;
+        }
+    }
+}
+
+fn read_field_header(bytes: &[u8], pos: usize) -> Option<(u64, u64, usize)> {
+    let (key, next) = read_varint(bytes, pos)?;
+    Some((key >> 3, key & 0x7, next))
+}
+
+fn read_len_delimited(bytes: &[u8], pos: usize) -> Option<(&[u8], usize)> {
+    let (len, next) = read_varint(bytes, pos)?;
+    let end = next.checked_add(len as usize)?;
+    Some((bytes.get(next..end)?, end))
+}
+
+fn skip_field(bytes: &[u8], pos: usize, wire: u64) -> Option<usize> {
+    match wire {
+        0 => read_varint(bytes, pos).map(|(_, next)| next),
+        1 => bytes.get(pos..pos + 8).map(|_| pos + 8),
+        2 => read_len_delimited(bytes, pos).map(|(_, next)| next),
+        5 => bytes.get(pos..pos + 4).map(|_| pos + 4),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,6 +400,54 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    fn len_field(field: u8, payload: &[u8]) -> Vec<u8> {
+        let mut out = vec![(field << 3) | 2];
+        let mut len = payload.len() as u64;
+        loop {
+            let mut byte = (len & 0x7f) as u8;
+            len >>= 7;
+            if len > 0 {
+                byte |= 0x80;
+            }
+            out.push(byte);
+            if len == 0 {
+                break;
+            }
+        }
+        out.extend_from_slice(payload);
+        out
+    }
+
+    fn geosite_entry(code: &str, domains: &[&str]) -> Vec<u8> {
+        let mut entry = len_field(1, code.as_bytes());
+        for domain in domains {
+            entry.extend(len_field(2, &len_field(2, domain.as_bytes())));
+        }
+        entry
+    }
+
+    #[test]
+    fn geosite_counts_parse_categories() {
+        let mut bytes = len_field(
+            1,
+            &geosite_entry("CN", &["example.com", "example.org", "example.net"]),
+        );
+        bytes.extend(len_field(1, &geosite_entry("us", &["example.com"])));
+        let counts = parse_geosite_counts(&bytes);
+        assert_eq!(counts.get("CN"), Some(&3));
+        assert_eq!(counts.get("US"), Some(&1));
+        assert_eq!(counts.len(), 2);
+    }
+
+    #[test]
+    fn geosite_counts_survive_garbage() {
+        assert!(parse_geosite_counts(&[]).is_empty());
+        assert!(parse_geosite_counts(&[0xff, 0xff, 0xff]).is_empty());
+        let mut truncated = len_field(1, &geosite_entry("CN", &["example.com"]));
+        truncated.truncate(truncated.len() - 3);
+        assert!(parse_geosite_counts(&truncated).is_empty());
     }
 
     #[test]

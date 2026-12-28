@@ -32,8 +32,11 @@ feature file as the recipe.
   or host `taskkill` on it. Do not name it `$PID` in PowerShell: `$PID` is a
   read-only automatic variable there.
 - If `HTTP_PROXY`/`HTTPS_PROXY` are set, add `localhost,127.0.0.1,::1` to
-  `NO_PROXY` in shells that call `winapp` directly; launch/doctor/stop/capture
-  merge those values themselves.
+  `NO_PROXY` in shells that call `winapp` directly; every helper subcommand
+  (preflight/launch/doctor/drive/fixture/seal/stop/capture) merges those
+  values itself. Guest identity comes only from `run.json`/`pid.txt`
+  (doctor rejects mismatches and host-default ports 7890/19090 in guest
+  settings); never hand-assemble a guest PID.
 - Put proof artifacts under host `<runDir>\artifacts\`; cleanup keeps them.
   Guest appdata is read with `capture` below, not host filesystem paths.
 - Fixtures are available to the guest app under `$run.guestFixtures`; host
@@ -66,7 +69,11 @@ feature file as the recipe.
   `verify-myhomo.ps1 capture -RunDir <runDir> -File <name> [-Out <artifact>]`
   and read the host copy under `<runDir>\artifacts\`; never inspect or modify
   the host's real data directory. Loopback fixture servers must run in the
-  guest.
+  guest: start them with
+  `verify-myhomo.ps1 fixture -RunDir <runDir> -FixtureFile <name>`, which
+  serves the guest fixtures dir on 127.0.0.1:38912 inside the Sandbox and
+  self-checks the GET. Never start a fixture server on the host loopback
+  for the guest app.
 - Set `WINAPP_UI_WORKFLOW_ID` from `run.json` (`verify-myhomo-<AppPid>`) and finish
   each sequence with `winapp ui yield --on sandbox`.
 - Restore any mutated setting through the UI or use a fresh run. Do not remove

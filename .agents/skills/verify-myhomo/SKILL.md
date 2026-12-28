@@ -356,7 +356,10 @@ The maintained verification map is `features/README.md`:
   flows require elevation or change real OS state and are out of bounds for an
   isolated smoke run.
 - Loopback fixture servers and other guest-side services must be run inside the
-  guest; the host's loopback is not the app's loopback.
+  guest; the host's loopback is not the app's loopback. Use the `fixture`
+  subcommand instead of hand-starting a server: it runs the server in the
+  guest, verifies a guest-loopback GET (bytes + SHA-256), and `stop`/
+  `cleanup` terminate only that recorded server PID.
 - `winapp target snapshot sandbox` is read-only. The helper never enables
   Windows features, restarts Windows, or ends a Sandbox. Existing Sandbox state
   and unrelated apps are reused and left in place.

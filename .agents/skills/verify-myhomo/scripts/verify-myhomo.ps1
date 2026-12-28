@@ -202,6 +202,21 @@ function Get-RunMeta([string]$Dir) {
     if (-not $metaRunDir -or ([IO.Path]::GetFullPath($metaRunDir).TrimEnd('\') -ne $fullDir)) {
         Fail "运行元数据与目录不匹配：$metaPath"
     }
+    $metaPid = [int](Get-OptionalProperty $meta 'pid')
+    if ($metaPid -le 0) {
+        Fail "运行元数据缺少有效 guest PID：$metaPath"
+    }
+    $pidFile = Join-Path $fullDir 'pid.txt'
+    if (-not (Test-Path -LiteralPath $pidFile -PathType Leaf)) {
+        Fail "缺少单一身份记录 pid.txt：$pidFile。不要再手工拼 guest PID，先用 launch 生成完整 run 目录。"
+    }
+    $pidText = (Get-Content -LiteralPath $pidFile -Raw).Trim()
+    if ($pidText -ne [string]$metaPid) {
+        Fail "guest 身份不一致：run.json pid=$metaPid，但 pid.txt 为 '$pidText'。以 run.json 为准并重新 launch，不要混用宿主 PID。"
+    }
+    if ([string](Get-OptionalProperty $meta 'workflowId') -ne "verify-myhomo-$metaPid") {
+        Fail "guest 身份不一致：workflowId 应为 verify-myhomo-$metaPid。"
+    }
     return $meta
 }
 
@@ -420,6 +435,9 @@ function Invoke-Launch {
         guestFixtures = $guestFixtures
         guestAppdata  = [string]$prep.appdata
         guestSettings = [string]$prep.settings
+        seedMixedPort = 38910
+        seedControllerPort = 38911
+        seedSecret = 'verify-secret'
         childWarnings = @()
     }
     $meta | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $runFull 'run.json') -Encoding utf8
@@ -528,6 +546,16 @@ function Invoke-Doctor {
                     if ($null -ne $val -and [bool]$val) {
                         $warnings += "settings.$mustBeFalse 已变为 true（属预期仅当该 journey 针对此设置）。"
                     }
+                }
+                $mixedPort = Get-OptionalProperty $s 'mixed_port'
+                $controllerPort = Get-OptionalProperty $s 'controller_port'
+                if (($mixedPort -ne $null -and [int]$mixedPort -eq 7890) -or ($controllerPort -ne $null -and [int]$controllerPort -eq 19090)) {
+                    $failures += "guest settings 端口为宿主默认值（mixed_port=$mixedPort, controller_port=$controllerPort），疑似读到了宿主数据而非沙箱 seed；不要在这个实例上出证。"
+                }
+                $seedSecretMeta = [string](Get-OptionalProperty $meta 'seedSecret')
+                $guestSecret = Get-OptionalProperty $s 'secret'
+                if ($seedSecretMeta -and $null -ne $guestSecret -and [string]$guestSecret -ne $seedSecretMeta) {
+                    $warnings += "settings.secret 与 seed 不一致（journey 修改过 secret 时属预期）。"
                 }
             }
             $guestPids = @($st.processes | ForEach-Object { [int]$_.pid })

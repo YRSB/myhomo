@@ -57,7 +57,9 @@ Preconditions:
   instead (http `verify-block` provider plus `RULE-SET,verify-block,REJECT` and
   `MATCH,VERIFY` rules). The provider URL is loopback
   `http://127.0.0.1:38912/verify-block.yaml`: serve the guest fixtures directory
-  inside the guest on port 38912 before starting the kernel (confirm the port
+  inside the guest on port 38912 before starting the kernel — use
+  `verify-myhomo.ps1 fixture -RunDir <runDir> -FixtureFile verify-block.yaml`
+  (confirm the port
   is free in the guest first; the host's loopback is not reachable),
   apply the fixture, start the kernel, and wait for `内核运行中` and the
   `提供者` option. An inline provider does not register in this kernel, so do

@@ -51,6 +51,14 @@ feature file as the recipe.
 - The seed starts with the nav rail collapsed. If `展开导航栏` is present,
   invoke it before switching top-level tabs; `设置` invoked while collapsed did
   not navigate in the Sandbox.
+- Prefer `verify-myhomo.ps1 drive -RunDir <runDir> -Selector <name-or-slug>`
+  for actions: it refuses ambiguous (multi-match) and still-offscreen
+  selectors instead of guessing, dispatches invoke vs click/send-keys by
+  the control's UIA pattern, records the mode in `DRIVE_RESULT`, and with
+  `-ExpectText` waits for the async redraw before reporting success. The
+  invoke/click recipes below describe the same user paths; when a recipe
+  says `invoke`/`click` for a selector, the equivalent `drive` call is the
+  supported spelling.
 - Use `winapp ui invoke --on sandbox -a $AppPid` for controls that expose a
   UIA pattern (top-level navigation TabItems, radio buttons, switches, labeled
   primary buttons) and `winapp ui click --on sandbox -a $AppPid` for custom GPUI

@@ -179,6 +179,16 @@ use host `Get-Process`, `Stop-Process`, `Get-CimInstance Win32_Process`,
 
 Commands:
 
+- Prefer the harness `drive` subcommand for every action:
+  `verify-myhomo.ps1 drive -RunDir <runDir> -Selector <name-or-slug> [-UiAction auto|invoke|click|send-keys] [-ExpectText <text>] [-ResolveOnly]`.
+  It resolves the selector against a fresh inspect, refuses zero or multiple
+  matches (listing candidate slugs instead of guessing), scrolls into view
+  and refuses still-offscreen targets, dispatches invoke for pattern-bearing
+  controls and click/send-keys fallbacks for custom GPUI buttons, records
+  the actual mode in `DRIVE_RESULT=...` JSON, then `wait-for`s
+  `-ExpectText` and re-inspects before succeeding. `-ResolveOnly` exercises
+  resolution and visibility without acting. Raw `winapp ui` remains for
+  read-only discovery and screenshot/inspect evidence capture.
 - Read-only discovery: `winapp ui inspect --on sandbox -a $AppPid --interactive`,
   `winapp ui search <text> --on sandbox -a $AppPid`,
   `winapp ui list-windows --on sandbox -a $AppPid`,

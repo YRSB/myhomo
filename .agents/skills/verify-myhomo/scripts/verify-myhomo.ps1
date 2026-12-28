@@ -477,6 +477,7 @@ function Invoke-Doctor {
         }
     }
 
+    $env:WINAPP_UI_WORKFLOW_ID = [string]$meta.workflowId
     $snapshot = $null
     $snapInputReady = $false
     $snapCaptureReady = $false
@@ -670,6 +671,197 @@ function Invoke-Stop {
     }
     Write-Host "STOP OK: guest PID $recordedPid ($stopMethod); guest appdata cleaned=$appdataCleaned"
     Write-Host "EVIDENCE: $($meta.artifacts)"
+    exit 0
+}
+
+function Add-UiElementsFlat($Node, [System.Collections.ArrayList]$List) {
+    if ($null -eq $Node) { return }
+    $List.Add($Node) | Out-Null
+    $children = Get-OptionalProperty $Node 'children'
+    if ($children) {
+        foreach ($child in @($children)) { Add-UiElementsFlat $child $List }
+    }
+}
+
+function Get-DriveSnapshot([int]$GuestPid) {
+    return Invoke-WinappJson @('ui', 'inspect', '--on', 'sandbox', '-a', "$GuestPid", '--json', '--depth', '8')
+}
+
+function Resolve-DriveSelector($Snapshot, [string]$Selector) {
+    $flat = New-Object System.Collections.ArrayList
+    $windows = Get-OptionalProperty $Snapshot 'windows'
+    if ($windows) {
+        foreach ($window in @($windows)) {
+            $roots = Get-OptionalProperty $window 'elements'
+            if ($roots) {
+                foreach ($root in @($roots)) { Add-UiElementsFlat $root $flat }
+            }
+        }
+    }
+    $matches = @($flat | Where-Object {
+        ([string](Get-OptionalProperty $_ 'name')) -ieq $Selector -or
+        ([string](Get-OptionalProperty $_ 'selector')) -ieq $Selector -or
+        ([string](Get-OptionalProperty $_ 'automationId')) -ieq $Selector
+    })
+    return @{ flat = $flat; matches = $matches }
+}
+
+function Invoke-UiRaw([string[]]$Arguments) {
+    $out = (& winapp @Arguments 2>&1 | Out-String).Trim()
+    return @{ ok = ($LASTEXITCODE -eq 0); out = $out }
+}
+
+function Invoke-Drive {
+    if (-not $RunDir) { Fail 'drive 需要 -RunDir <runDir>。' }
+    if (-not $Selector) { Fail 'drive 需要 -Selector <名称或 slug>。' }
+    if ($UiAction -notin 'auto', 'invoke', 'click', 'send-keys') {
+        Fail "-UiAction 只能是 auto|invoke|click|send-keys，当前为 $UiAction。"
+    }
+    $meta = Get-RunMeta $RunDir
+    $guestPid = [int]$meta.pid
+    $env:WINAPP_UI_WORKFLOW_ID = [string]$meta.workflowId
+    $snapshot = Get-SandboxSnapshot
+    Assert-SandboxAttached $snapshot 'drive'
+
+    $resolvedInfo = Resolve-DriveSelector (Get-DriveSnapshot $guestPid) $Selector
+    $matches = @($resolvedInfo.matches)
+    if ($matches.Count -eq 0) {
+        Fail "drive: 选择器 '$Selector' 未命中任何元素。先 inspect 确认名称/slug，不要靠猜测标签驱动。"
+    }
+    if ($matches.Count -gt 1) {
+        $candidates = foreach ($m in $matches) {
+            $sel = [string](Get-OptionalProperty $m 'selector')
+            $nm = [string](Get-OptionalProperty $m 'name')
+            $tp = [string](Get-OptionalProperty $m 'type')
+            $off = [bool](Get-OptionalProperty $m 'isOffscreen')
+            "selector=$sel name=$nm type=$tp offscreen=$off"
+        }
+        Fail "drive: 选择器 '$Selector' 命中 $($matches.Count) 个元素，拒绝猜测（Pi 会话 '启动内核' 双命中样本）：`n$($candidates -join "`n")。改传唯一 slug 或先收窄到唯一容器。"
+    }
+    $element = $matches[0]
+    $resolved = [string](Get-OptionalProperty $element 'selector')
+    if (-not $resolved) { $resolved = [string](Get-OptionalProperty $element 'automationId') }
+    if (-not $resolved) { $resolved = [string](Get-OptionalProperty $element 'name') }
+    if (-not $resolved) { Fail "drive: 命中元素没有可用的 selector/automationId/name，无法驱动。" }
+
+    $wasOffscreen = [bool](Get-OptionalProperty $element 'isOffscreen')
+    if ($wasOffscreen) {
+        Write-Host "INFO: 元素 '$Selector' 离屏，先 scroll-into-view（resolved=$resolved）。"
+        $scroll = Invoke-UiRaw @('ui', 'scroll-into-view', $resolved, '--on', 'sandbox', '-a', "$guestPid")
+        if (-not $scroll.ok) {
+            Fail "drive: 元素 '$Selector' 离屏且 scroll-into-view 失败：$($scroll.out)。拒绝离屏点击（GEO 视口外误点样本）。"
+        }
+        $after = Resolve-DriveSelector (Get-DriveSnapshot $guestPid) $Selector
+        $afterMatches = @($after.matches)
+        if ($afterMatches.Count -ne 1) {
+            Fail "drive: scroll-into-view 后选择器 '$Selector' 命中 $($afterMatches.Count) 个（期望 1），拒绝继续。"
+        }
+        $element = $afterMatches[0]
+        $resolved = [string](Get-OptionalProperty $element 'selector')
+        if (-not $resolved) { $resolved = $Selector }
+        if ([bool](Get-OptionalProperty $element 'isOffscreen')) {
+            Fail "drive: 元素 '$Selector' scroll-into-view 后仍离屏，拒绝离屏点击。"
+        }
+    }
+
+    if ($ResolveOnly) {
+        $onlyResult = [ordered]@{ selector = $Selector; resolved = $resolved; mode = 'resolve-only'; wasOffscreen = $wasOffscreen }
+        Write-Host "DRIVE RESOLVED selector=$Selector resolved=$resolved wasOffscreen=$wasOffscreen"
+        Write-Host "DRIVE_RESULT=$($onlyResult | ConvertTo-Json -Compress)"
+        exit 0
+    }
+
+    $mode = ''
+    if ($UiAction -eq 'invoke') {
+        $r = Invoke-UiRaw @('ui', 'invoke', $resolved, '--on', 'sandbox', '-a', "$guestPid")
+        if (-not $r.ok) { Fail "drive: invoke '$resolved' 失败：$($r.out)" }
+        $mode = 'invoke'
+    } elseif ($UiAction -eq 'click') {
+        $r = Invoke-UiRaw @('ui', 'click', $resolved, '--on', 'sandbox', '-a', "$guestPid")
+        if (-not $r.ok) { Fail "drive: click '$resolved' 失败：$($r.out)" }
+        $mode = 'click'
+    } elseif ($UiAction -eq 'send-keys') {
+        $r = Invoke-UiRaw @('ui', 'send-keys', 'enter', '--target', $resolved, '--on', 'sandbox', '-a', "$guestPid")
+        if (-not $r.ok) { Fail "drive: send-keys enter --target '$resolved' 失败：$($r.out)" }
+        $mode = 'send-keys'
+    } else {
+        $invokable = Get-OptionalProperty $element 'isInvokable'
+        if ($invokable -eq $true) {
+            $r = Invoke-UiRaw @('ui', 'invoke', $resolved, '--on', 'sandbox', '-a', "$guestPid")
+            if ($r.ok) {
+                $mode = 'invoke'
+            } else {
+                $r2 = Invoke-UiRaw @('ui', 'click', $resolved, '--on', 'sandbox', '-a', "$guestPid")
+                if ($r2.ok) {
+                    $mode = 'click-fallback-after-invoke-error'
+                    Write-Host "WARN: invoke '$resolved' 失败（$($r.out)），已降级 click 并记录 mode=$mode。"
+                } else {
+                    $r3 = Invoke-UiRaw @('ui', 'send-keys', 'enter', '--target', $resolved, '--on', 'sandbox', '-a', "$guestPid")
+                    if ($r3.ok) {
+                        $mode = 'send-keys-uia-only'
+                        Write-Host "WARN: invoke/click '$resolved' 均失败，已降级 send-keys (post-message)，mode=$mode，不得冒报真实指针点击。"
+                    } else {
+                        Fail "drive: invoke 失败：$($r.out)；click 失败：$($r2.out)；send-keys 失败：$($r3.out)"
+                    }
+                }
+            }
+        } else {
+            $r = Invoke-UiRaw @('ui', 'click', $resolved, '--on', 'sandbox', '-a', "$guestPid")
+            if ($r.ok) {
+                $mode = 'click'
+            } else {
+                $r2 = Invoke-UiRaw @('ui', 'send-keys', 'enter', '--target', $resolved, '--on', 'sandbox', '-a', "$guestPid")
+                if ($r2.ok) {
+                    $mode = 'send-keys-uia-only'
+                    Write-Host "WARN: click '$resolved' 失败（$($r.out)），已降级 send-keys (post-message)，mode=$mode，不得冒报真实指针点击。"
+                } else {
+                    Fail "drive: click 失败：$($r.out)；send-keys 失败：$($r2.out)"
+                }
+            }
+        }
+    }
+
+    $foundExpect = $false
+    if ($ExpectText) {
+        $wait = Invoke-UiRaw @('ui', 'wait-for', $ExpectText, '--on', 'sandbox', '-a', "$guestPid", '--timeout', "$TimeoutMs")
+        if (-not $wait.ok) {
+            Fail "drive: wait-for '$ExpectText' 未在 ${TimeoutMs}ms 内出现（异步重绘样本：立即 inspect 会读到旧页）：$($wait.out)"
+        }
+        $afterWait = Resolve-DriveSelector (Get-DriveSnapshot $guestPid) $ExpectText
+        $contains = @($afterWait.flat | Where-Object {
+            ([string](Get-OptionalProperty $_ 'name')) -like "*$ExpectText*" -or
+            ([string](Get-OptionalProperty $_ 'value')) -like "*$ExpectText*"
+        })
+        if ($contains.Count -eq 0) {
+            Fail "drive: wait-for 通过但复查 inspect 未找到期望文本 '$ExpectText'。"
+        }
+        $foundExpect = $true
+    }
+
+    & winapp ui yield --on sandbox 2>$null | Out-Null
+    $result = [ordered]@{ selector = $Selector; resolved = $resolved; mode = $mode; wasOffscreen = $wasOffscreen; expectText = $ExpectText; expectFound = $foundExpect }
+    Write-Host "DRIVE OK selector=$Selector resolved=$resolved mode=$mode"
+    Write-Host "DRIVE_RESULT=$($result | ConvertTo-Json -Compress)"
+    exit 0
+}
+
+function Invoke-Fixture {
+    if (-not $RunDir) { Fail 'fixture 需要 -RunDir <runDir>。' }
+    if (-not $FixtureFile) { Fail 'fixture 需要 -FixtureFile <name>（guest fixtures 目录内的文件名，如 verify-block.yaml）。' }
+    if ($FixtureFile -match '[\\/]' -or $FixtureFile.Contains('..')) {
+        Fail "FixtureFile 必须是 guest fixtures 目录内的裸文件名：$FixtureFile"
+    }
+    $meta = Get-RunMeta $RunDir
+    $runFull = [string]$meta.runDir
+    $runId = Split-Path -Leaf $runFull
+    $snapshot = Get-SandboxSnapshot
+    Assert-SandboxAttached $snapshot 'fixture'
+    $result = Invoke-GuestHelper ([string]$meta.guestRunDir) $runId @(
+        '-Action', 'fixture', '-ServeDir', '.\fixtures', '-FixtureFile', $FixtureFile, '-Port', "$FixturePort"
+    )
+    Write-Host "FIXTURE_URL=http://127.0.0.1:$FixturePort/$FixtureFile"
+    Write-Host "FIXTURE_PID=$($result.pid) BYTES=$($result.bytes) SHA256=$($result.sha256)"
+    Write-Host 'NOTE: 该 URL 只在 Sandbox guest 回环有效；宿主回环不可达，guest app 只能经此地址取 fixture。'
     exit 0
 }
 

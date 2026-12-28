@@ -30,9 +30,13 @@ for driving the UI.
   running Sandbox and never stops it. Run one active myhomo verification at a
   time; `launch` refuses while another `myhomo` process is running in the guest.
 - winapp's Sandbox channel is local loopback gRPC. If `HTTP_PROXY` or
-  `HTTPS_PROXY` is set on the host, include `localhost,127.0.0.1,::1` in
-  `NO_PROXY` before invoking `winapp`. The script merges those entries itself;
-  do the same in shells that call `winapp ui` directly.
+  `HTTPS_PROXY` is set on the host, a bare `winapp target snapshot sandbox`
+  fails with `sandbox_start_failed` even though the Sandbox itself is fine.
+  Never diagnose the channel with a bare snapshot: run
+  `verify-myhomo.ps1 preflight` first (exit 0 = ready, 2 = not started yet,
+  where `sandbox_target_stale` simply means launch has not started it).
+  The script merges `localhost,127.0.0.1,::1` into `NO_PROXY` for every
+  subcommand; shells that call `winapp ui` directly must do the same merge.
 - Builds remain on the host. Do not treat Windows Sandbox as build isolation.
 
 ## Launch
@@ -49,9 +53,15 @@ The helper:
    when `target\debug\myhomo.exe` is fresh for the current source; a custom
    `-Exe` skips the build).
 2. Stages a loose-layout package under `target\verify-sandbox\stage`:
-   `myhomo.exe`, `vcruntime140.dll`/`vcruntime140_1.dll` copied from the host's
-   `System32` (the Sandbox image does not ship the MSVC runtime), and a
-   generated `Package.appxmanifest` when missing.
+   `myhomo.exe` plus the full MSVC set (`vcruntime140.dll`,
+   `vcruntime140_1.dll`, `msvcp140.dll`, `msvcp140_1.dll`) copied from the
+   host's `System32` (the Sandbox image does not ship the MSVC runtime) into
+   the stage root and `stage\bin\`. The same four DLLs are pushed to the
+   guest run dir and copied by guest `prepare` into guest
+   `%APPDATA%\myhomo\bin\`, beside the embedded Concord the app extracts
+   there — `msvcp140*` beside `myhomo.exe` alone is not enough for the
+   settings-save validation path. A generated `Package.appxmanifest` when
+   missing.
 3. Runs `winapp run <stage> --on sandbox --no-launch --json` to reuse or start
    the Sandbox and deploy the package, then reads the guest `workRoot`. It
    pushes the guest helper, settings seed, and `.agents/skills/verify-myhomo/fixtures/`
@@ -120,12 +130,26 @@ pwsh -NoProfile -File .agents/skills/verify-myhomo/scripts/verify-myhomo.ps1 doc
 
 Answers whether the instance is worth driving. It checks the host metadata and
 artifact directory, the host executable hash, that the Sandbox is running and
-attached, that the guest desktop reports real input and capture ready, that
-`winapp ui status --on sandbox -a <pid>` sees the titled main window, that the
-guest helper sees a valid `settings.json`, that the recorded guest PID exists,
-and warns about baseline flags or other `myhomo` processes. Run it before the
-first drive and after any surprising failure or failed drive. It exits nonzero
-with `FAIL:` lines when the instance is stale or broken.
+attached, that `winapp ui status --on sandbox -a <pid>` sees the titled main
+window, that the guest helper sees a valid `settings.json` (rejecting
+host-default ports 7890/19090, which mean guest state leaked from the host),
+that the recorded guest PID exists, and warns about baseline flags or other
+`myhomo` processes. Run it before the first drive and after any surprising
+failure or failed drive. It exits nonzero with `FAIL:` lines when the instance
+is stale or broken.
+
+Snapshot input/capture flags are not the capability truth: the snapshot can
+report ready while real `click` fails on a locked desktop, and can report
+`sandbox_no_interactive_session` while UIA inspect/invoke and screenshots
+still work. Doctor therefore probes for real and writes
+`<runDir>\capabilities.json` with `uiInspect`, `pointerClick` (a
+`winapp ui focus --on sandbox -a <pid>` probe), `capture` (a real probe
+screenshot to `artifacts\doctor-probe.png`), `foreground`, `inputMode`
+(`pointer` / `uia-only` / `none`), and the snapshot values for reference.
+Desktop snapshot flags alone no longer fail doctor; `uiInspect=false` does.
+A journey that needs real pointer input must check
+`capabilities.pointerClick=true`; a `uia-only` run must say so in its proof
+and never claim real clicks.
 
 ## Drive
 
@@ -155,6 +179,16 @@ use host `Get-Process`, `Stop-Process`, `Get-CimInstance Win32_Process`,
 
 Commands:
 
+- Prefer the harness `drive` subcommand for every action:
+  `verify-myhomo.ps1 drive -RunDir <runDir> -Selector <name-or-slug> [-UiAction auto|invoke|click|send-keys] [-ExpectText <text>] [-ResolveOnly]`.
+  It resolves the selector against a fresh inspect, refuses zero or multiple
+  matches (listing candidate slugs instead of guessing), scrolls into view
+  and refuses still-offscreen targets, dispatches invoke for pattern-bearing
+  controls and click/send-keys fallbacks for custom GPUI buttons, records
+  the actual mode in `DRIVE_RESULT=...` JSON, then `wait-for`s
+  `-ExpectText` and re-inspects before succeeding. `-ResolveOnly` exercises
+  resolution and visibility without acting. Raw `winapp ui` remains for
+  read-only discovery and screenshot/inspect evidence capture.
 - Read-only discovery: `winapp ui inspect --on sandbox -a $AppPid --interactive`,
   `winapp ui search <text> --on sandbox -a $AppPid`,
   `winapp ui list-windows --on sandbox -a $AppPid`,
@@ -171,9 +205,10 @@ Commands:
   `内核`/`系统集成`/`DNS`/`网络与测速`/`外观与编辑`/`启动与窗口`/`流量统计`/`快捷键`/`关于更新与备份`
   are like this).
 - If the host desktop is locked, `winapp ui click`/`focus` fail with "No
-  interactive desktop is available" even when `doctor` passed (the snapshot can
-  still report input/capture ready). UIA inspect/invoke and window screenshots
-  still work, and `winapp ui send-keys enter --target "<custom button>" --on sandbox -a $AppPid`
+  interactive desktop is available"; trust doctor's probed
+  `capabilities.pointerClick=false` / `inputMode=uia-only`, not snapshot
+  flags (they can report ready in this state). UIA inspect/invoke and window
+  screenshots still work, and `winapp ui send-keys enter --target "<custom button>" --on sandbox -a $AppPid`
   (default post-message transport) can activate a custom GPUI row. State in
   the proof that pointer input was unavailable; do not claim real pointer
   input.
@@ -238,6 +273,12 @@ Proof standards:
   Helper conflict, guest-only fixture server absent), report it with the
   attempted command and unmet precondition. Never report a skipped path as
   verified through another path.
+- `verify-myhomo.ps1 seal -RunDir <runDir>` writes `<runDir>\proof.json`
+  (artifact inventory, counts, `inputMode` from capabilities) and requires
+  at least one screenshot, one `*.uia.json`, and one non-UIA capture JSON in
+  `artifacts\`. It exits nonzero naming what is missing. `stop` runs the
+  same assessment non-fatally and records `proofComplete`/`proofMissing` in
+  `run.json`; never report a run with `proofComplete=false` as verified.
 - Do not delete or overwrite proof artifacts during cleanup.
 
 ## Cleanup
@@ -283,7 +324,13 @@ the registration gone. The guest work directory
 ## Helper scripts
 
 `.agents/skills/verify-myhomo/scripts/verify-myhomo.ps1` is the host helper with
-four subcommands: `launch`, `doctor`, `stop`, and
+eight subcommands: `preflight` (proxy-merged Sandbox channel + MSVC
+prerequisites, exit 0 ready / 2 not-started / 1 channel failure), `launch`,
+`doctor` (writes `capabilities.json`), `drive` (unique-selector UIA actions
+with recorded mode), `fixture -RunDir <runDir> -FixtureFile <name>
+[-FixturePort 38912]` (starts the loopback fixture server inside the guest
+and self-checks it; the URL is guest-loopback only), `seal` (proof
+completeness, see Evidence), `stop`, and
 `capture -RunDir <runDir> [-File settings.json] [-Out <name>]`. Launch
 parameters are `-RunDir <path>`, `-Exe <path>`, `-SkipBuild`, and `-SeedTun`. A
 valid local-import fixture is at `fixtures/sample-local.yaml`; launch pushes the
@@ -317,9 +364,12 @@ The maintained verification map is `features/README.md`:
 - The Sandbox is one shared environment: one user, desktop, appdata, and
   network share. Parallel myhomo verification runs are unsupported. The guest
   `%APPDATA%\myhomo` is scratch; another running `myhomo` blocks launch.
-- The unpacked MSVC debug build needs `vcruntime140.dll` in the guest; launch
-  copies it from the host's `System32`. If the host lacks it, launch fails with
-  a clear message instead of trying to install anything in the guest.
+- The unpacked MSVC debug build needs the full VC runtime set
+  (`vcruntime140*` and `msvcp140*`) in the guest; launch stages all four
+  files from the host's `System32` beside the executable, in `stage\bin\`,
+  and in the guest appdata `bin\` next to Concord. If the host lacks any of
+  them, `preflight`/`launch` fails naming the file instead of trying to
+  install anything in the guest.
 - `launch` disables automatic kernel start, update checks, tray-on-close,
   global hotkeys, system proxy, TUN, and startup registration. Journeys that
   need a running kernel must first satisfy the kernel-specific preconditions in
@@ -328,7 +378,10 @@ The maintained verification map is `features/README.md`:
   flows require elevation or change real OS state and are out of bounds for an
   isolated smoke run.
 - Loopback fixture servers and other guest-side services must be run inside the
-  guest; the host's loopback is not the app's loopback.
+  guest; the host's loopback is not the app's loopback. Use the `fixture`
+  subcommand instead of hand-starting a server: it runs the server in the
+  guest, verifies a guest-loopback GET (bytes + SHA-256), and `stop`/
+  `cleanup` terminate only that recorded server PID.
 - `winapp target snapshot sandbox` is read-only. The helper never enables
   Windows features, restarts Windows, or ends a Sandbox. Existing Sandbox state
   and unrelated apps are reused and left in place.

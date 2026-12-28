@@ -1,11 +1,15 @@
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('status', 'prepare', 'capture', 'cleanup', 'stop')]
+    [ValidateSet('status', 'prepare', 'capture', 'cleanup', 'stop', 'fixture', 'fixture-serve', 'fixture-stop')]
     [string]$Action,
     [int]$ProcessId = 0,
     [string]$Source,
     [string]$OutDir,
-    [string]$SeedFile
+    [string]$SeedFile,
+    [string]$DllDir,
+    [string]$ServeDir,
+    [string]$FixtureFile,
+    [int]$Port = 38912
 )
 
 Set-StrictMode -Version Latest
@@ -37,6 +41,62 @@ function Remove-MyhomoDirectory([string]$Target) {
     }
     if (-not (Get-ChildItem -LiteralPath $Target -Force -ErrorAction SilentlyContinue)) {
         Remove-Item -LiteralPath $Target -Force -ErrorAction Stop
+    }
+}
+
+function Get-FixturePidFile {
+    return (Join-Path (Get-Location).Path 'fixture.pid.json')
+}
+
+function Stop-FixtureServer {
+    $pidFile = Get-FixturePidFile
+    $stopped = $false
+    if (Test-Path -LiteralPath $pidFile -PathType Leaf) {
+        try {
+            $info = Get-Content -LiteralPath $pidFile -Raw | ConvertFrom-Json
+            $srvPid = [int]$info.pid
+            $proc = Get-Process -Id $srvPid -ErrorAction SilentlyContinue
+            if ($proc -and $proc.ProcessName -like 'powershell*') {
+                Stop-Process -Id $srvPid -Force -ErrorAction Stop
+                $stopped = $true
+            }
+        } catch {}
+        Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
+    }
+    return $stopped
+}
+
+function Test-FixtureListening([int]$TestPort) {
+    $client = New-Object Net.Sockets.TcpClient
+    try {
+        $task = $client.ConnectAsync([Net.IPAddress]::Loopback, $TestPort)
+        if (-not $task.Wait(800)) { return $false }
+        return $client.Connected
+    } catch {
+        return $false
+    } finally {
+        $client.Close()
+    }
+}
+
+function Invoke-FixtureSelfCheck([int]$CheckPort, [string]$FileName) {
+    $request = [Net.HttpWebRequest]::Create("http://127.0.0.1:$CheckPort/$FileName")
+    $request.Timeout = 5000
+    $response = $request.GetResponse()
+    try {
+        $stream = $response.GetResponseStream()
+        $memory = New-Object IO.MemoryStream
+        $stream.CopyTo($memory)
+        $bytes = $memory.ToArray()
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try {
+            $hex = ([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-', '').ToLowerInvariant()
+        } finally {
+            $sha.Dispose()
+        }
+        return @{ status = [int]$response.StatusCode; bytes = $bytes.Length; sha256 = $hex }
+    } finally {
+        $response.Close()
     }
 }
 
@@ -78,10 +138,23 @@ switch ($Action) {
         }
         New-Item -ItemType Directory -Force -Path $myhomoData | Out-Null
         Copy-Item -LiteralPath $SeedFile -Destination (Join-Path $myhomoData 'settings.json') -Force
+        $stagedDlls = @()
+        if ($DllDir) {
+            if (-not (Test-Path -LiteralPath $DllDir -PathType Container)) { throw "DllDir missing: $DllDir" }
+            $binDir = Join-Path $myhomoData 'bin'
+            New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+            foreach ($dll in Get-ChildItem -LiteralPath $DllDir -Filter '*.dll' -File) {
+                Copy-Item -LiteralPath $dll.FullName -Destination (Join-Path $binDir $dll.Name) -Force
+                $stagedDlls += $dll.Name
+            }
+            if ($stagedDlls.Count -eq 0) { throw "DllDir contains no DLLs: $DllDir" }
+        }
         Write-Result ([ordered]@{
             appdata = $myhomoData
             settings = (Join-Path $myhomoData 'settings.json')
             removedExisting = $true
+            stagedDlls = $stagedDlls
+            binDir = (Join-Path $myhomoData 'bin')
         })
     }
     'capture' {
@@ -100,7 +173,94 @@ switch ($Action) {
         }
         Write-Result ([ordered]@{ source = $src; dest = $dest })
     }
+    'fixture-stop' {
+        $stoppedFixture = Stop-FixtureServer
+        Write-Result ([ordered]@{ stopped = $stoppedFixture })
+    }
+    'fixture' {
+        if (-not $FixtureFile) { throw 'FixtureFile required' }
+        if (-not $ServeDir) { throw 'ServeDir required' }
+        $serveFull = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $ServeDir))
+        $fixturePath = Join-Path $serveFull $FixtureFile
+        if (-not (Test-Path -LiteralPath $fixturePath -PathType Leaf)) { throw "Fixture file missing in guest: $fixturePath" }
+        $pidFile = Get-FixturePidFile
+        $existingPid = 0
+        if (Test-Path -LiteralPath $pidFile -PathType Leaf) {
+            try {
+                $existingPid = [int]((Get-Content -LiteralPath $pidFile -Raw | ConvertFrom-Json).pid)
+            } catch { $existingPid = 0 }
+        }
+        if ($existingPid -gt 0 -and (Get-Process -Id $existingPid -ErrorAction SilentlyContinue) -and (Test-FixtureListening $Port)) {
+            $check = Invoke-FixtureSelfCheck $Port $FixtureFile
+            Write-Result ([ordered]@{ pid = $existingPid; port = $Port; file = $FixtureFile; url = "http://127.0.0.1:$Port/$FixtureFile"; bytes = $check.bytes; sha256 = $check.sha256; reused = $true })
+        } else {
+            Stop-FixtureServer | Out-Null
+            $commandLine = 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $PSCommandPath + '" -Action fixture-serve -ServeDir "' + $serveFull + '" -Port ' + $Port
+            $created = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $commandLine; CurrentDirectory = (Get-Location).Path }
+            if ([int]$created.ReturnValue -ne 0) { throw "Failed to start fixture server (Win32_Process.Create return $($created.ReturnValue))" }
+            $srvPid = [int]$created.ProcessId
+            [ordered]@{ pid = $srvPid; port = $Port; file = $FixtureFile; serveDir = $serveFull; startedAt = (Get-Date).ToString('o') } |
+                ConvertTo-Json | Set-Content -LiteralPath $pidFile -Encoding utf8
+            $deadline = (Get-Date).AddSeconds(10)
+            $listening = $false
+            while ((Get-Date) -lt $deadline) {
+                if (Test-FixtureListening $Port) { $listening = $true; break }
+                if (-not (Get-Process -Id $srvPid -ErrorAction SilentlyContinue)) { break }
+                Start-Sleep -Milliseconds 200
+            }
+            if (-not $listening) { throw "Fixture server PID $srvPid did not listen on 127.0.0.1:$Port" }
+            $check = Invoke-FixtureSelfCheck $Port $FixtureFile
+            Write-Result ([ordered]@{ pid = $srvPid; port = $Port; file = $FixtureFile; url = "http://127.0.0.1:$Port/$FixtureFile"; bytes = $check.bytes; sha256 = $check.sha256; reused = $false })
+        }
+    }
+    'fixture-serve' {
+        if (-not $ServeDir) { throw 'ServeDir required' }
+        $serveFull = [IO.Path]::GetFullPath($ServeDir)
+        $listener = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, $Port)
+        $listener.Start()
+        while ($true) {
+            $client = $listener.AcceptTcpClient()
+            try {
+                $stream = $client.GetStream()
+                $requestBytes = New-Object Collections.Generic.List[byte]
+                $buffer = New-Object byte[] 4096
+                while ($true) {
+                    $read = $stream.Read($buffer, 0, $buffer.Length)
+                    if ($read -le 0) { break }
+                    for ($i = 0; $i -lt $read; $i++) { $requestBytes.Add($buffer[$i]) }
+                    $textSoFar = [Text.Encoding]::ASCII.GetString($requestBytes.ToArray())
+                    if ($textSoFar.Contains("`r`n`r`n")) { break }
+                    if ($requestBytes.Count -gt 65536) { break }
+                }
+                $requestText = [Text.Encoding]::ASCII.GetString($requestBytes.ToArray())
+                $requestLine = ($requestText -split "`r`n")[0]
+                $parts = $requestLine -split ' '
+                $rawPath = if ($parts.Count -ge 2) { $parts[1] } else { '/' }
+                $name = [Uri]::UnescapeDataString(($rawPath -split '\?')[0].TrimStart('/'))
+                $leaf = Split-Path -Leaf $name
+                $filePath = Join-Path $serveFull $leaf
+                if ($leaf -eq $name -and (Test-Path -LiteralPath $filePath -PathType Leaf)) {
+                    $body = [IO.File]::ReadAllBytes($filePath)
+                    $header = "HTTP/1.1 200 OK`r`nContent-Type: application/yaml; charset=utf-8`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n"
+                    $headerBytes = [Text.Encoding]::ASCII.GetBytes($header)
+                    $stream.Write($headerBytes, 0, $headerBytes.Length)
+                    $stream.Write($body, 0, $body.Length)
+                } else {
+                    $body = [Text.Encoding]::ASCII.GetBytes('not found')
+                    $header = "HTTP/1.1 404 Not Found`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n"
+                    $headerBytes = [Text.Encoding]::ASCII.GetBytes($header)
+                    $stream.Write($headerBytes, 0, $headerBytes.Length)
+                    $stream.Write($body, 0, $body.Length)
+                }
+                $stream.Flush()
+            } catch {
+            } finally {
+                $client.Close()
+            }
+        }
+    }
     'cleanup' {
+        Stop-FixtureServer | Out-Null
         $removed = $false
         $skippedReason = $null
         $remaining = @(Get-MyhomoProcesses | ForEach-Object { $_.Id })
@@ -120,6 +280,7 @@ switch ($Action) {
         })
     }
     'stop' {
+        Stop-FixtureServer | Out-Null
         if ($ProcessId -le 0) { throw 'ProcessId required' }
         $stopMethod = 'already-exited'
         $childrenBefore = @()

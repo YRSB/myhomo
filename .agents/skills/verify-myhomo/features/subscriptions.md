@@ -177,12 +177,12 @@ Preconditions:
   the first import the new row is already active and shows the view/delete
   actions instead. Use two fixtures to verify switching.
 - `保存` validates the config by running the embedded Concord kernel extracted
-  to guest `%APPDATA%\myhomo\bin`; the Sandbox image lacks the MSVC runtime and
-  `launch` stages it only beside `myhomo.exe`. Before saving, put
-  `vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll`, `msvcp140_1.dll`
-  into guest `C:\Users\WDAGUtilityAccount\AppData\Roaming\myhomo\bin` (push
-  them to the guest work area, then `robocopy.exe` them into that directory).
-  Without them validation hangs or reports `Concord 配置校验失败（退出码 Some(1)）`.
+  to guest `%APPDATA%\myhomo\bin`; the Sandbox image lacks the MSVC runtime.
+  Current `launch` stages the full set (`vcruntime140.dll`,
+  `vcruntime140_1.dll`, `msvcp140.dll`, `msvcp140_1.dll`) into that guest
+  `bin\` automatically — no manual `robocopy` step. (Runs launched before
+  that staging existed needed the manual copy; without the DLLs validation
+  hangs or reports `Concord 配置校验失败（退出码 Some(1)）`.)
 - The header toggle and the open right-click menu carry the same label at the
   same time: both read `全部折叠` while expanded, both read `全部展开` once any
   node is folded. A selector click on that label can hit either one; take the

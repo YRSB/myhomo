@@ -54,8 +54,10 @@ feature file as the recipe.
   buttons that report no invoke pattern (settings pane rows such as
   `外观与编辑`, and some toolbars).
 - If the host desktop is locked, `click`/`focus` fail with "No interactive
-  desktop is available" even when `doctor` passed. UIA inspect/invoke, window
-  screenshots, and `winapp ui send-keys enter --target "<custom button>" --on sandbox -a $AppPid`
+  desktop is available"; doctor's `capabilities.pointerClick` probe reports
+  this truthfully (`inputMode=uia-only`) regardless of snapshot flags. UIA
+  inspect/invoke, window screenshots, and
+  `winapp ui send-keys enter --target "<custom button>" --on sandbox -a $AppPid`
   (post-message) can still drive the UI; record that pointer input was
   unavailable.
 - Use `winapp ui wait-for --on sandbox -a $AppPid` after a tab or pane change

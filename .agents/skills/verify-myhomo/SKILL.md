@@ -130,12 +130,26 @@ pwsh -NoProfile -File .agents/skills/verify-myhomo/scripts/verify-myhomo.ps1 doc
 
 Answers whether the instance is worth driving. It checks the host metadata and
 artifact directory, the host executable hash, that the Sandbox is running and
-attached, that the guest desktop reports real input and capture ready, that
-`winapp ui status --on sandbox -a <pid>` sees the titled main window, that the
-guest helper sees a valid `settings.json`, that the recorded guest PID exists,
-and warns about baseline flags or other `myhomo` processes. Run it before the
-first drive and after any surprising failure or failed drive. It exits nonzero
-with `FAIL:` lines when the instance is stale or broken.
+attached, that `winapp ui status --on sandbox -a <pid>` sees the titled main
+window, that the guest helper sees a valid `settings.json` (rejecting
+host-default ports 7890/19090, which mean guest state leaked from the host),
+that the recorded guest PID exists, and warns about baseline flags or other
+`myhomo` processes. Run it before the first drive and after any surprising
+failure or failed drive. It exits nonzero with `FAIL:` lines when the instance
+is stale or broken.
+
+Snapshot input/capture flags are not the capability truth: the snapshot can
+report ready while real `click` fails on a locked desktop, and can report
+`sandbox_no_interactive_session` while UIA inspect/invoke and screenshots
+still work. Doctor therefore probes for real and writes
+`<runDir>\capabilities.json` with `uiInspect`, `pointerClick` (a
+`winapp ui focus --on sandbox -a <pid>` probe), `capture` (a real probe
+screenshot to `artifacts\doctor-probe.png`), `foreground`, `inputMode`
+(`pointer` / `uia-only` / `none`), and the snapshot values for reference.
+Desktop snapshot flags alone no longer fail doctor; `uiInspect=false` does.
+A journey that needs real pointer input must check
+`capabilities.pointerClick=true`; a `uia-only` run must say so in its proof
+and never claim real clicks.
 
 ## Drive
 
@@ -181,9 +195,10 @@ Commands:
   `内核`/`系统集成`/`DNS`/`网络与测速`/`外观与编辑`/`启动与窗口`/`流量统计`/`快捷键`/`关于更新与备份`
   are like this).
 - If the host desktop is locked, `winapp ui click`/`focus` fail with "No
-  interactive desktop is available" even when `doctor` passed (the snapshot can
-  still report input/capture ready). UIA inspect/invoke and window screenshots
-  still work, and `winapp ui send-keys enter --target "<custom button>" --on sandbox -a $AppPid`
+  interactive desktop is available"; trust doctor's probed
+  `capabilities.pointerClick=false` / `inputMode=uia-only`, not snapshot
+  flags (they can report ready in this state). UIA inspect/invoke and window
+  screenshots still work, and `winapp ui send-keys enter --target "<custom button>" --on sandbox -a $AppPid`
   (default post-message transport) can activate a custom GPUI row. State in
   the proof that pointer input was unavailable; do not claim real pointer
   input.

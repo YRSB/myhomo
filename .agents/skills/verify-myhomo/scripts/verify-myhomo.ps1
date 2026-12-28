@@ -460,6 +460,9 @@ function Invoke-Doctor {
     }
 
     $snapshot = $null
+    $snapInputReady = $false
+    $snapCaptureReady = $false
+    $snapUnavailable = ''
     try {
         $snapshot = Get-SandboxSnapshot
     } catch {
@@ -467,21 +470,22 @@ function Invoke-Doctor {
     }
     $guestUsable = $false
     if ($snapshot) {
+        $desktop = Get-OptionalProperty $snapshot 'desktop'
+        $snapInputReady = [bool](Get-OptionalProperty $desktop 'effectiveInputReady')
+        $snapCaptureReady = [bool](Get-OptionalProperty $desktop 'effectiveCaptureReady')
+        $snapUnavailable = [string](Get-OptionalProperty $desktop 'unavailable')
         if (-not $snapshot.running -or -not $snapshot.attached) {
             $failures += "Windows Sandbox 未运行或未连接（running=$($snapshot.running), attached=$($snapshot.attached)）。"
         } else {
             $guestUsable = $true
-            $desktop = Get-OptionalProperty $snapshot 'desktop'
-            $inputReady = Get-OptionalProperty $desktop 'effectiveInputReady'
-            $captureReady = Get-OptionalProperty $desktop 'effectiveCaptureReady'
-            if (-not $inputReady -or -not $captureReady) {
-                $why = [string](Get-OptionalProperty $desktop 'unavailable')
-                if (-not $why) { $why = 'desktop not ready' }
-                $failures += "Sandbox 桌面不可用于真实输入/截图：$why（恢复非最小化的 Sandbox 桌面后重试）。"
-            }
         }
     }
 
+    $uiInspect = $false
+    $pointerOk = $false
+    $pointerError = ''
+    $captureOk = $false
+    $captureError = ''
     if ($guestUsable) {
         $uiStatus = Get-GuestUiStatus ([int]$meta.pid)
         if (-not $uiStatus) {
@@ -491,6 +495,23 @@ function Invoke-Doctor {
             $uiHwnd = [int](Get-OptionalProperty $uiStatus 'hwnd')
             if ($uiHwnd -eq 0 -or $uiTitle -ne 'myhomo') {
                 $failures += "guest PID $($meta.pid) 没有标题为 myhomo 的主窗口（hwnd=$uiHwnd, title=$uiTitle）。"
+            } else {
+                $uiInspect = $true
+                $focusOut = (& winapp ui focus --on sandbox -a "$($meta.pid)" 2>&1 | Out-String).Trim()
+                if ($LASTEXITCODE -eq 0) {
+                    $pointerOk = $true
+                } else {
+                    $pointerError = $focusOut
+                    $warnings += "pointer 探针失败（focus 未能确认前台）：$focusOut。真实指针输入不可用；可用 UIA invoke/send-keys，并必须在证明中标注 inputMode=uia-only，不要冒报真实点击。"
+                }
+                $probeShot = Join-Path ([string]$meta.artifacts) 'doctor-probe.png'
+                $shotOut = (& winapp ui screenshot --on sandbox -a "$($meta.pid)" -o $probeShot 2>&1 | Out-String).Trim()
+                if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $probeShot -PathType Leaf)) {
+                    $captureOk = $true
+                } else {
+                    $captureError = $shotOut
+                    $warnings += "capture 探针失败：$shotOut。截图不可用时旅程不能按标准出证。"
+                }
             }
         }
 
@@ -522,7 +543,35 @@ function Invoke-Doctor {
         }
     }
 
+    $inputMode = if (-not $uiInspect) { 'none' } elseif ($pointerOk) { 'pointer' } else { 'uia-only' }
+    $capabilities = [ordered]@{
+        generatedAt  = (Get-Date).ToString('o')
+        runDir       = $runFull
+        pid          = [int]$meta.pid
+        workflowId   = [string]$meta.workflowId
+        uiInspect    = $uiInspect
+        pointerClick = $pointerOk
+        capture      = $captureOk
+        foreground   = $pointerOk
+        inputMode    = $inputMode
+        snapshot     = [ordered]@{
+            running               = if ($snapshot) { [bool]$snapshot.running } else { $false }
+            attached              = if ($snapshot) { [bool]$snapshot.attached } else { $false }
+            effectiveInputReady   = $snapInputReady
+            effectiveCaptureReady = $snapCaptureReady
+            unavailable           = $snapUnavailable
+        }
+        pointerProbe = [ordered]@{ command = 'winapp ui focus --on sandbox -a <guestPid>'; ok = $pointerOk; error = $pointerError }
+        captureProbe = [ordered]@{ command = 'winapp ui screenshot --on sandbox -a <guestPid> -o artifacts/doctor-probe.png'; ok = $captureOk; error = $captureError }
+        failures     = @($failures)
+        warnings     = @($warnings)
+    }
+    $capabilitiesPath = Join-Path $runFull 'capabilities.json'
+    $capabilities | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $capabilitiesPath -Encoding utf8
+
     foreach ($w in $warnings) { Write-Host "WARN: $w" }
+    Write-Host "CAPABILITIES=$capabilitiesPath"
+    Write-Host "UI_INSPECT=$uiInspect POINTER=$pointerOk CAPTURE=$captureOk INPUT_MODE=$inputMode"
     if ($failures.Count -gt 0) {
         foreach ($f in $failures) { Write-Host "FAIL: $f" }
         exit 1

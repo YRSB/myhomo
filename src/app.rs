@@ -22,13 +22,14 @@ use crate::backend::autolaunch;
 use crate::backend::config::{
     BackupFile, ConnsSort, DEFAULT_DELAY_TIMEOUT_MS, DEFAULT_TEST_URL, DnsCacheAlgorithm,
     DnsEnhancedMode, DnsFakeIpFilterMode, DnsOverrideKey, EDITOR_FONT_SIZES, InterfaceNameMode,
-    ProcessMatchMode, Profile, Settings, TunCongestionController, apply_backup, backup_json,
-    data_dir, download_profile,
+    ProcessMatchMode, Profile, Settings, TunCongestionController, apply_backup,
+    backup_json, data_dir, download_profile,
     import_local_profile as import_local_file, load_profiles, load_settings, parse_backup,
     parse_hosts_entries, parse_policy_entries, reset_dns_setting, save_profile_text,
     save_profiles, save_settings, split_list,
 };
 use crate::backend::file_dialog;
+use crate::backend::geo::{GeoKind, download_geo_file, validate_geo_url};
 use crate::backend::helper;
 use crate::backend::hotkeys;
 use crate::backend::kernel::{
@@ -507,6 +508,19 @@ pub struct Myhomo {
     pub(crate) auto_update_error: Option<String>,
     /// 自动更新尝试时间，失败后避免每次检查都立刻重试。
     auto_update_attempts: HashMap<String, u64>,
+    /// 地理数据下载地址输入框（按 GeoKind::index 排列），在地址对话框里编辑。
+    pub(crate) geo_url_inputs: [Entity<InputState>; 3],
+    /// 正在编辑下载地址的地理数据类型；None 时对话框关闭。
+    pub(crate) geo_url_dialog: Option<GeoKind>,
+    pub(crate) geo_url_error: Option<String>,
+    pub(crate) geo_interval_input: Entity<InputState>,
+    pub(crate) geo_error: Option<String>,
+    /// 正在下载的地理数据类型（按 GeoKind::index）；每种文件独立下载，互不阻塞。
+    pub(crate) geo_updating: [bool; 3],
+    /// 自动更新间隔是否处于编辑态；预览态只读展示，点编辑才出现输入框。
+    pub(crate) geo_interval_editing: bool,
+    /// 地理数据更新尝试时间（按 GeoKind::index），失败后 5 分钟内不重试。
+    geo_attempts: [u64; 3],
     pub(crate) dns_cache_busy: bool,
     pub(crate) fakeip_cache_busy: bool,
     pub(crate) backup_export_busy: bool,
@@ -806,6 +820,15 @@ impl Myhomo {
         let auto_update_hours_input = cx.new(|cx| {
             InputState::new(window, cx).default_value("24")
         });
+        let geo_url_inputs = GeoKind::ALL.map(|kind| {
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(settings.geo_data.get(kind).url.clone())
+            })
+        });
+        let geo_interval_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.geo_data.interval_hours.to_string())
+        });
 
         let (tx, rx) = async_channel::unbounded::<CoreEvent>();
         let core = Core::new(data_dir, tx);
@@ -1016,6 +1039,14 @@ impl Myhomo {
             auto_update_hours_input,
             auto_update_error: None,
             auto_update_attempts: HashMap::new(),
+            geo_url_inputs,
+            geo_url_dialog: None,
+            geo_url_error: None,
+            geo_interval_input,
+            geo_error: None,
+            geo_updating: [false; 3],
+            geo_interval_editing: false,
+            geo_attempts: [0; 3],
             dns_cache_busy: false,
             fakeip_cache_busy: false,
             backup_export_busy: false,
@@ -1325,7 +1356,10 @@ impl Myhomo {
                 .await;
             loop {
                 if this
-                    .update(cx, |this, cx| this.auto_update_tick(cx))
+                    .update(cx, |this, cx| {
+                        this.auto_update_tick(cx);
+                        this.geo_update_tick(cx);
+                    })
                     .is_err()
                 {
                     break;
@@ -4121,6 +4155,148 @@ impl Myhomo {
         cx.notify();
     }
 
+    /// 每分钟检查一次到期的地理数据文件；每种文件独立下载，失败后 5 分钟内不重试。
+    pub(crate) fn geo_update_tick(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.geo_data.auto_update {
+            return;
+        }
+        let now = crate::backend::config::now_unix();
+        let interval = self.settings.geo_data.interval_hours;
+        for kind in GeoKind::ALL {
+            if self.geo_updating[kind.index()] {
+                continue;
+            }
+            let cfg = self.settings.geo_data.get(kind);
+            let status = crate::backend::geo::GeoFileStatus::stat(
+                &self.core.data_dir,
+                kind,
+                cfg,
+            );
+            if !status.is_due(now, interval) {
+                continue;
+            }
+            if self.geo_attempts[kind.index()] > 0
+                && now.saturating_sub(self.geo_attempts[kind.index()]) < 300
+            {
+                continue;
+            }
+            self.update_geo_file(kind, cx);
+        }
+    }
+
+    /// 后台下载一个地理数据文件，完成后通过 `CoreEvent::GeoFileUpdated` 回到界面。
+    pub(crate) fn update_geo_file(&mut self, kind: GeoKind, cx: &mut Context<Self>) {
+        if self.geo_updating[kind.index()] {
+            return;
+        }
+        let url = self
+            .settings
+            .geo_data
+            .get(kind)
+            .url_or_default(kind);
+        self.geo_updating[kind.index()] = true;
+        self.geo_attempts[kind.index()] = crate::backend::config::now_unix();
+        let tx = self.core.events.clone();
+        let dir = self.core.data_dir.clone();
+        let settings = self.settings.clone();
+        std::thread::spawn(move || {
+            let result = download_geo_file(&dir, kind, &url, &settings);
+            send_event(&tx, CoreEvent::GeoFileUpdated { kind, result });
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn set_geo_auto_update(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.settings.geo_data.auto_update == on {
+            return;
+        }
+        self.settings.geo_data.auto_update = on;
+        self.persist_settings();
+        cx.notify();
+    }
+
+    pub(crate) fn open_geo_url_dialog(&mut self, kind: GeoKind, window: &mut Window, cx: &mut Context<Self>) {
+        let url = self.settings.geo_data.get(kind).url_or_default(kind);
+        self.geo_url_inputs[kind.index()].update(cx, |input, cx| {
+            input.set_value(url, window, cx);
+        });
+        self.geo_url_dialog = Some(kind);
+        self.geo_url_error = None;
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_geo_url_dialog(&mut self, cx: &mut Context<Self>) {
+        self.geo_url_dialog = None;
+        self.geo_url_error = None;
+        cx.notify();
+    }
+
+    pub(crate) fn save_geo_url_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(kind) = self.geo_url_dialog else {
+            return;
+        };
+        let raw = self.geo_url_inputs[kind.index()]
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        match validate_geo_url(kind, &raw) {
+            Ok(url) => {
+                self.settings.geo_data.get_mut(kind).url = url;
+                self.geo_url_dialog = None;
+                self.geo_url_error = None;
+                self.geo_attempts[kind.index()] = 0;
+                self.persist_settings();
+                self.show_snackbar(format!(
+                    "{} 地址已保存，点击「更新」立即下载",
+                    kind.label()
+                ));
+            }
+            Err(e) => self.geo_url_error = Some(e),
+        }
+        cx.notify();
+    }
+
+    /// 对话框内恢复默认：只回填输入框，仍须点保存才落盘。
+    pub(crate) fn restore_geo_url_default(&mut self, kind: GeoKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.geo_url_inputs[kind.index()].update(cx, |input, cx| {
+            input.set_value(kind.default_url(), window, cx);
+        });
+        self.geo_url_error = None;
+        cx.notify();
+    }
+
+    pub(crate) fn begin_geo_interval_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hours = self.settings.geo_data.interval_hours.to_string();
+        self.geo_interval_input.update(cx, |input, cx| {
+            input.set_value(hours, window, cx);
+        });
+        self.geo_interval_editing = true;
+        self.geo_error = None;
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_geo_interval_edit(&mut self, cx: &mut Context<Self>) {
+        self.geo_interval_editing = false;
+        self.geo_error = None;
+        cx.notify();
+    }
+
+    pub(crate) fn save_geo_interval(&mut self, cx: &mut Context<Self>) {
+        let raw = self.geo_interval_input.read(cx).value().trim().to_string();
+        match raw.parse::<u32>() {
+            Ok(hours) if (1..=720).contains(&hours) => {
+                self.settings.geo_data.interval_hours = hours;
+                self.geo_interval_editing = false;
+                self.geo_error = None;
+                self.persist_settings();
+                self.show_snackbar(format!("地理数据将每 {hours} 小时检查一次更新"));
+            }
+            _ => self.geo_error = Some("自动更新间隔必须是 1–720 之间的整数（小时）".into()),
+        }
+        cx.notify();
+    }
+
     pub(crate) fn open_update_release(&mut self, url: &str, cx: &mut Context<Self>) {
         if !update::is_trusted_release_url(url) {
             self.show_snackbar("无效的发布页地址");
@@ -4700,6 +4876,25 @@ impl Myhomo {
                 self.usage_export_busy = false;
                 if ok || !message.is_empty() {
                     self.show_snackbar(message);
+                }
+            }
+            CoreEvent::GeoFileUpdated { kind, result } => {
+                self.geo_updating[kind.index()] = false;
+                match result {
+                    Ok(_) => {
+                        self.geo_attempts[kind.index()] = 0;
+                        if self.kernel_running {
+                            self.core.reload_config(
+                                self.settings.clone(),
+                                self.selected_profile(),
+                            );
+                        }
+                    }
+                    Err(e) => self.show_snackbar(format!(
+                        "更新{}失败：{}",
+                        kind.label(),
+                        truncate(&e, 120)
+                    )),
                 }
             }
             CoreEvent::UpdateChecked { result } => {
@@ -5304,6 +5499,8 @@ impl Myhomo {
                         this.confirm_uninstall_helper = false;
                         this.auto_update_dialog = None;
                         this.auto_update_error = None;
+                        this.geo_url_dialog = None;
+                        this.geo_url_error = None;
                         this.confirm_restore = None;
                         this.confirm_clear_usage = false;
                         this.usage_selected = None;
@@ -5563,6 +5760,64 @@ impl Myhomo {
                             .label("保存")
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.save_auto_update_dialog(cx);
+                            })),
+                    ),
+            )
+            .into_any_element()
+        } else if let Some(kind) = self.geo_url_dialog {
+            let icon_name = match kind {
+                GeoKind::Geoip => "location_on",
+                GeoKind::Geosite => "language",
+                GeoKind::Mmdb => "database",
+            };
+            let field = TextField::new("geo-url", &self.geo_url_inputs[kind.index()])
+                .variant(TextFieldVariant::Outlined)
+                .label("下载地址")
+                .placeholder(kind.default_url())
+                .input_type(TextFieldInputType::Url)
+                .leading_icon(icon("link", 20., ColorRole::ON_SURFACE_VARIANT))
+                .error(self.geo_url_error.is_some())
+                .supporting_text(
+                    self.geo_url_error
+                        .clone()
+                        .unwrap_or_else(|| "留空保存将恢复默认地址。".into()),
+                )
+                .w_full();
+            framed(
+                MaterialDialog::new("geo-url-dialog")
+                    .icon(icon(icon_name, 24., ColorRole::PRIMARY))
+                    .headline(format!("{} 下载地址", kind.label()))
+                    .width(480.)
+                    .content(
+                        div()
+                            .px(rem(24.))
+                            .pt(rem(8.))
+                            .child(input_context_menu(
+                                "input-menu-geo-url",
+                                self.geo_url_inputs[kind.index()].clone(),
+                                field,
+                            )),
+                    )
+                    .action(
+                        material_button("geo-url-restore", ButtonVariant::Text)
+                            .label("恢复默认")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.restore_geo_url_default(kind, window, cx);
+                            })),
+                    )
+                    .action(
+                        material_button("geo-url-cancel", ButtonVariant::Text)
+                            .label("取消")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.cancel_geo_url_dialog(cx);
+                            })),
+                    )
+                    .action(
+                        material_button("geo-url-save", ButtonVariant::Filled)
+                            .icon(icon("check", 18., ColorRole::ON_PRIMARY))
+                            .label("保存")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.save_geo_url_dialog(cx);
                             })),
                     ),
             )

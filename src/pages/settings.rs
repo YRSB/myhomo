@@ -8,8 +8,9 @@ use crate::app::{
 };
 use crate::backend::config::{
     DnsOverrideKey, EDITOR_FONT_SIZES, EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION,
-    kernel_platform_label,
+    ago_text, kernel_platform_label, split_bytes,
 };
+use crate::backend::geo::{GeoFileStatus, GeoKind};
 use crate::backend::helper;
 use crate::backend::hotkeys;
 use crate::backend::update::RELEASES_URL;
@@ -237,6 +238,62 @@ impl Myhomo {
                             .children(content),
                     ),
             )
+    }
+
+    /// 一种地理数据文件的设置行：上次更新时间与大小，行尾编辑（弹对话框改地址）与更新。
+    fn geo_file_row(&self, kind: GeoKind, cx: &mut Context<Self>) -> AnyElement {
+        let index = kind.index();
+        let cfg = self.settings.geo_data.get(kind);
+        let status = GeoFileStatus::stat(&self.core.data_dir, kind, cfg);
+        let detail = match (status.size, status.modified_at) {
+            (Some(size), Some(at)) => {
+                let (value, unit) = split_bytes(size);
+                format!(
+                    "{} · {value} {unit} · 更新于 {}",
+                    kind.file_name(),
+                    ago_text(at)
+                )
+            }
+            _ => format!("{} · 尚未下载", kind.file_name()),
+        };
+        let icon_name = match kind {
+            GeoKind::Geoip => "location_on",
+            GeoKind::Geosite => "language",
+            GeoKind::Mmdb => "database",
+        };
+        let (update_id, edit_id) = match kind {
+            GeoKind::Geoip => ("geoip-update", "geoip-edit"),
+            GeoKind::Geosite => ("geosite-update", "geosite-edit"),
+            GeoKind::Mmdb => ("mmdb-update", "mmdb-edit"),
+        };
+        let updating = self.geo_updating[index];
+        let update_button = material_button(update_id, ButtonVariant::Tonal)
+            .button_size(ButtonSize::Small)
+            .icon(icon("refresh", 18., ColorRole::PRIMARY))
+            .label(if updating { "更新中…" } else { "更新" })
+            .disabled(updating)
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.update_geo_file(kind, cx);
+            }));
+        let edit_button = IconButton::new(edit_id, symbol("edit", false), "编辑下载地址")
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.open_geo_url_dialog(kind, window, cx);
+            }));
+        setting_row(
+            icon_name,
+            kind.label(),
+            Some(detail.into()),
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(rem(4.))
+                    .flex_none()
+                    .child(edit_button)
+                    .child(update_button)
+                    .into_any_element(),
+            ),
+        )
     }
 
     fn pane_kernel(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -675,12 +732,118 @@ impl Myhomo {
                 error.clone(),
             ));
         }
+        let mut geo_rows: Vec<AnyElement> = GeoKind::ALL
+            .iter()
+            .map(|kind| self.geo_file_row(*kind, cx))
+            .collect();
+        geo_rows.push(setting_row(
+            "refresh",
+            "自动更新",
+            Some("到期的地理数据文件将按下面的间隔自动更新".into()),
+            Some(
+                MaterialSwitch::new("sw-geo-auto-update", "自动更新")
+                    .icons(SwitchIcons::Both)
+                    .checked(self.settings.geo_data.auto_update)
+                    .on_change(cx.listener(|this, on: &bool, _, cx| {
+                        this.set_geo_auto_update(*on, cx);
+                    }))
+                    .into_any_element(),
+            ),
+        ));
+        let interval_row: AnyElement = if self.geo_interval_editing {
+            let geo_interval_field = input_context_menu(
+                "input-menu-geo-interval",
+                self.geo_interval_input.clone(),
+                TextField::new("geo-interval", &self.geo_interval_input)
+                    .variant(TextFieldVariant::Outlined)
+                    .density(TextFieldDensity::Compact)
+                    .input_type(TextFieldInputType::Number)
+                    .placeholder("24")
+                    .w(rem(90.)),
+            );
+            setting_row_stacked(
+                "schedule",
+                "自动更新间隔",
+                Some("每隔多少小时检查一次到期的地理数据文件".into()),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(rem(8.))
+                    .child(geo_interval_field)
+                    .child(text(
+                        TypeRole::BodyMedium,
+                        ColorRole::ON_SURFACE_VARIANT,
+                        "小时",
+                    ))
+                    .child(div().flex_1())
+                    .child(
+                        material_button("cancel-geo-interval", ButtonVariant::Text)
+                            .button_size(ButtonSize::Small)
+                            .label("取消")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.cancel_geo_interval_edit(cx);
+                            })),
+                    )
+                    .child(
+                        material_button("save-geo-interval", ButtonVariant::Filled)
+                            .button_size(ButtonSize::Small)
+                            .icon(icon("check", 18., ColorRole::ON_PRIMARY))
+                            .label("保存")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.save_geo_interval(cx);
+                            })),
+                    ),
+            )
+        } else {
+            let hours = self.settings.geo_data.interval_hours;
+            setting_row(
+                "schedule",
+                "自动更新间隔",
+                Some(format!("每隔多少小时检查一次到期的地理数据文件").into()),
+                Some(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(rem(4.))
+                        .child(
+                            mono(format!("{hours} 小时"))
+                                .flex_none()
+                                .text_color(color(ColorRole::ON_SURFACE_VARIANT)),
+                        )
+                        .child(
+                            IconButton::new(
+                                "edit-geo-interval",
+                                symbol("edit", false),
+                                "编辑自动更新间隔",
+                            )
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.begin_geo_interval_edit(window, cx);
+                            })),
+                        )
+                        .into_any_element(),
+                ),
+            )
+        };
+        geo_rows.push(interval_row);
+        let mut geo_section = section("地理数据")
+            .child(group(geo_rows))
+            .child(footnote(
+                "文件保存在数据目录根部（geoip.dat、GeoSite.dat、geoip.metadb），内核启动时加载；更新成功后若内核运行中会自动重载。",
+            ));
+        if let Some(error) = &self.geo_error {
+            geo_section = geo_section.child(notice_banner(
+                "settings-geo-error",
+                NoticeKind::Danger,
+                error.clone(),
+            ));
+        }
         vec![
             status_section.into_any_element(),
             ports_section.into_any_element(),
             section("启动与访问").child(group(access_rows)).into_any_element(),
             section("内核选项").child(options).into_any_element(),
             outbound_section.into_any_element(),
+            geo_section.into_any_element(),
         ]
     }
 

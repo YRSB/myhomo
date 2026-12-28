@@ -519,6 +519,8 @@ pub struct Settings {
     pub window_width: Option<f32>,
     pub window_height: Option<f32>,
     pub window_maximized: bool,
+    /// GeoIP / GeoSite / MMDB 数据文件的下载地址与自动更新设置。
+    pub geo_data: super::geo::GeoDataSettings,
 }
 
 impl Default for Settings {
@@ -614,6 +616,7 @@ impl Default for Settings {
             window_width: None,
             window_height: None,
             window_maximized: false,
+            geo_data: super::geo::GeoDataSettings::default(),
         }
     }
 }
@@ -819,6 +822,18 @@ fn migrate_settings_json(value: &mut serde_json::Value) {
     let Some(object) = value.as_object_mut() else {
         return;
     };
+    // 旧版每文件 auto_update 迁移为全局开关：任一文件关闭则全局关闭。
+    if let Some(geo) = object.get_mut("geo_data").and_then(|v| v.as_object_mut())
+        && !geo.contains_key("auto_update")
+    {
+        let all = ["geoip", "geosite", "mmdb"].iter().all(|kind| {
+            geo.get(*kind)
+                .and_then(|file| file.get("auto_update"))
+                .and_then(|value| value.as_bool())
+                .unwrap_or(true)
+        });
+        geo.insert("auto_update".into(), serde_json::Value::from(all));
+    }
     let legacy = object.remove("dns_override");
     if object.contains_key("dns_override_keys") {
         return;
@@ -846,6 +861,7 @@ pub fn load_settings(data_dir: &Path) -> Settings {
         })
         .unwrap_or_default();
     settings.hotkey_bindings = super::hotkeys::normalize_bindings(&settings.hotkey_bindings);
+    settings.geo_data.normalize();
     settings
 }
 
@@ -1468,6 +1484,18 @@ pub fn write_runtime_config(
     profile_map.insert("store-fake-ip".into(), Value::from(true));
     map.insert("profile".into(), Value::Mapping(profile_map));
 
+    // 地理数据由应用统一下载（见 backend::geo），内核只读本地文件；
+    // geox-url 仍下发用户地址，文件缺失时内核回退下载也走同一地址。
+    let mut geox_url = Mapping::new();
+    for kind in super::geo::GeoKind::ALL {
+        geox_url.insert(
+            kind.as_str().into(),
+            Value::from(settings.geo_data.get(kind).url_or_default(kind)),
+        );
+    }
+    map.insert("geox-url".into(), Value::Mapping(geox_url));
+    map.insert("geo-auto-update".into(), Value::from(false));
+
     apply_dns_overrides(&mut map, settings)?;
 
     let mut tun_map = Mapping::new();
@@ -1686,6 +1714,48 @@ rules:
         assert_eq!(settings.mixed_port, 7891);
         assert!(settings.check_updates_on_startup);
         assert_eq!(settings.last_update_check, 0);
+    }
+
+    #[test]
+    fn old_settings_get_geo_data_defaults() {
+        let settings: Settings = serde_json::from_str(r#"{"mixed_port":7891}"#).unwrap();
+        for kind in super::super::geo::GeoKind::ALL {
+            assert_eq!(settings.geo_data.get(kind).url, kind.default_url());
+        }
+        assert!(settings.geo_data.auto_update);
+        assert_eq!(settings.geo_data.interval_hours, 24);
+    }
+
+    #[test]
+    fn per_file_auto_update_migrates_to_global_switch() {
+        let data = std::env::temp_dir().join(format!("myhomo-geo-migrate-{}", now_millis()));
+        fs::create_dir_all(&data).unwrap();
+        fs::write(
+            data.join("settings.json"),
+            r#"{"geo_data":{"geoip":{"url":"https://example.com/g.dat","auto_update":true},"geosite":{"url":"https://example.com/s.dat","auto_update":false},"mmdb":{"url":"https://example.com/c.mmdb","auto_update":true},"interval_hours":12}}"#,
+        )
+        .unwrap();
+        let settings = load_settings(&data);
+        assert!(!settings.geo_data.auto_update);
+        assert_eq!(settings.geo_data.geoip.url, "https://example.com/g.dat");
+        assert_eq!(settings.geo_data.interval_hours, 12);
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn runtime_config_carries_geox_url_and_disables_kernel_auto_update() {
+        let data = std::env::temp_dir().join(format!("myhomo-geox-test-{}", now_millis()));
+        fs::create_dir_all(&data).unwrap();
+        let mut settings = Settings::default();
+        settings.geo_data.geoip.url = "https://example.com/my-geoip.dat".into();
+        settings.geo_data.auto_update = false;
+        let path = write_runtime_config(&data, &settings, None).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("geox-url:"), "{text}");
+        assert!(text.contains("https://example.com/my-geoip.dat"), "{text}");
+        assert!(text.contains("geoip.metadb"), "{text}");
+        assert!(text.contains("geo-auto-update: false"), "{text}");
+        let _ = fs::remove_dir_all(&data);
     }
 
     #[test]

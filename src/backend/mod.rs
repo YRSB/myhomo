@@ -3,6 +3,7 @@ pub mod autolaunch;
 pub mod build_info;
 pub mod config;
 pub mod file_dialog;
+pub mod geo;
 pub mod helper;
 pub mod hotkeys;
 pub mod kernel;

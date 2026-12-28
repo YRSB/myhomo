@@ -17,8 +17,14 @@ feature file as the recipe.
   `silent_launch=false`, `hotkeys_enabled=false`, `system_proxy=false`,
   `tun=false`, `close_to_tray=false`, fixed light theme, and private ports
   `38910`/`38911`.
-- Run `doctor -RunDir <runDir>` and require `DOCTOR OK`; it also requires the
-  Sandbox desktop to report real input and capture ready.
+- Run `preflight` before diagnosing the Sandbox channel (bare
+  `winapp target snapshot` fails under `HTTP_PROXY` with
+  `sandbox_start_failed`; `sandbox_target_stale` just means not started).
+  Run `doctor -RunDir <runDir>` and require `DOCTOR OK` plus
+  `capabilities.json` with `uiInspect=true`. Snapshot input/capture flags
+  are reference only: doctor probes real focus and a real screenshot.
+  Pointer journeys additionally require `pointerClick=true`; otherwise the
+  run is `inputMode=uia-only` and must be reported as such.
 - Load the recorded guest PID as `$AppPid` (`$run.pid` in PowerShell,
   `AppPid=$(tr -d '\r\n' < <runDir>/pid.txt)` in Git Bash) and target commands
   with `--on sandbox -a $AppPid`, never `-a myhomo`. `$AppPid` is a guest PID:

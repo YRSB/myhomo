@@ -5,7 +5,11 @@ param(
     [int]$ProcessId = 0,
     [string]$Source,
     [string]$OutDir,
-    [string]$SeedFile
+    [string]$SeedFile,
+    [string]$DllDir,
+    [string]$ServeDir,
+    [string]$FixtureFile,
+    [int]$Port = 38912
 )
 
 Set-StrictMode -Version Latest
@@ -78,10 +82,23 @@ switch ($Action) {
         }
         New-Item -ItemType Directory -Force -Path $myhomoData | Out-Null
         Copy-Item -LiteralPath $SeedFile -Destination (Join-Path $myhomoData 'settings.json') -Force
+        $stagedDlls = @()
+        if ($DllDir) {
+            if (-not (Test-Path -LiteralPath $DllDir -PathType Container)) { throw "DllDir missing: $DllDir" }
+            $binDir = Join-Path $myhomoData 'bin'
+            New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+            foreach ($dll in Get-ChildItem -LiteralPath $DllDir -Filter '*.dll' -File) {
+                Copy-Item -LiteralPath $dll.FullName -Destination (Join-Path $binDir $dll.Name) -Force
+                $stagedDlls += $dll.Name
+            }
+            if ($stagedDlls.Count -eq 0) { throw "DllDir contains no DLLs: $DllDir" }
+        }
         Write-Result ([ordered]@{
             appdata = $myhomoData
             settings = (Join-Path $myhomoData 'settings.json')
             removedExisting = $true
+            stagedDlls = $stagedDlls
+            binDir = (Join-Path $myhomoData 'bin')
         })
     }
     'capture' {

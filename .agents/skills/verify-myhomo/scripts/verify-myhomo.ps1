@@ -28,14 +28,22 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory, Position = 0)]
-    [ValidateSet('launch', 'doctor', 'stop', 'capture')]
+    [ValidateSet('launch', 'doctor', 'stop', 'capture', 'preflight', 'fixture', 'drive', 'seal')]
     [string]$Command,
     [string]$RunDir,
     [string]$Exe,
     [switch]$SkipBuild,
     [switch]$SeedTun,
     [string]$File = 'settings.json',
-    [string]$Out
+    [string]$Out,
+    [string]$Selector,
+    [string]$UiAction = 'auto',
+    [string]$ExpectText,
+    [int]$TimeoutMs = 5000,
+    [switch]$ResolveOnly,
+    [string]$FixtureFile,
+    [int]$FixturePort = 38912,
+    [string]$MsvcDir
 )
 
 Set-StrictMode -Version Latest
@@ -72,6 +80,30 @@ function Add-LoopbackNoProxy {
     $env:NO_PROXY = (@($parts | Where-Object { $_ } | Select-Object -Unique) -join ',')
 }
 
+$MsvcRuntimeFiles = @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll')
+
+function Get-MsvcDir {
+    if ($MsvcDir) { return [IO.Path]::GetFullPath($MsvcDir) }
+    return (Join-Path $env:SystemRoot 'System32')
+}
+
+function Get-MissingMsvcFiles {
+    $dir = Get-MsvcDir
+    return @($MsvcRuntimeFiles | Where-Object { -not (Test-Path -LiteralPath (Join-Path $dir $_) -PathType Leaf) })
+}
+
+function Sync-MsvcRuntimeFiles([string]$DestDir) {
+    $srcDir = Get-MsvcDir
+    New-Item -ItemType Directory -Force -Path $DestDir | Out-Null
+    foreach ($dllName in $MsvcRuntimeFiles) {
+        $dllSrc = Join-Path $srcDir $dllName
+        if (-not (Test-Path -LiteralPath $dllSrc -PathType Leaf)) {
+            Fail "宿主 $srcDir 缺少 $dllName；Sandbox 镜像不带 MSVC 运行库，myhomo 与内嵌 concord 都需要它（目标目录 $DestDir）。"
+        }
+        Sync-File -Source $dllSrc -Dest (Join-Path $DestDir $dllName)
+    }
+}
+
 function Invoke-Winapp([string[]]$Arguments) {
     $output = & winapp @Arguments
     if ($LASTEXITCODE -ne 0) {
@@ -91,6 +123,58 @@ function Invoke-WinappJson([string[]]$Arguments) {
 
 function Get-SandboxSnapshot {
     return Invoke-WinappJson @('target', 'snapshot', 'sandbox', '--json')
+}
+
+function Get-SandboxSnapshotRaw {
+    $text = (& winapp target snapshot sandbox --json 2>$null | Out-String).Trim()
+    if ($LASTEXITCODE -eq 0 -and $text) {
+        try { return @{ ok = $true; snapshot = ($text | ConvertFrom-Json); errorCode = ''; errorText = '' } } catch {}
+    }
+    $code = ''
+    try {
+        $parsed = $text | ConvertFrom-Json
+        $err = Get-OptionalProperty $parsed 'error'
+        if ($err) { $code = [string](Get-OptionalProperty $err 'code') }
+    } catch {}
+    return @{ ok = $false; snapshot = $null; errorCode = $code; errorText = $text }
+}
+
+function Invoke-Preflight {
+    Add-LoopbackNoProxy
+    $missing = @(Get-MissingMsvcFiles)
+    if ($missing.Count -gt 0) {
+        Write-Host "FAIL: 宿主 $(Get-MsvcDir) 缺少 MSVC 运行库：$($missing -join ', ')"
+        exit 1
+    }
+    Write-Host "MSVC=ok dir=$(Get-MsvcDir) files=$($MsvcRuntimeFiles -join ',')"
+    Write-Host "NO_PROXY=$env:NO_PROXY"
+
+    $raw = Get-SandboxSnapshotRaw
+    if (-not $raw.ok) {
+        if ($raw.errorCode -eq 'sandbox_target_stale' -or $raw.errorText -match 'sandbox_target_stale') {
+            Write-Host 'PREFLIGHT=sandbox-not-started'
+            Write-Host 'HINT: Sandbox 尚未启动；launch 的 winapp run --on sandbox 会启动并连接它，不要把 snapshot 失败当作通道损坏，也不要自动启停 Sandbox。'
+            exit 2
+        }
+        Write-Host "FAIL: winapp sandbox 通道不可用（errorCode=$($raw.errorCode)）。"
+        Write-Host "DETAIL: $($raw.errorText)"
+        Write-Host 'HINT: 本脚本启动时已合并 NO_PROXY=localhost,127.0.0.1,::1；仍失败先确认 HTTP_PROXY/HTTPS_PROXY 与 Sandbox 服务状态，不要重启主机或自动停掉 Sandbox。'
+        exit 1
+    }
+    $snap = $raw.snapshot
+    $desktop = Get-OptionalProperty $snap 'desktop'
+    $inputReady = Get-OptionalProperty $desktop 'effectiveInputReady'
+    $captureReady = Get-OptionalProperty $desktop 'effectiveCaptureReady'
+    if ($snap.running -and $snap.attached) {
+        Write-Host 'PREFLIGHT=sandbox-ready'
+        Write-Host "RUNNING=$($snap.running) ATTACHED=$($snap.attached) INPUT_READY=$inputReady CAPTURE_READY=$captureReady"
+        Write-Host "WORKROOT=$($snap.workRoot)"
+        exit 0
+    }
+    Write-Host 'PREFLIGHT=sandbox-not-started'
+    Write-Host "RUNNING=$($snap.running) ATTACHED=$($snap.attached)"
+    Write-Host 'HINT: 通道正常但 Sandbox 未运行/未连接；用 launch 启动，不要直接调用裸 winapp target snapshot 判断状态。'
+    exit 2
 }
 
 function Assert-SandboxAttached($Snapshot, [string]$Context) {
@@ -252,13 +336,10 @@ function Invoke-Launch {
 
     New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
     Sync-File -Source $exeFull -Dest (Join-Path $StageDir 'myhomo.exe')
-    foreach ($dllName in 'vcruntime140.dll', 'vcruntime140_1.dll') {
-        $dllSrc = Join-Path $env:SystemRoot "System32\$dllName"
-        if (Test-Path -LiteralPath $dllSrc -PathType Leaf) {
-            Sync-File -Source $dllSrc -Dest (Join-Path $StageDir $dllName)
-        } elseif ($dllName -eq 'vcruntime140.dll') {
-            Fail "宿主 %SystemRoot%\System32 缺少 $dllName；Sandbox 镜像不带 MSVC 运行库，无法启动这个 debug 构建。"
-        }
+    Sync-MsvcRuntimeFiles $StageDir
+    $stageBin = Join-Path $StageDir 'bin'
+    if (Test-Path -LiteralPath $stageBin -PathType Container) {
+        Sync-MsvcRuntimeFiles $stageBin
     }
     if (-not (Test-Path -LiteralPath (Join-Path $StageDir 'Package.appxmanifest') -PathType Leaf)) {
         Push-Location $StageDir
@@ -286,8 +367,11 @@ function Invoke-Launch {
 
     Invoke-Winapp @('target', 'push', 'sandbox', $FixturesSource, "verify-myhomo/$runId/fixtures", '--json') | Out-Null
     Invoke-Winapp @('target', 'push', 'sandbox', $seedDir, "verify-myhomo/$runId/seed/myhomo", '--json') | Out-Null
+    foreach ($dllName in $MsvcRuntimeFiles) {
+        Invoke-Winapp @('target', 'push', 'sandbox', (Join-Path $StageDir $dllName), "verify-myhomo/$runId/dll/$dllName", '--json') | Out-Null
+    }
     $prep = Invoke-GuestHelper $guestRunDir $runId @(
-        '-Action', 'prepare', '-SeedFile', '.\seed\myhomo\settings.json'
+        '-Action', 'prepare', '-SeedFile', '.\seed\myhomo\settings.json', '-DllDir', '.\dll'
     )
 
     $startedAt = (Get-Date).ToString('o')
@@ -553,6 +637,10 @@ try {
         'doctor'  { Invoke-Doctor }
         'stop'    { Invoke-Stop }
         'capture' { Invoke-Capture }
+        'preflight' { Invoke-Preflight }
+        'fixture' { Invoke-Fixture }
+        'drive' { Invoke-Drive }
+        'seal' { Invoke-Seal }
     }
 } catch {
     Fail $_.Exception.Message

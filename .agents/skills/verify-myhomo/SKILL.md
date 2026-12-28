@@ -30,9 +30,13 @@ for driving the UI.
   running Sandbox and never stops it. Run one active myhomo verification at a
   time; `launch` refuses while another `myhomo` process is running in the guest.
 - winapp's Sandbox channel is local loopback gRPC. If `HTTP_PROXY` or
-  `HTTPS_PROXY` is set on the host, include `localhost,127.0.0.1,::1` in
-  `NO_PROXY` before invoking `winapp`. The script merges those entries itself;
-  do the same in shells that call `winapp ui` directly.
+  `HTTPS_PROXY` is set on the host, a bare `winapp target snapshot sandbox`
+  fails with `sandbox_start_failed` even though the Sandbox itself is fine.
+  Never diagnose the channel with a bare snapshot: run
+  `verify-myhomo.ps1 preflight` first (exit 0 = ready, 2 = not started yet,
+  where `sandbox_target_stale` simply means launch has not started it).
+  The script merges `localhost,127.0.0.1,::1` into `NO_PROXY` for every
+  subcommand; shells that call `winapp ui` directly must do the same merge.
 - Builds remain on the host. Do not treat Windows Sandbox as build isolation.
 
 ## Launch
@@ -49,9 +53,15 @@ The helper:
    when `target\debug\myhomo.exe` is fresh for the current source; a custom
    `-Exe` skips the build).
 2. Stages a loose-layout package under `target\verify-sandbox\stage`:
-   `myhomo.exe`, `vcruntime140.dll`/`vcruntime140_1.dll` copied from the host's
-   `System32` (the Sandbox image does not ship the MSVC runtime), and a
-   generated `Package.appxmanifest` when missing.
+   `myhomo.exe` plus the full MSVC set (`vcruntime140.dll`,
+   `vcruntime140_1.dll`, `msvcp140.dll`, `msvcp140_1.dll`) copied from the
+   host's `System32` (the Sandbox image does not ship the MSVC runtime) into
+   the stage root and `stage\bin\`. The same four DLLs are pushed to the
+   guest run dir and copied by guest `prepare` into guest
+   `%APPDATA%\myhomo\bin\`, beside the embedded Concord the app extracts
+   there — `msvcp140*` beside `myhomo.exe` alone is not enough for the
+   settings-save validation path. A generated `Package.appxmanifest` when
+   missing.
 3. Runs `winapp run <stage> --on sandbox --no-launch --json` to reuse or start
    the Sandbox and deploy the package, then reads the guest `workRoot`. It
    pushes the guest helper, settings seed, and `.agents/skills/verify-myhomo/fixtures/`
@@ -317,9 +327,12 @@ The maintained verification map is `features/README.md`:
 - The Sandbox is one shared environment: one user, desktop, appdata, and
   network share. Parallel myhomo verification runs are unsupported. The guest
   `%APPDATA%\myhomo` is scratch; another running `myhomo` blocks launch.
-- The unpacked MSVC debug build needs `vcruntime140.dll` in the guest; launch
-  copies it from the host's `System32`. If the host lacks it, launch fails with
-  a clear message instead of trying to install anything in the guest.
+- The unpacked MSVC debug build needs the full VC runtime set
+  (`vcruntime140*` and `msvcp140*`) in the guest; launch stages all four
+  files from the host's `System32` beside the executable, in `stage\bin\`,
+  and in the guest appdata `bin\` next to Concord. If the host lacks any of
+  them, `preflight`/`launch` fails naming the file instead of trying to
+  install anything in the guest.
 - `launch` disables automatic kernel start, update checks, tray-on-close,
   global hotkeys, system proxy, TUN, and startup registration. Journeys that
   need a running kernel must first satisfy the kernel-specific preconditions in

@@ -545,6 +545,8 @@ pub struct Core {
     tun: Mutex<TunRuntime>,
     /// 连接页自动轮询 `/connections` 的间隔（毫秒）；0 表示暂停自动轮询。
     conns_interval_ms: AtomicU64,
+    /// 窗口隐藏（托盘/最小化）时置位：连接与目录取数暂停，恢复显示立即补取。
+    fetch_suppressed: AtomicBool,
     pub pid: AtomicU32,
 }
 
@@ -561,6 +563,7 @@ impl Core {
             use_helper: AtomicBool::new(false),
             tun: Mutex::new(TunRuntime::default()),
             conns_interval_ms: AtomicU64::new(1500),
+            fetch_suppressed: AtomicBool::new(false),
             pid: AtomicU32::new(0),
         });
         if let Ok(mut slot) = GLOBAL_CORE.lock() {
@@ -770,6 +773,10 @@ impl Core {
     /// 调整连接轮询间隔；已有监控线程会在下一个检查点按新间隔生效。
     pub fn set_conns_interval_ms(&self, millis: u64) {
         self.conns_interval_ms.store(millis, Ordering::Relaxed);
+    }
+
+    pub fn set_fetch_suppressed(&self, suppressed: bool) {
+        self.fetch_suppressed.store(suppressed, Ordering::SeqCst);
     }
 
     pub fn start(self: &Arc<Self>, settings: Settings, profile: Option<Profile>) {
@@ -1154,6 +1161,11 @@ fn spawn_monitor(core: Arc<Core>, session: SessionToken, api: Api) {
     std::thread::spawn(move || {
         let mut last: Option<Instant> = None;
         while core.session.is_active(session) {
+            if core.fetch_suppressed.load(Ordering::SeqCst) {
+                last = None;
+                std::thread::sleep(Duration::from_millis(500));
+                continue;
+            }
             let interval = core.conns_interval_ms.load(Ordering::Relaxed);
             let due = match last {
                 Some(at) => interval > 0 && at.elapsed() >= Duration::from_millis(interval),
@@ -1183,6 +1195,9 @@ fn spawn_catalog_monitor(core: Arc<Core>, session: SessionToken, api: Api) {
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(250));
+            }
+            if core.fetch_suppressed.load(Ordering::SeqCst) {
+                continue;
             }
             if let Ok(proxies) = api.proxies() {
                 if !core.session.is_active(session) {

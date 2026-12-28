@@ -512,11 +512,10 @@ pub fn load_usage(data_dir: &Path) -> TrafficUsage {
     usage
 }
 
-pub fn save_usage(data_dir: &Path, usage: &TrafficUsage) -> Result<(), String> {
+pub fn save_usage(data_dir: &Path, usage: &mut TrafficUsage) -> Result<(), String> {
     fs::create_dir_all(data_dir).map_err(|error| format!("创建数据目录失败：{error}"))?;
-    let mut current = usage.clone();
-    current.version = USAGE_SCHEMA_VERSION;
-    let text = serde_json::to_string(&current)
+    usage.version = USAGE_SCHEMA_VERSION;
+    let text = serde_json::to_string(&*usage)
         .map_err(|error| format!("序列化流量统计失败：{error}"))?;
     fs::write(data_dir.join("usage.json"), text)
         .map_err(|error| format!("写入流量统计失败：{error}"))
@@ -1495,7 +1494,7 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        save_usage(&dir, &usage).unwrap();
+        save_usage(&dir, &mut usage).unwrap();
         let saved = fs::read_to_string(dir.join("usage.json")).unwrap();
         assert!(saved.contains(&format!("\"version\":{USAGE_SCHEMA_VERSION}")));
         let reloaded = load_usage(&dir);

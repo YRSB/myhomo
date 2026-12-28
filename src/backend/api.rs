@@ -161,7 +161,7 @@ pub struct ProxyProvidersResp {
     pub providers: HashMap<String, ProxyProvider>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
 #[serde(default)]
 pub struct ConnMetadata {
     pub network: String,
@@ -215,7 +215,7 @@ where
     })
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
 #[serde(default)]
 pub struct Connection {
     #[serde(default, deserialize_with = "string_or_number")]
@@ -230,7 +230,7 @@ pub struct Connection {
     pub metadata: ConnMetadata,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
 #[serde(default)]
 pub struct Connections {
     #[serde(rename = "downloadTotal")]

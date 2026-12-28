@@ -539,6 +539,8 @@ pub struct Myhomo {
     pub(crate) kernel_running: bool,
     /// Between a start asked for and the kernel answering, or failing to.
     pub(crate) kernel_starting: bool,
+    /// 窗口当前不可见（托盘隐藏或最小化）；驱动内核取数降频。
+    pub(crate) window_hidden: bool,
     pub(crate) kernel_version: String,
     pub(crate) kernel_message: Option<String>,
     pub(crate) kernel_pid: u32,
@@ -1039,6 +1041,7 @@ impl Myhomo {
             runtime_error: None,
             kernel_running: false,
             kernel_starting: false,
+            window_hidden: false,
             kernel_version: String::new(),
             kernel_message: None,
             kernel_pid: 0,
@@ -1143,7 +1146,13 @@ impl Myhomo {
             while let Ok(event) = tray_events.recv().await {
                 match event {
                     crate::backend::tray::TrayEvent::Show => {
-                        let _ = cx.update(|window, _| crate::backend::tray::show_window(window));
+                        let _ = cx.update(|window, app| {
+                            crate::backend::tray::show_window(window);
+                            let _ = this.update(app, |this, _| {
+                                this.window_hidden = false;
+                                this.core.set_fetch_suppressed(false);
+                            });
+                        });
                     }
                     crate::backend::tray::TrayEvent::Quit => {
                         let _ = cx.update(|window, app| {
@@ -1180,6 +1189,8 @@ impl Myhomo {
             && crate::backend::tray::can_hide_to_tray()
         {
             crate::backend::tray::hide_window(window);
+            this.window_hidden = true;
+            this.core.set_fetch_suppressed(true);
         }
 
         let hotkey_events = hotkeys::start(
@@ -1451,7 +1462,12 @@ impl Myhomo {
         cx: &mut Context<Self>,
         save_now: bool,
     ) {
-        if !window.is_visible() || window_is_minimized(window) {
+        let hidden = !window.is_visible() || window_is_minimized(window);
+        if hidden != self.window_hidden {
+            self.window_hidden = hidden;
+            self.core.set_fetch_suppressed(hidden);
+        }
+        if hidden {
             return;
         }
         let (bounds, maximized) = match window.window_bounds() {
@@ -3629,7 +3645,7 @@ impl Myhomo {
         self.usage
             .prune(usage::MAX_USAGE_DAYS, usage::MAX_USAGE_ENTRIES);
         self.usage_saved_at = Instant::now();
-        match save_usage(&self.core.data_dir, &self.usage) {
+        match save_usage(&self.core.data_dir, &mut self.usage) {
             Ok(()) => self.usage_dirty = false,
             Err(error) => self.show_snackbar(format!("保存流量统计失败：{error}")),
         }
@@ -3637,7 +3653,7 @@ impl Myhomo {
 
     pub(crate) fn clear_usage(&mut self, cx: &mut Context<Self>) {
         let old = std::mem::take(&mut self.usage);
-        match save_usage(&self.core.data_dir, &self.usage) {
+        match save_usage(&self.core.data_dir, &mut self.usage) {
             Ok(()) => {
                 self.usage_dirty = false;
                 self.usage_saved_at = Instant::now();
@@ -4466,21 +4482,48 @@ impl Myhomo {
                 }
             }
             CoreEvent::Connections(mut conns) => {
-                let usage_changed = self.record_traffic_usage(&conns);
-                self.measure_traffic(&conns);
-                self.measure_conn_speeds(&conns);
-                conns.connections.sort_by(|a, b| b.start.cmp(&a.start));
-                self.conns = conns;
-                self.conns_revision = self.conns_revision.wrapping_add(1);
-                if self
-                    .conns_detail_id
-                    .as_ref()
-                    .is_some_and(|id| !self.conns.connections.iter().any(|c| &c.id == id))
-                {
-                    self.conns_detail_id = None;
+                let unchanged = conns == self.conns;
+                if self.window_hidden {
+                    if !unchanged {
+                        self.record_traffic_usage(&conns);
+                    } else if self.usage_dirty
+                        && self.usage_saved_at.elapsed() >= USAGE_FLUSH_INTERVAL
+                    {
+                        self.flush_usage();
+                    }
+                    notify = false;
+                } else if unchanged {
+                    if self.usage_dirty
+                        && self.usage_saved_at.elapsed() >= USAGE_FLUSH_INTERVAL
+                    {
+                        self.flush_usage();
+                    }
+                    self.measure_traffic(&conns);
+                    self.measure_conn_speeds(&conns);
+                    if self.rate_down < 1.0 && self.rate_up < 1.0 {
+                        notify = false;
+                    } else {
+                        self.conns = conns;
+                        self.conns_revision = self.conns_revision.wrapping_add(1);
+                        notify = matches!(self.page, "home" | "connections");
+                    }
+                } else {
+                    let usage_changed = self.record_traffic_usage(&conns);
+                    self.measure_traffic(&conns);
+                    self.measure_conn_speeds(&conns);
+                    conns.connections.sort_by(|a, b| b.start.cmp(&a.start));
+                    self.conns = conns;
+                    self.conns_revision = self.conns_revision.wrapping_add(1);
+                    if self
+                        .conns_detail_id
+                        .as_ref()
+                        .is_some_and(|id| !self.conns.connections.iter().any(|c| &c.id == id))
+                    {
+                        self.conns_detail_id = None;
+                    }
+                    notify = matches!(self.page, "home" | "connections")
+                        || (self.page == "usage" && usage_changed);
                 }
-                notify = matches!(self.page, "home" | "connections")
-                    || (self.page == "usage" && usage_changed);
             }
             CoreEvent::Log(entry) => {
                 if self.log_paused {
@@ -5755,7 +5798,13 @@ fn close_request(view: &WeakEntity<Myhomo>, window: &mut Window, cx: &mut App) -
             this.remember_window_bounds(window, cx, true);
             this.persist_settings();
             this.flush_usage();
-            this.settings.close_to_tray && crate::backend::tray::can_hide_to_tray()
+            let hide =
+                this.settings.close_to_tray && crate::backend::tray::can_hide_to_tray();
+            if hide {
+                this.window_hidden = true;
+                this.core.set_fetch_suppressed(true);
+            }
+            hide
         })
         .unwrap_or(false);
     if hide {
@@ -5769,6 +5818,11 @@ fn close_request(view: &WeakEntity<Myhomo>, window: &mut Window, cx: &mut App) -
 
 impl Render for Myhomo {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let hidden = !window.is_visible() || window_is_minimized(window);
+        if hidden != self.window_hidden {
+            self.window_hidden = hidden;
+            self.core.set_fetch_suppressed(hidden);
+        }
         let viewport = window.viewport_size();
         self.width = f32::from(viewport.width)
             - RAIL_WIDTH

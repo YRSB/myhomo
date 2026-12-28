@@ -273,6 +273,12 @@ Proof standards:
   Helper conflict, guest-only fixture server absent), report it with the
   attempted command and unmet precondition. Never report a skipped path as
   verified through another path.
+- `verify-myhomo.ps1 seal -RunDir <runDir>` writes `<runDir>\proof.json`
+  (artifact inventory, counts, `inputMode` from capabilities) and requires
+  at least one screenshot, one `*.uia.json`, and one non-UIA capture JSON in
+  `artifacts\`. It exits nonzero naming what is missing. `stop` runs the
+  same assessment non-fatally and records `proofComplete`/`proofMissing` in
+  `run.json`; never report a run with `proofComplete=false` as verified.
 - Do not delete or overwrite proof artifacts during cleanup.
 
 ## Cleanup
@@ -318,7 +324,13 @@ the registration gone. The guest work directory
 ## Helper scripts
 
 `.agents/skills/verify-myhomo/scripts/verify-myhomo.ps1` is the host helper with
-four subcommands: `launch`, `doctor`, `stop`, and
+eight subcommands: `preflight` (proxy-merged Sandbox channel + MSVC
+prerequisites, exit 0 ready / 2 not-started / 1 channel failure), `launch`,
+`doctor` (writes `capabilities.json`), `drive` (unique-selector UIA actions
+with recorded mode), `fixture -RunDir <runDir> -FixtureFile <name>
+[-FixturePort 38912]` (starts the loopback fixture server inside the guest
+and self-checks it; the URL is guest-loopback only), `seal` (proof
+completeness, see Evidence), `stop`, and
 `capture -RunDir <runDir> [-File settings.json] [-Out <name>]`. Launch
 parameters are `-RunDir <path>`, `-Exe <path>`, `-SkipBuild`, and `-SeedTun`. A
 valid local-import fixture is at `fixtures/sample-local.yaml`; launch pushes the

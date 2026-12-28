@@ -99,6 +99,12 @@ feature file as the recipe.
 - File/mutation proof includes a read-only second view of the stored value
   (for example `profiles.json` plus `profiles/<id>.yaml`), both captured from
   the guest.
+- Finish with `verify-myhomo.ps1 seal -RunDir <runDir>`: it writes
+  `proof.json` and requires screenshot + `*.uia.json` + capture JSON in
+  `artifacts\`, exiting nonzero naming anything missing. `stop` records
+  `proofComplete` in `run.json`; a run with `proofComplete=false` (e.g. a
+  lone data file or screenshots only) is not verified, whatever its
+  screenshots show.
 - Record the feature ID and entry point used with every artifact.
 - Report an unreachable path with the attempted command and the unmet
   precondition.

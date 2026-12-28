@@ -605,10 +605,116 @@ function Invoke-Doctor {
         foreach ($f in $failures) { Write-Host "FAIL: $f" }
         exit 1
     }
-    Write-Host "DOCTOR OK: myhomo guest PID=$($meta.pid) run=$runFull"
+    Write-Host "DOCTOR OK: myhomo guest PID=$($meta.pid) run=$runFull inputMode=$inputMode"
     Write-Host "EXE=$($meta.exe) ($($meta.exeSha256.Substring(0,12)))"
     Write-Host "GUEST_APPDATA=$($meta.guestAppdata) (sandbox scratch)"
     Write-Host "GUEST_FIXTURES=$($meta.guestFixtures)"
+    exit 0
+}
+
+function Get-ProofAssessment([string]$ArtifactsDir) {
+    $files = @()
+    if ($ArtifactsDir -and (Test-Path -LiteralPath $ArtifactsDir -PathType Container)) {
+        $files = @(Get-ChildItem -LiteralPath $ArtifactsDir -Recurse -File)
+    }
+    $shots = @($files | Where-Object { $_.Extension -ieq '.png' })
+    $uias = @($files | Where-Object { $_.Name -like '*.uia.json' })
+    $captures = @($files | Where-Object { $_.Extension -ieq '.json' -and $_.Name -notlike '*.uia.json' })
+    $dataFiles = @($files | Where-Object { $_.Extension -ieq '.dat' -or $_.Extension -ieq '.metadb' -or $_.Extension -ieq '.yaml' -or $_.Extension -ieq '.yml' })
+    $missing = @()
+    if ($shots.Count -eq 0) { $missing += 'screenshot (*.png)' }
+    if ($uias.Count -eq 0) { $missing += 'uia snapshot (*.uia.json)' }
+    if ($captures.Count -eq 0) { $missing += 'guest capture json (settings/profiles 的 capture 副本，非 .uia.json)' }
+    $shotBases = @($shots | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_.Name) })
+    $unpaired = @($uias | Where-Object {
+        $base = $_.Name -replace '\.uia\.json$', ''
+        $shotBases -notcontains $base
+    } | ForEach-Object { $_.Name })
+    $rootLen = if ($ArtifactsDir) { ([IO.Path]::GetFullPath($ArtifactsDir).TrimEnd('\') + '\').Length } else { 0 }
+    $relFiles = @()
+    if ($rootLen -gt 0) {
+        $relFiles = @($files | ForEach-Object {
+            $full = [IO.Path]::GetFullPath($_.FullName)
+            if ($full.Length -ge $rootLen) { $full.Substring($rootLen) -replace '\\', '/' } else { $_.Name }
+        })
+    }
+    return [ordered]@{
+        screenshots    = $shots.Count
+        uiaSnapshots   = $uias.Count
+        captureJson    = $captures.Count
+        dataFiles      = $dataFiles.Count
+        missing        = @($missing)
+        proofComplete  = ($missing.Count -eq 0)
+        unpairedUia    = @($unpaired)
+        files          = @($relFiles)
+    }
+}
+
+function Write-ProofFile([string]$RunFull, [string]$ArtifactsDir, $Assessment) {
+    $inputMode = $null
+    $capPath = Join-Path $RunFull 'capabilities.json'
+    if (Test-Path -LiteralPath $capPath -PathType Leaf) {
+        try { $inputMode = [string](Get-OptionalProperty ((Get-Content -LiteralPath $capPath -Raw | ConvertFrom-Json)) 'inputMode') } catch { $inputMode = $null }
+    }
+    $proof = [ordered]@{
+        generatedAt   = (Get-Date).ToString('o')
+        runDir        = $RunFull
+        artifacts     = $ArtifactsDir
+        inputMode     = $inputMode
+        screenshots   = $Assessment.screenshots
+        uiaSnapshots  = $Assessment.uiaSnapshots
+        captureJson   = $Assessment.captureJson
+        dataFiles     = $Assessment.dataFiles
+        missing       = @($Assessment.missing)
+        proofComplete = [bool]$Assessment.proofComplete
+        unpairedUia   = @($Assessment.unpairedUia)
+        files         = @($Assessment.files)
+    }
+    $proofPath = Join-Path $RunFull 'proof.json'
+    $proof | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $proofPath -Encoding utf8
+    return $proof
+}
+
+function Get-RunMetaForSeal([string]$Dir) {
+    $fullDir = [IO.Path]::GetFullPath($Dir).TrimEnd('\')
+    $metaPath = Join-Path $fullDir 'run.json'
+    if (-not (Test-Path -LiteralPath $metaPath)) {
+        Fail "缺少运行元数据：$metaPath。seal 需要 launch 生成的 run 目录。"
+    }
+    $meta = Get-Content -LiteralPath $metaPath -Raw | ConvertFrom-Json
+    if ((Get-OptionalProperty $meta 'tool') -ne 'myhomo-verify') {
+        Fail "不是 verify-myhomo 运行目录：$metaPath"
+    }
+    $version = Get-OptionalProperty $meta 'version'
+    if ($version -ne 1 -and $version -ne 2) {
+        Fail "不支持的 run.json version=$version：$metaPath"
+    }
+    $metaRunDir = [string](Get-OptionalProperty $meta 'runDir')
+    if ($metaRunDir -and ([IO.Path]::GetFullPath($metaRunDir).TrimEnd('\') -ne $fullDir)) {
+        Fail "运行元数据与目录不匹配：$metaPath"
+    }
+    $artifactsDir = [string](Get-OptionalProperty $meta 'artifacts')
+    if (-not $artifactsDir) { $artifactsDir = Join-Path $fullDir 'artifacts' }
+    return @{ meta = $meta; fullDir = $fullDir; artifactsDir = $artifactsDir }
+}
+
+function Invoke-Seal {
+    if (-not $RunDir) { Fail 'seal 需要 -RunDir <runDir>。' }
+    $ctx = Get-RunMetaForSeal $RunDir
+    $assessment = Get-ProofAssessment $ctx.artifactsDir
+    $proof = Write-ProofFile $ctx.fullDir $ctx.artifactsDir $assessment
+    $meta = $ctx.meta
+    $meta | Add-Member -NotePropertyName proofComplete -NotePropertyValue ([bool]$proof.proofComplete) -Force
+    $meta | Add-Member -NotePropertyName proofMissing -NotePropertyValue @($proof.missing) -Force
+    $meta | Add-Member -NotePropertyName sealedAt -NotePropertyValue ((Get-Date).ToString('o')) -Force
+    $meta | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $ctx.fullDir 'run.json') -Encoding utf8
+    Write-Host "PROOF=$($ctx.fullDir)\proof.json"
+    Write-Host "SEAL proofComplete=$($proof.proofComplete) screenshots=$($proof.screenshots) uia=$($proof.uiaSnapshots) captureJson=$($proof.captureJson) inputMode=$($proof.inputMode)"
+    if (-not $proof.proofComplete) {
+        Write-Host "FAIL: 证明不完整，缺失：$($proof.missing -join '; ')。不要把该 run 报为已验证。"
+        exit 1
+    }
+    Write-Host 'SEAL OK: 截图/UIA/capture 三类证据齐备。'
     exit 0
 }
 
@@ -663,6 +769,21 @@ function Invoke-Stop {
     $meta | Add-Member -NotePropertyName childWarnings -NotePropertyValue $warnings -Force
     $meta | Add-Member -NotePropertyName remainingMyhomoPids -NotePropertyValue $remaining -Force
     $meta | Add-Member -NotePropertyName guestAppdataCleaned -NotePropertyValue $appdataCleaned -Force
+    $proofComplete = $false
+    $proofMissing = @()
+    try {
+        $assessment = Get-ProofAssessment ([string]$meta.artifacts)
+        $proof = Write-ProofFile $runFull ([string]$meta.artifacts) $assessment
+        $proofComplete = [bool]$proof.proofComplete
+        $proofMissing = @($proof.missing)
+        if (-not $proofComplete) {
+            $warnings += "证明工件不完整（proofComplete=false），缺失：$($proofMissing -join '; ')。该 run 不得报为已验证；先用 seal 查看 proof.json。"
+        }
+    } catch {
+        $warnings += "proof 评估失败：$($_.Exception.Message)"
+    }
+    $meta | Add-Member -NotePropertyName proofComplete -NotePropertyValue $proofComplete -Force
+    $meta | Add-Member -NotePropertyName proofMissing -NotePropertyValue @($proofMissing) -Force
     $meta | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $runFull 'run.json') -Encoding utf8
 
     foreach ($w in $warnings) { Write-Host "WARN: $w" }

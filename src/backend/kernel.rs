@@ -20,6 +20,7 @@ use super::config::{
 };
 #[cfg(debug_assertions)]
 use super::build_info::EMBEDDED_KERNEL_FINGERPRINT;
+use super::geo::GeoKind;
 use super::helper;
 use super::update::UpdateInfo;
 
@@ -485,6 +486,11 @@ pub enum CoreEvent {
     /// 检查更新结束；失败时携带原因。
     UpdateChecked {
         result: Result<UpdateInfo, String>,
+    },
+    /// 地理数据文件更新结束；成功带新文件大小，失败带原因。
+    GeoFileUpdated {
+        kind: GeoKind,
+        result: Result<u64, String>,
     },
 }
 

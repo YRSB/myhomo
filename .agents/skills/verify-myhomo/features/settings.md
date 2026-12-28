@@ -22,6 +22,12 @@ live on their own panes.
 - `settings-kernel-startup` toggles 允许局域网连接 and the kernel options
   (日志等级, IPv6, 统一延迟, TCP 并发, 进程匹配模式) on the 内核 pane; the
   出站接口模式/出站接口名 row with its own 保存 also lives there.
+- `settings-geo-data` manages the GeoIP, GeoSite and MMDB data files on the
+  内核 pane: last updated time and file size per file, an edit pencil (opens
+  a dialog to set the download address; the address is never shown on the
+  row) beside independent per-file 更新 buttons, one global 自动更新 switch
+  row, and an 自动更新间隔 in hours below it (read-only preview with an edit
+  pencil, never a permanently mounted input).
 - `settings-startup` toggles 启动应用时自动启动内核, 开机自启动, 静默启动
   and 关闭按钮最小化到托盘 on the 启动与窗口 pane.
 - `settings-network` shows 测速 (测速链接, 延迟测试超时) and 订阅与请求
@@ -120,6 +126,25 @@ Preconditions:
   启用全局快捷键 `[off]`, the action bindings and 恢复默认快捷键.
   `winapp ui click "关于更新与备份" --on sandbox -a $AppPid` shows 打开数据目录, 检查更新,
   启动时检查更新 `[off]`, 导出备份 and 导入备份.
+- **Manage 地理数据.** On the `内核` pane, scroll to the `地理数据` section:
+  each of `GeoIP`, `GeoSite` and `MMDB` shows its file name with either
+  `尚未下载` or `· <size> · 更新于 <ago>` — never the download address —
+  with an `编辑下载地址` pencil immediately left of an `更新` button at the
+  row's trailing edge; below the three rows sits one global `自动更新`
+  switch row and, under it, `自动更新间隔` as a read-only `<n> 小时` preview
+  with an edit pencil (no interval input exists until the pencil is clicked).
+  Capture `settings.json` before, click `更新` on a row (custom GPUI button:
+  `winapp ui click`, guest network required); success is silent (no
+  snackbar), so prove it by the row's refreshed `更新于` text plus
+  `capture -File geoip.dat` (or `GeoSite.dat` / `geoip.metadb`). Buttons are
+  independent: clicking one file's `更新` leaves the other rows clickable.
+  Click `编辑下载地址` to open the `<kind> 下载地址` dialog, `set-value`
+  its `下载地址` field, click `保存`; captured `settings.json` shows the new
+  `geo_data` url. In the dialog, `恢复默认` refills the default jsdelivr
+  meta-rules-dat address (persisted only after `保存`). Toggle the global
+  `自动更新` switch and, via `编辑自动更新间隔`, save a new interval;
+  captured `settings.json` shows `geo_data.auto_update` and
+  `geo_data.interval_hours` changed, with no per-file `auto_update` keys left.
 - **Start/stop the kernel (only after preconditions).** In the guest, confirm
   ports `38910`/`38911` are free (`winapp target exec sandbox -- netstat.exe -ano`
   has no listener on those ports) and that a Helper service, if present, is

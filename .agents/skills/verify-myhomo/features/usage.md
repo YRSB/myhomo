@@ -8,17 +8,23 @@ after the statistic was turned off, and while recording.
 
 ## Sub-features
 
-- `usage-open` opens `流量统计` with the hero total, range selector, trend card,
-  breakdown controls and export/clear/settings actions.
+- `usage-open` opens `流量统计` with the hero total, range selector, single
+  `总流量` trend line with byte-scale Y-axis ticks (`0`, midpoint, peak) and a
+  matching legend, breakdown controls and export/clear/settings actions.
 - `usage-chart-hover` highlights the hovered chart column, dims the other
   columns, and shows a rich tooltip with its label, download, upload and total
   without a show/hide delay; the same behavior applies to hourly, daily and
-  drilldown charts.
-- `usage-chart-select` clicks a main-chart bar to scope `流量明细` to that hour
-  or date; clicking another bar switches scope, clicking the same bar again or
-  `查看全部` restores the whole range. The selected bar stays emphasized and the
-  other bars remain dimmed after the pointer leaves; hover previews another bar
-  while over it. Hour scoping uses per-hour breakdowns (schema v3); older v2
+  drilldown charts. Columns with zero traffic stay connected on the baseline
+  and show `无流量`. For daily ranges that contain any data, every date in the
+  window is plotted, so leading or missing days sit on the baseline as zero; a
+  range with no data at all renders the page empty state instead of a chart.
+  Today columns after the current hour break the line and show `暂无记录`.
+- `usage-chart-select` clicks a main-chart column in the line chart to scope
+  `流量明细` to that hour or date; clicking another column switches scope,
+  clicking the same column again or `查看全部` restores the whole range. The
+  selected column stays emphasized and the other data stays dimmed after the
+  pointer leaves; hover previews another column while over it. Hour scoping
+  uses per-hour breakdowns (schema v3); older v2
   hours show `该时段暂无明细` instead of fake rows.
 - `usage-range` switches `今日` / `近 7 天` / `近 30 天`; the last 7/30 days also
   show `每日趋势` and `日均`, while `今日` compares `昨日同时段`.
@@ -28,7 +34,8 @@ after the statistic was turned off, and while recording.
 - `usage-sort` changes row order through the `排序` dropdown: `总流量`, `下载`,
   `上传`, `名称`.
 - `usage-drilldown` opens `「{name}」近 7 天` from a row's `趋势` button and
-  closes it with `取消选择`.
+  closes it with `取消选择`. The dialog pads content 24dp and renders the
+  total-traffic line with X-axis labels but without Y-axis tick labels.
 - `usage-expand` shows the first 12 rows by default; a residual `其余 N 项` row
   exposes `展开全部`.
 - `usage-compare` shows `较昨日同时段` / `较前 7 天` changes on the hero and a
@@ -53,7 +60,7 @@ after the statistic was turned off, and while recording.
   selector `统计范围` (`今日` default, `近 7 天`, `近 30 天`), trend card, and
   `流量明细` breakdown with `统计维度`, `搜索名称`, `排序`.
 - Each named breakdown row has a `趋势` button; the drilldown shows
-  `「{name}」近 7 天` with `近 7 天走势`, a 7-bar chart, total, peak and
+  `「{name}」近 7 天` with `近 7 天走势`, a 7-point line chart, total, peak and
   `取消选择`.
 - Settings → `流量统计` contains `记录流量统计` and
   `仅统计代理流量` switches.
@@ -102,18 +109,19 @@ Preconditions:
   `下载`, `上传`, `名称` or `总流量`. Observe row order and re-inspect
   the dropdown value; for `名称` rows are sorted case-insensitively. The menu
   closes on selection and also closes when navigating away.
-- **Filter by bar.** Click a nonzero bar in the main chart (use the column
-  bounds from `winapp ui inspect --json --depth 18 --on sandbox -a $AppPid` or a known screenshot
+- **Filter by column.** Click a nonzero column in the main line chart (use the
+  column bounds from `winapp ui inspect --json --depth 18 --on sandbox -a $AppPid` or a known screenshot
   point). Verify `已筛选：时段 HH:00` or `已筛选：日期 YYYY-MM-DD` and
   `查看全部` appear above the breakdown, and row amounts re-scope. Click
-  another bar: the label and rows switch. Click the same bar again: the filter
-  row disappears and full-range rows return. Switching range clears the bar
-  filter. Hover a bar and verify other bars fade and the tooltip appears after
-  a short dwell; moving off the chart removes the tooltip and restores bars.
+  another column: the label and rows switch. Click the same column again: the
+  filter row disappears and full-range rows return. Switching range clears the
+  filter. Hover a column and verify other data fades and the tooltip appears
+  after a short dwell; moving off the chart removes the tooltip and restores
+  the chart.
 - **Drilldown.** On a named row click its `趋势` button (locate the row's button
   by fresh slug from `winapp ui inspect --on sandbox -a $AppPid --interactive` when several
   rows share the label). Verify a section `「<name>」近 7 天` appears with
-  `近 7 天走势`, 7 bars, `合计 <bytes>` and `峰值 <MM-DD> · <bytes>` regardless
+  `近 7 天走势`, a 7-point line chart, `合计 <bytes>` and `峰值 <MM-DD> · <bytes>` regardless
   of the selected range. Click `取消选择` and verify the section disappears.
 - **Expand all.** With more than 12 named entries and the query empty, the list
   shows a residual row `其余 <n> 项` with `展开全部`. Click `展开全部`; the
@@ -151,7 +159,7 @@ Preconditions:
   selected range, the page shows the info banner
   `所选范围包含旧版数据：旧版按当时开关记录，未记录小时分布，也无法重新区分直连与代理。`
   In `今日`, legacy data with no hourly buckets shows
-  `该日数据来自旧版本，未记录小时分布。` instead of the bar chart.
+  `该日数据来自旧版本，未记录小时分布。` instead of the trend chart.
 - **Evidence.** Capture UIA inspect JSON + screenshot for each state, capture
   `usage.json` from guest appdata for clear/export proof, and capture/diff
   `settings.json` for `traffic_only_proxy` and `traffic_statistics`. Finish the
@@ -159,7 +167,7 @@ Preconditions:
 
 ## Gotchas
 
-- The seed starts with no traffic; populated states (trend bars, breakdown
+- The seed starts with no traffic; populated states (trend lines, breakdown
   rows, `趋势`, `展开全部`, `导出 CSV`, `清除数据`) require recorded data or a
   prepared guest `usage.json`. Do not fabricate UI proof from the empty
   state.

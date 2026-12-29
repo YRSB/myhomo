@@ -421,6 +421,28 @@ impl Myhomo {
                     .child(line(TypeRole::BodySmall, ColorRole::ON_SURFACE_VARIANT, process)),
             );
         }
+        if !refs.is_empty() {
+            let rest = self
+                .visible_connection_count()
+                .saturating_sub(refs.len().min(3));
+            card = card.child(div().flex_1());
+            card = card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(rem(4.))
+                    .when(rest > 0, |d| d.child(card_label(format!("其余 {rest} 个"))))
+                    .child(
+                        div()
+                            .ml_auto()
+                            .flex()
+                            .items_center()
+                            .gap(rem(2.))
+                            .child(card_label("查看全部"))
+                            .child(icon("chevron_right", 16., ColorRole::ON_SURFACE_VARIANT)),
+                    ),
+            );
+        }
         div()
             .id("home-top-connections-card")
             .flex()
@@ -481,7 +503,7 @@ impl Myhomo {
                                 div()
                                     .h_full()
                                     .w(relative((1. - frac) as f32))
-                                    .bg(color(ColorRole::TERTIARY)),
+                                    .bg(color(ColorRole::PRIMARY_CONTAINER)),
                             ),
                     );
                 }
@@ -514,7 +536,7 @@ impl Myhomo {
                                         div()
                                             .size(rem(8.))
                                             .rounded(rem(2.))
-                                            .bg(color(ColorRole::TERTIARY)),
+                                            .bg(color(ColorRole::PRIMARY_CONTAINER)),
                                     )
                                     .child(card_label(format!("界面 {}", bytes_text(mine)))),
                             )

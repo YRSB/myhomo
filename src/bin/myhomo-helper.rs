@@ -4,6 +4,8 @@
 pub mod build_info;
 #[path = "../backend/helper.rs"]
 pub mod helper;
+#[path = "../backend/win_util.rs"]
+pub mod win_util;
 
 fn main() {
     if let Some(code) = helper::try_run_cli() {

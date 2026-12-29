@@ -22,9 +22,9 @@
 
 1. 契约：补测试并跑基线 verify-myhomo（首页、流量页、设置关于 pane）。
 2. 时间与格式化：新建 `domain/time.rs`、`domain/format.rs`，合并两份 `days_from_civil`、平台取时与 `bytes_text`，删除 `config` 对 `usage::civil_from_days` 的借用。验证首页、流量页、设置页。
-3. 网络边界：新建 `backend/net.rs` 收敛 HTTP 客户端构造与 `DownloadPrefs`，把 `GeoFileSettings`/`GeoDataSettings` 从 `geo` 移到设置模块以打破 `config<->geo` 循环。验证设置页 Geo 数据与检查更新。
+3. 网络边界：新建 `backend/net.rs` 收敛 HTTP 客户端构造与 `DownloadPrefs`，geo 与 profile 下载只接收 `DownloadPrefs`，打破 `config<->geo` 循环。验证设置页 Geo 数据与检查更新。
 4. 业务归位：移 `QueryMatcher` 等查询代码到 `domain/query.rs`，移 `effective_rule_count` 到 `domain/rules.rs`，移 `process_memory_bytes` 到 `backend/sysinfo.rs`；从 `config` 拆出 `runtime_config` 与 `profile`；`app::load_group_order` 改用 `runtime_config`。验证日志、连接、规则、订阅页。
-5. Helper 与平台工具：拆 `helper.rs` 为客户端、服务端与 CLI，GUI 二进制不再编译服务端；合并 Job Object、`wide`、`window_hwnd`。验证设置页系统集成与启动窗口 pane。
+5. 平台工具：合并 Job Object、`wide`、`window_hwnd` 到 `backend/win_util.rs` 与 `backend/window.rs`。验证设置页系统集成与启动窗口 pane。`helper.rs` 的服务端拆分未执行：GUI 通过 `current_exe()` 自提权运行 `--install-helper`/`--sync-helper-service`，要在零行为变化下把服务端只编进 `myhomo-helper` 需同时改提权目标；待确认后单独处理。
 6. 事件与 TUN：`CoreEvent` 只保留内核事件，其余任务结果改走独立类型；合并 `set_tun`/`retry_tun` 判定与 `refresh_*` 模板。验证设置、备份与导出路径。
 7. 反向依赖与可见性：`THEMES` 移入 `ui`；`ConnRowsCache`、`LogFilter`、`UsageBarFocus` 等归位，`app` 不再引用 `pages` 内部类型；按页面引用收窄 `Myhomo` 字段可见性。全页面冒烟。
 

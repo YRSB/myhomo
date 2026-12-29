@@ -35,45 +35,6 @@ type JobHandle = std::os::windows::io::OwnedHandle;
 #[cfg(not(windows))]
 type JobHandle = ();
 
-/// 把子进程放进 KILL_ON_JOB_CLOSE 的 Job，使主程序无论正常退出还是崩溃/被强杀时，
-/// 系统都会随进程句柄关闭一并终止内核，避免遗留监听端口的孤儿 Concord。
-#[cfg(windows)]
-fn attach_kill_on_close_job(child: &Child) -> Option<JobHandle> {
-    use std::ffi::c_void;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject,
-    };
-
-    unsafe {
-        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-        if job.is_null() {
-            return None;
-        }
-        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        let configured = SetInformationJobObject(
-            job,
-            JobObjectExtendedLimitInformation,
-            (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast::<c_void>(),
-            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-        );
-        let assigned = AssignProcessToJobObject(job, child.as_raw_handle() as HANDLE);
-        if configured == 0 || assigned == 0 {
-            CloseHandle(job);
-            return None;
-        }
-        Some(OwnedHandle::from_raw_handle(job as _))
-    }
-}
-
-#[cfg(not(windows))]
-fn attach_kill_on_close_job(_child: &Child) -> Option<JobHandle> {
-    None
-}
 
 /// Linux 的 `PR_SET_PDEATHSIG` 绑定的是创建子进程的*线程*而不是整个进程：
 /// `run_start` 运行在短生命周期线程上，直接在其中 spawn 会让内核随该线程结束
@@ -914,7 +875,7 @@ impl Core {
         let child = spawn_result.map_err(|e| format!("启动 Concord 内核失败：{e}"))?;
         let pid = child.id();
         self.pid.store(pid, Ordering::SeqCst);
-        let job = attach_kill_on_close_job(&child);
+        let job = super::win_util::attach_kill_on_close_job(&child);
         if let Ok(mut slot) = self.kernel.lock() {
             *slot = Some(child);
         }

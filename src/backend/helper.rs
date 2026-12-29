@@ -77,11 +77,10 @@ pub fn status() -> Result<HelperStatus, String> {
 mod imp {
     use std::ffi::{OsStr, OsString};
     use std::fs::{self, OpenOptions};
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::os::windows::io::OwnedHandle;
     use std::os::windows::process::CommandExt;
     use std::path::{Component, Path, PathBuf};
     use std::process::{Child, Command, Stdio};
-    use std::ptr::null;
     use std::sync::{Arc, Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
@@ -89,6 +88,7 @@ mod imp {
     use super::super::build_info::{
         HELPER_EXE_FILENAME, HELPER_IDENTITY, bundled_kernel_size, kernel_sidecar_filename,
     };
+    use super::super::win_util::{attach_kill_on_close_job, wide};
     use windows_service::service::{
         Service, ServiceAccess, ServiceControlAccept, ServiceErrorControl, ServiceExitCode, ServiceInfo,
         ServiceStartType, ServiceState, ServiceStatus, ServiceType,
@@ -110,10 +110,6 @@ mod imp {
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FlushFileBuffers, ReadFile, WriteFile, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
     };
-    use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    };
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
         PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
@@ -134,10 +130,6 @@ mod imp {
     const ERROR_SERVICE_DOES_NOT_EXIST: u32 = 1060;
 
     static RUNTIME: OnceLock<Arc<HelperRuntime>> = OnceLock::new();
-
-    fn wide(value: &str) -> Vec<u16> {
-        value.encode_utf16().chain(std::iter::once(0)).collect()
-    }
 
     fn program_data_dir() -> PathBuf {
         PathBuf::from(std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into()))
@@ -348,30 +340,6 @@ mod imp {
             ));
         }
         Ok(strip_verbatim_prefix(canonical_data))
-    }
-
-    fn attach_kill_on_close_job(child: &Child) -> Option<OwnedHandle> {
-        use std::ffi::c_void;
-        unsafe {
-            let job = CreateJobObjectW(null(), null());
-            if job.is_null() {
-                return None;
-            }
-            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            let configured = SetInformationJobObject(
-                job,
-                JobObjectExtendedLimitInformation,
-                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast::<c_void>(),
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            );
-            let assigned = AssignProcessToJobObject(job, child.as_raw_handle() as HANDLE);
-            if configured == 0 || assigned == 0 {
-                CloseHandle(job);
-                return None;
-            }
-            Some(OwnedHandle::from_raw_handle(job as _))
-        }
     }
 
     /// Locates and validates the kernel sidecar placed by the installer.

@@ -1483,7 +1483,7 @@ impl Myhomo {
         cx: &mut Context<Self>,
         save_now: bool,
     ) {
-        let hidden = !window.is_visible() || window_is_minimized(window);
+        let hidden = !window.is_visible() || crate::backend::window::is_minimized(window);
         if hidden != self.window_hidden {
             self.window_hidden = hidden;
             self.core.set_fetch_suppressed(hidden);
@@ -2182,7 +2182,7 @@ impl Myhomo {
         // 系统对话框有自己的模态消息循环，跑在 GPUI 主线程上会重入事件
         // 循环并 panic；放到后台线程，选完后通过事件把路径带回 UI。
         self.local_browsing = true;
-        let owner = window_hwnd(window);
+        let owner = crate::backend::window::hwnd(window);
         let tx = self.core.events.clone();
         std::thread::spawn(move || {
             let path = file_dialog::pick_yaml_file(owner)
@@ -3708,7 +3708,7 @@ impl Myhomo {
         };
         let text = usage::export_csv(&self.usage, &dates, filter);
         self.usage_export_busy = true;
-        let owner = window_hwnd(window);
+        let owner = crate::backend::window::hwnd(window);
         let tx = self.core.events.clone();
         std::thread::spawn(move || {
             let name = format!("myhomo-usage-{today}.csv");
@@ -3801,7 +3801,7 @@ impl Myhomo {
             }
         };
         self.backup_export_busy = true;
-        let owner = window_hwnd(window);
+        let owner = crate::backend::window::hwnd(window);
         let tx = self.core.events.clone();
         std::thread::spawn(move || {
             let name = format!("myhomo-backup-{}.json", now_unix());
@@ -3840,7 +3840,7 @@ impl Myhomo {
             return;
         }
         self.backup_import_busy = true;
-        let owner = window_hwnd(window);
+        let owner = crate::backend::window::hwnd(window);
         let tx = self.core.events.clone();
         std::thread::spawn(move || {
             let Some(path) = file_dialog::pick_backup_file(owner) else {
@@ -3969,7 +3969,7 @@ impl Myhomo {
             .join("\r\n");
         text.push_str("\r\n");
         self.log_export_busy = true;
-        let owner = window_hwnd(window);
+        let owner = crate::backend::window::hwnd(window);
         let tx = self.core.events.clone();
         std::thread::spawn(move || {
             let name = format!("myhomo-log-{}.txt", now_unix());
@@ -6006,35 +6006,6 @@ pub(crate) fn pure_black_scheme(scheme: Scheme) -> Scheme {
         .with_role(ColorRole::SURFACE_CONTAINER_HIGHEST, Color::hex(0x1c1c1c))
 }
 
-#[cfg(windows)]
-fn window_hwnd(window: &Window) -> isize {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    match HasWindowHandle::window_handle(window)
-        .ok()
-        .map(|handle| handle.as_raw())
-    {
-        Some(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
-        _ => 0,
-    }
-}
-
-#[cfg(not(windows))]
-fn window_hwnd(_window: &Window) -> isize {
-    0
-}
-
-#[cfg(windows)]
-fn window_is_minimized(window: &Window) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::IsIconic;
-    let hwnd = window_hwnd(window);
-    hwnd != 0 && unsafe { IsIconic(hwnd as _) } != 0
-}
-
-#[cfg(not(windows))]
-fn window_is_minimized(_window: &Window) -> bool {
-    false
-}
-
 fn helper_label() -> &'static str {
     if cfg!(target_os = "linux") {
         "TUN 权限"
@@ -6094,7 +6065,7 @@ fn close_request(view: &WeakEntity<Myhomo>, window: &mut Window, cx: &mut App) -
 
 impl Render for Myhomo {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let hidden = !window.is_visible() || window_is_minimized(window);
+        let hidden = !window.is_visible() || crate::backend::window::is_minimized(window);
         if hidden != self.window_hidden {
             self.window_hidden = hidden;
             self.core.set_fetch_suppressed(hidden);

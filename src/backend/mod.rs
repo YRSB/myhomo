@@ -55,6 +55,8 @@ pub mod touch;
 pub mod tray;
 pub mod update;
 pub mod usage;
+pub mod win_util;
+pub mod window;
 
 pub fn shutdown() {
     kernel::stop_global();

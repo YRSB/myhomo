@@ -451,8 +451,10 @@ pub struct Core {
     tun: Mutex<TunRuntime>,
     /// 连接页自动轮询 `/connections` 的间隔（毫秒）；0 表示暂停自动轮询。
     conns_interval_ms: AtomicU64,
-    /// 窗口隐藏（托盘/最小化）时置位：连接与目录取数暂停，恢复显示立即补取。
+    /// 窗口隐藏（托盘/最小化）时置位：目录取数始终暂停；连接取数仅在流量统计关闭时暂停，恢复显示立即补取。
     fetch_suppressed: AtomicBool,
+    /// 镜像 `settings.traffic_statistics`：开启时隐藏窗口仍继续轮询 `/connections`，关闭时随隐藏暂停。
+    traffic_stats_enabled: AtomicBool,
     pub pid: AtomicU32,
 }
 
@@ -470,6 +472,7 @@ impl Core {
             tun: Mutex::new(TunRuntime::default()),
             conns_interval_ms: AtomicU64::new(1500),
             fetch_suppressed: AtomicBool::new(false),
+            traffic_stats_enabled: AtomicBool::new(false),
             pid: AtomicU32::new(0),
         });
         if let Ok(mut slot) = GLOBAL_CORE.lock() {
@@ -681,11 +684,18 @@ impl Core {
         self.conns_interval_ms.store(millis, Ordering::Relaxed);
     }
 
+    /// 镜像 `settings.traffic_statistics`，控制隐藏窗口时是否继续轮询连接。
+    pub fn set_traffic_stats_enabled(&self, enabled: bool) {
+        self.traffic_stats_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    /// 标记窗口隐藏（托盘/最小化）：目录取数始终暂停，连接取数仅在流量统计关闭时暂停。
     pub fn set_fetch_suppressed(&self, suppressed: bool) {
         self.fetch_suppressed.store(suppressed, Ordering::SeqCst);
     }
 
     pub fn start(self: &Arc<Self>, settings: Settings, profile: Option<Profile>) {
+        self.set_traffic_stats_enabled(settings.traffic_statistics);
         let session = self.session.begin();
         let core = self.clone();
         std::thread::spawn(move || core.run_start(session, settings, profile));
@@ -1067,7 +1077,9 @@ fn spawn_monitor(core: Arc<Core>, session: SessionToken, api: Api) {
     std::thread::spawn(move || {
         let mut last: Option<Instant> = None;
         while core.session.is_active(session) {
-            if core.fetch_suppressed.load(Ordering::SeqCst) {
+            if core.fetch_suppressed.load(Ordering::SeqCst)
+                && !core.traffic_stats_enabled.load(Ordering::Relaxed)
+            {
                 last = None;
                 std::thread::sleep(Duration::from_millis(500));
                 continue;

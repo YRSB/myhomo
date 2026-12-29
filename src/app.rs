@@ -3594,6 +3594,7 @@ impl Myhomo {
             return;
         }
         self.settings.traffic_statistics = on;
+        self.core.set_traffic_stats_enabled(on);
         self.persist_settings();
         if !on {
             self.flush_usage();

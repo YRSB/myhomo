@@ -1,12 +1,14 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use yaml_serde::{Mapping, Value};
 
 use super::hotkeys::HotkeyBinding;
+
+use crate::domain::time::{now_millis, now_unix};
 
 pub use super::build_info::{
     EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION, bundled_kernel_size, data_dir,
@@ -854,20 +856,6 @@ fn new_profile_id() -> String {
     format!("p{:x}", now_millis())
 }
 
-pub fn now_unix() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
-fn now_millis() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0)
-}
-
 fn deserialize_dns_override_keys<'de, D>(
     deserializer: D,
 ) -> Result<BTreeSet<DnsOverrideKey>, D::Error>
@@ -1032,118 +1020,6 @@ pub fn apply_backup(data_dir: &Path, backup: &BackupFile) -> Result<(), String> 
     Ok(())
 }
 
-pub fn ago_text(ts: u64) -> String {
-    let now = now_unix();
-    if ts == 0 || ts > now {
-        return "刚刚".into();
-    }
-    let delta = now - ts;
-    if delta < 60 {
-        "刚刚".into()
-    } else if delta < 3600 {
-        format!("{} 分钟前", delta / 60)
-    } else if delta < 86_400 {
-        format!("{} 小时前", delta / 3600)
-    } else {
-        format!("{} 天前", delta / 86_400)
-    }
-}
-
-/// RFC 3339 时间（内核给出的 `2026-12-19T08:01:02Z`，可带小数秒与时区）转为 Unix 秒。
-/// 无法解析，或时间早于 1970 年（如 Go 的零值时间）时返回 `None`。
-pub fn rfc3339_to_unix(text: &str) -> Option<u64> {
-    let bytes = text.as_bytes();
-    if bytes.len() < 20
-        || bytes[4] != b'-'
-        || bytes[7] != b'-'
-        || !matches!(bytes[10], b'T' | b't')
-        || bytes[13] != b':'
-        || bytes[16] != b':'
-    {
-        return None;
-    }
-    let (year, month, day) = (digits(text, 0, 4)?, digits(text, 5, 7)?, digits(text, 8, 10)?);
-    let (hour, minute, second) = (
-        digits(text, 11, 13)?,
-        digits(text, 14, 16)?,
-        digits(text, 17, 19)?,
-    );
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    let mut zone = &text[19..];
-    if let Some(rest) = zone.strip_prefix('.') {
-        let len = rest.bytes().take_while(u8::is_ascii_digit).count();
-        if len == 0 {
-            return None;
-        }
-        zone = &rest[len..];
-    }
-    let offset = match zone.as_bytes() {
-        [b'Z'] | [b'z'] => 0,
-        [sign @ (b'+' | b'-'), _, _, b':', _, _] => {
-            let sign = if *sign == b'+' { 1 } else { -1 };
-            sign * (digits(zone, 1, 3)? * 3600 + digits(zone, 4, 6)? * 60)
-        }
-        _ => return None,
-    };
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = if month > 2 { month - 3 } else { month + 9 };
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    u64::try_from(days * 86_400 + hour * 3600 + minute * 60 + second - offset).ok()
-}
-
-fn digits(text: &str, from: usize, to: usize) -> Option<i64> {
-    let part = text.get(from..to)?;
-    if !part.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    part.parse().ok()
-}
-
-/// A throughput in bytes per second, as "1.2 MB/s".
-pub fn format_speed(bytes_per_sec: f64) -> String {
-    format!("{}/s", format_amount(bytes_per_sec))
-}
-
-/// An amount of bytes split into its figure and unit, for a figure set large
-/// beside a small unit.
-pub fn split_bytes(bytes: u64) -> (String, &'static str) {
-    split_amount(bytes as f64)
-}
-
-/// A throughput split into its figure and unit ("MB/s").
-pub fn split_speed(bytes_per_sec: f64) -> (String, String) {
-    let (value, unit) = split_amount(bytes_per_sec);
-    (value, format!("{unit}/s"))
-}
-
-const BYTE_UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
-
-fn split_amount(bytes: f64) -> (String, &'static str) {
-    let mut value = bytes;
-    let mut unit = 0usize;
-    while value >= 1024.0 && unit < BYTE_UNITS.len() - 1 {
-        value /= 1024.0;
-        unit += 1;
-    }
-    let text = if unit == 0 {
-        format!("{value:.0}")
-    } else {
-        format!("{value:.1}")
-    };
-    (text, BYTE_UNITS[unit])
-}
-
-fn format_amount(bytes: f64) -> String {
-    let (value, unit) = split_amount(bytes);
-    format!("{value} {unit}")
-}
-
 fn http_client(settings: &Settings, timeout_secs: u64) -> Result<reqwest::blocking::Client, String> {
     let user_agent = settings.user_agent.trim();
     let user_agent = if user_agent.is_empty() {
@@ -1219,74 +1095,6 @@ pub fn fetch_provider_traffic(
         }
     }
     rows
-}
-
-/// 把到期 Unix 秒格式化为本地日期，如「2027 年 3 月 15 日」。
-pub fn expire_date_text(expire_unix: i64) -> String {
-    format_local_date(expire_unix + tz_offset_seconds())
-}
-
-fn format_local_date(local_unix: i64) -> String {
-    let (year, month, day) = super::usage::civil_from_days(local_unix.div_euclid(86_400));
-    format!("{year} 年 {month} 月 {day} 日")
-}
-
-/// 当前时区相对 UTC 的偏移秒数（按此刻计算）。
-fn tz_offset_seconds() -> i64 {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::SYSTEMTIME;
-        use windows_sys::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
-        fn to_unix(time: &SYSTEMTIME) -> i64 {
-            days_from_civil(time.wYear as i64, time.wMonth as u32, time.wDay as u32) * 86_400
-                + time.wHour as i64 * 3_600
-                + time.wMinute as i64 * 60
-                + time.wSecond as i64
-        }
-        let mut local: SYSTEMTIME = unsafe { std::mem::zeroed() };
-        let mut utc: SYSTEMTIME = unsafe { std::mem::zeroed() };
-        unsafe {
-            GetLocalTime(&mut local);
-            GetSystemTime(&mut utc);
-        }
-        if local.wYear == 0 || utc.wYear == 0 {
-            return 0;
-        }
-        return to_unix(&local) - to_unix(&utc);
-    }
-    #[cfg(target_os = "linux")]
-    {
-        fn to_unix(time: &libc::tm) -> i64 {
-            days_from_civil(time.tm_year as i64 + 1900, (time.tm_mon + 1) as u32, time.tm_mday as u32)
-                * 86_400
-                + time.tm_hour as i64 * 3_600
-                + time.tm_min as i64 * 60
-                + time.tm_sec as i64
-        }
-        let now = unsafe { libc::time(std::ptr::null_mut()) };
-        let mut local: libc::tm = unsafe { std::mem::zeroed() };
-        let mut utc: libc::tm = unsafe { std::mem::zeroed() };
-        if unsafe { libc::localtime_r(&now, &mut local) }.is_null()
-            || unsafe { libc::gmtime_r(&now, &mut utc) }.is_null()
-        {
-            return 0;
-        }
-        return to_unix(&local) - to_unix(&utc);
-    }
-    #[cfg(not(any(windows, target_os = "linux")))]
-    {
-        0
-    }
-}
-
-fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let yoe = year - era * 400;
-    let mp = if month > 2 { month - 3 } else { month + 9 } as i64;
-    let doy = (153 * mp + 2) / 5 + day as i64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
 }
 
 /// 下载 Concord 可加载的 YAML 订阅并写入 `<data_dir>/profiles/<id>.yaml`。
@@ -2624,47 +2432,6 @@ rules:
         );
         assert!(provider_urls("proxies: []").is_empty());
         assert!(provider_urls(":::").is_empty());
-    }
-
-    #[test]
-    fn local_date_formats_known_timestamps() {
-        assert_eq!(format_local_date(0), "1970 年 1 月 1 日");
-        assert_eq!(format_local_date(1_700_000_000), "2023 年 11 月 14 日");
-        assert_eq!(days_from_civil(1970, 1, 1), 0);
-        assert_eq!(days_from_civil(2023, 11, 14), 1_700_000_000 / 86_400);
-    }
-
-    #[test]
-    fn expire_date_text_formats_local_calendar_date() {
-        let text = expire_date_text(1_800_000_000);
-        assert!(text.starts_with("2027 年 1 月 1"), "{text}");
-        assert!(text.ends_with('日'), "{text}");
-    }
-
-    #[test]
-    fn byte_and_speed_formatting_contract() {
-        assert_eq!(split_bytes(0), ("0".to_string(), "B"));
-        assert_eq!(split_bytes(1023), ("1023".to_string(), "B"));
-        assert_eq!(split_bytes(1024), ("1.0".to_string(), "KB"));
-        assert_eq!(split_bytes(1536), ("1.5".to_string(), "KB"));
-        assert_eq!(split_bytes(3 * 1024u64.pow(4)), ("3.0".to_string(), "TB"));
-        assert_eq!(format_speed(1024.0), "1.0 KB/s");
-        assert_eq!(
-            split_speed(1_048_576.0),
-            ("1.0".to_string(), "MB/s".to_string())
-        );
-        assert_eq!(format_amount(0.0), "0 B");
-        assert_eq!(format_amount(1536.0), "1.5 KB");
-    }
-
-    #[test]
-    fn ago_text_reports_age_buckets() {
-        let now = now_unix();
-        assert_eq!(ago_text(0), "刚刚");
-        assert_eq!(ago_text(now + 3600), "刚刚");
-        assert_eq!(ago_text(now - 90), "1 分钟前");
-        assert_eq!(ago_text(now - 7_200), "2 小时前");
-        assert_eq!(ago_text(now - 3 * 86_400), "3 天前");
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 mod app;
 mod backend;
+mod domain;
 mod pages;
 mod ui;
 mod yaml;

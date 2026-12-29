@@ -41,6 +41,7 @@ use crate::backend::kernel::{
 use crate::backend::system_proxy;
 use crate::backend::update::{self, UpdateInfo};
 use crate::backend::usage::{self, TrafficUsage, load_usage, save_usage};
+use crate::domain::time::{clock_text, now_day_hour, now_unix};
 use crate::pages::logs::{LogFilter, LogFilterSpec};
 use crate::pages::usage::{UsageBarFocus, UsageBarHover};
 use crate::ui::*;
@@ -371,40 +372,6 @@ fn caption_labels() -> CaptionLabels {
         restore: "还原".into(),
         close: "关闭".into(),
     }
-}
-
-fn clock_text() -> String {
-    #[cfg(windows)]
-    let (hour, minute, second) = {
-        use windows_sys::Win32::Foundation::SYSTEMTIME;
-        use windows_sys::Win32::System::SystemInformation::GetLocalTime;
-        let mut now: SYSTEMTIME = unsafe { std::mem::zeroed() };
-        unsafe { GetLocalTime(&mut now) };
-        (now.wHour, now.wMinute, now.wSecond)
-    };
-    #[cfg(target_os = "linux")]
-    let (hour, minute, second) = unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&now, &mut tm).is_null() {
-            (0, 0, 0)
-        } else {
-            (tm.tm_hour as u16, tm.tm_min as u16, tm.tm_sec as u16)
-        }
-    };
-    #[cfg(all(not(windows), not(target_os = "linux")))]
-    let (hour, minute, second) = {
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        (
-            (secs / 3600 % 24) as u16,
-            (secs / 60 % 60) as u16,
-            (secs % 60) as u16,
-        )
-    };
-    format!("{hour:02}:{minute:02}:{second:02}")
 }
 
 /// 清理连接详情选中文本中 wrap_value 插入的零宽断词提示。
@@ -3694,7 +3661,7 @@ impl Myhomo {
         let changed = self.settings.traffic_statistics
             && (delta.total.total() > 0 || !delta.samples.is_empty());
         if changed {
-            let (day, hour) = usage::now_day_hour();
+            let (day, hour) = now_day_hour();
             self.usage.observe(&day, hour, &delta);
             self.usage_dirty = true;
         }
@@ -3705,7 +3672,7 @@ impl Myhomo {
     }
 
     pub(crate) fn flush_usage(&mut self) {
-        let (today, _) = usage::now_day_hour();
+        let (today, _) = now_day_hour();
         self.usage.retain_hour_breakdowns(&today);
         if !self.usage_dirty {
             return;
@@ -3743,7 +3710,7 @@ impl Myhomo {
         if self.usage_export_busy {
             return;
         }
-        let (today, _) = usage::now_day_hour();
+        let (today, _) = now_day_hour();
         let dates = usage::recent_dates(&today, self.usage_range);
         let filter = if self.settings.traffic_only_proxy {
             usage::UsageFilter::ProxyOnly
@@ -3848,7 +3815,7 @@ impl Myhomo {
         let owner = window_hwnd(window);
         let tx = self.core.events.clone();
         std::thread::spawn(move || {
-            let name = format!("myhomo-backup-{}.json", crate::backend::config::now_unix());
+            let name = format!("myhomo-backup-{}.json", now_unix());
             let Some(path) = file_dialog::save_backup_file(owner, &name) else {
                 send_event(
                     &tx,
@@ -4016,7 +3983,7 @@ impl Myhomo {
         let owner = window_hwnd(window);
         let tx = self.core.events.clone();
         std::thread::spawn(move || {
-            let name = format!("myhomo-log-{}.txt", crate::backend::config::now_unix());
+            let name = format!("myhomo-log-{}.txt", now_unix());
             let Some(path) = file_dialog::save_log_file(owner, &name) else {
                 send_event(
                     &tx,
@@ -4115,7 +4082,7 @@ impl Myhomo {
         if self.updating_profile.is_some() {
             return;
         }
-        let now = crate::backend::config::now_unix();
+        let now = now_unix();
         let mut due: Option<usize> = None;
         for (index, profile) in self.profiles.iter().enumerate() {
             if profile.is_local() || !profile.auto_update || profile.url.trim().is_empty() {
@@ -4151,7 +4118,7 @@ impl Myhomo {
         {
             return;
         }
-        let now = crate::backend::config::now_unix();
+        let now = now_unix();
         if self.settings.last_update_check > 0
             && now.saturating_sub(self.settings.last_update_check) < update::CHECK_INTERVAL_SECS
         {
@@ -4167,7 +4134,7 @@ impl Myhomo {
         }
         self.update_state = UpdateState::Checking;
         self.update_manual = manual;
-        let now = crate::backend::config::now_unix();
+        let now = now_unix();
         if self.settings.last_update_check != now {
             self.settings.last_update_check = now;
             self.persist_settings();
@@ -4194,7 +4161,7 @@ impl Myhomo {
         if !self.settings.geo_data.auto_update {
             return;
         }
-        let now = crate::backend::config::now_unix();
+        let now = now_unix();
         let interval = self.settings.geo_data.interval_hours;
         for kind in GeoKind::ALL {
             if self.geo_updating[kind.index()] {
@@ -4229,7 +4196,7 @@ impl Myhomo {
             .get(kind)
             .url_or_default(kind);
         self.geo_updating[kind.index()] = true;
-        self.geo_attempts[kind.index()] = crate::backend::config::now_unix();
+        self.geo_attempts[kind.index()] = now_unix();
         let tx = self.core.events.clone();
         let dir = self.core.data_dir.clone();
         let settings = self.settings.clone();

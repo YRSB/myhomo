@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use super::api::{ConnMetadata, Connection, Connections};
 
+use crate::domain::time::{format_date, parse_date};
+
 /// 当前 `usage.json` 的结构版本。
 pub const USAGE_SCHEMA_VERSION: u32 = 3;
 /// 保留最近多少天的统计。
@@ -622,105 +624,6 @@ impl TrafficTracker {
         self.marks = marks;
         TrafficDelta { total, samples }
     }
-}
-
-/// 当前本地日期与小时。
-pub fn now_day_hour() -> (String, u8) {
-    local_now().unwrap_or_else(fallback_utc_now)
-}
-
-#[cfg(windows)]
-fn local_now() -> Option<(String, u8)> {
-    use windows_sys::Win32::Foundation::SYSTEMTIME;
-    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
-
-    let mut now: SYSTEMTIME = unsafe { std::mem::zeroed() };
-    unsafe { GetLocalTime(&mut now) };
-    if now.wYear == 0 {
-        return None;
-    }
-    Some((
-        format!("{:04}-{:02}-{:02}", now.wYear, now.wMonth, now.wDay),
-        now.wHour as u8,
-    ))
-}
-
-#[cfg(target_os = "linux")]
-fn local_now() -> Option<(String, u8)> {
-    let now = unsafe { libc::time(std::ptr::null_mut()) };
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    if unsafe { libc::localtime_r(&now, &mut tm) }.is_null() {
-        return None;
-    }
-    Some((
-        format!(
-            "{:04}-{:02}-{:02}",
-            tm.tm_year + 1900,
-            tm.tm_mon + 1,
-            tm.tm_mday
-        ),
-        tm.tm_hour as u8,
-    ))
-}
-
-#[cfg(not(any(windows, target_os = "linux")))]
-fn local_now() -> Option<(String, u8)> {
-    None
-}
-
-fn fallback_utc_now() -> (String, u8) {
-    let seconds = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0);
-    let days = (seconds / 86_400) as i64;
-    let hour = ((seconds % 86_400) / 3_600) as u8;
-    let (year, month, day) = civil_from_days(days);
-    (format!("{year:04}-{month:02}-{day:02}"), hour)
-}
-
-pub(crate) fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let year = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    (
-        year + i64::from(month <= 2),
-        month as u32,
-        day as u32,
-    )
-}
-
-fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = if year >= 0 { year } else { year - 399 } / 400;
-    let yoe = year - era * 400;
-    let month = month as i64;
-    let mp = if month > 2 { month - 3 } else { month + 9 };
-    let doy = (153 * mp + 2) / 5 + day as i64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-fn parse_date(date: &str) -> Option<i64> {
-    let mut parts = date.split('-');
-    let year: i64 = parts.next()?.parse().ok()?;
-    let month: u32 = parts.next()?.parse().ok()?;
-    let day: u32 = parts.next()?.parse().ok()?;
-    if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    Some(days_from_civil(year, month, day))
-}
-
-fn format_date(days: i64) -> String {
-    let (year, month, day) = civil_from_days(days);
-    format!("{year:04}-{month:02}-{day:02}")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

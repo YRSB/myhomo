@@ -3,14 +3,10 @@ use gpui_kit_material::prelude::*;
 
 use crate::app::{MODES, Myhomo, is_group, mode_label, unprobeable_kind};
 use crate::backend::api::effective_rule_count;
-use crate::backend::config::{expire_date_text, format_speed, split_bytes};
 use crate::backend::usage::{self, UsageFilter, UsageRange};
+use crate::domain::format::{bytes_text, format_speed, thousands};
+use crate::domain::time::{expire_date_text, now_day_hour};
 use crate::ui::*;
-
-fn bytes_text(bytes: u64) -> String {
-    let (value, unit) = split_bytes(bytes);
-    format!("{value} {unit}")
-}
 
 fn home_card() -> Div {
     div().rounded(rem(20.)).bg(color(card_role()))
@@ -203,7 +199,7 @@ impl Myhomo {
     }
 
     fn today_usage_bytes(&self) -> u64 {
-        let (today, hour) = usage::now_day_hour();
+        let (today, hour) = now_day_hour();
         let filter = if self.settings.traffic_only_proxy {
             UsageFilter::ProxyOnly
         } else {

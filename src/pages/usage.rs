@@ -3,10 +3,11 @@ use gpui_kit_material::color::{Color, Scheme};
 use gpui_kit_material::prelude::*;
 
 use crate::app::{Myhomo, SettingsPane};
-use crate::backend::config::split_bytes;
 use crate::backend::usage::{
     self, TrafficAmount, UsageDimension, UsageFilter, UsageRange, UsageSort,
 };
+use crate::domain::format::{bytes_text, split_bytes};
+use crate::domain::time::now_day_hour;
 use crate::ui::*;
 
 const TOP_ROWS: usize = 12;
@@ -91,11 +92,6 @@ fn dimension_id(dimension: UsageDimension) -> &'static str {
         UsageDimension::Apps => "apps",
         UsageDimension::Domains => "domains",
     }
-}
-
-fn bytes_text(bytes: u64) -> String {
-    let (value, unit) = split_bytes(bytes);
-    format!("{value} {unit}")
 }
 
 /// A signed relative change from `previous` to `current`, or an honest
@@ -471,7 +467,7 @@ fn scoped_breakdown_view(
 
 impl Myhomo {
     pub(crate) fn page_usage(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let (today, now_hour) = usage::now_day_hour();
+        let (today, now_hour) = now_day_hour();
         let range = self.usage_range;
         let chart_colors = UsageChartColors::for_scheme(&self.target_scheme(cx));
         let dim = self.usage_dimension;
@@ -1070,7 +1066,7 @@ impl Myhomo {
         &self,
         cx: &mut Context<Myhomo>,
     ) -> Option<MaterialDialog> {
-        let (today, _) = usage::now_day_hour();
+        let (today, _) = now_day_hour();
         let range = self.usage_range;
         let dim = self.usage_dimension;
         let filter = if self.settings.traffic_only_proxy {

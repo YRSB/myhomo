@@ -7,6 +7,8 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
+use super::net::{build_client, HttpClientConfig};
+
 pub const LATEST_MANIFEST_URL: &str =
     "https://github.com/YRSB/myhomo/releases/latest/download/latest.json";
 pub const LATEST_RELEASE_API_URL: &str =
@@ -71,12 +73,16 @@ impl UpdateInfo {
 }
 
 fn http_client(current_version: &str) -> Result<reqwest::blocking::Client, String> {
-    reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .connect_timeout(Duration::from_secs(8))
-        .user_agent(format!("myhomo/{current_version}"))
-        .build()
-        .map_err(|error| format!("创建更新客户端失败：{error}"))
+    build_client(
+        &HttpClientConfig {
+            user_agent: Some(format!("myhomo/{current_version}")),
+            timeout: Some(Duration::from_secs(15)),
+            connect_timeout: Duration::from_secs(8),
+            accept_invalid_certs: false,
+            no_proxy: false,
+        },
+        "创建更新客户端失败",
+    )
 }
 
 /// 检查是否有比当前版本更新的正式版。清单不存在或不可用时自动尝试 GitHub API。

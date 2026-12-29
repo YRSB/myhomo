@@ -137,7 +137,7 @@ mod imp {
     use std::time::Duration;
 
     use gpui_kit::Window;
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use super::super::win_util::wide;
     use windows_sys::Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
         Graphics::Gdi::{
@@ -193,17 +193,19 @@ mod imp {
 
     /// 把主窗口隐藏到托盘；关闭流程使用，不改变窗口的最大化/还原状态。
     pub fn hide_window(window: &Window) {
-        let Some(hwnd) = window_hwnd(window) else {
+        let hwnd = crate::backend::window::hwnd(window);
+        if hwnd == 0 {
             return;
-        };
+        }
         unsafe { ShowWindowAsync(hwnd as HWND, SW_HIDE) };
     }
 
     /// 在主窗口可见且未最小化时隐藏到托盘，否则从托盘恢复并激活。
     pub fn toggle_window(window: &Window) {
-        let Some(hwnd) = window_hwnd(window) else {
+        let hwnd = crate::backend::window::hwnd(window);
+        if hwnd == 0 {
             return;
-        };
+        }
         let hwnd = hwnd as HWND;
         let visible = unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 };
         if visible {
@@ -215,9 +217,10 @@ mod imp {
 
     /// 从托盘恢复并激活主窗口；普通最小化到任务栏的窗口也会恢复。
     pub fn show_window(window: &Window) {
-        let Some(hwnd) = window_hwnd(window) else {
+        let hwnd = crate::backend::window::hwnd(window);
+        if hwnd == 0 {
             return;
-        };
+        }
         let hwnd = hwnd as HWND;
         unsafe {
             if IsIconic(hwnd) != 0 {
@@ -230,16 +233,6 @@ mod imp {
                 ShowWindowAsync(hwnd, SW_SHOW);
             }
             SetForegroundWindow(hwnd);
-        }
-    }
-
-    fn window_hwnd(window: &Window) -> Option<isize> {
-        match HasWindowHandle::window_handle(window)
-            .ok()
-            .map(|handle| handle.as_raw())
-        {
-            Some(RawWindowHandle::Win32(handle)) => Some(handle.hwnd.get()),
-            _ => None,
         }
     }
 
@@ -488,10 +481,6 @@ mod imp {
             PostMessageW(hwnd, WM_NULL, 0, 0);
             DestroyMenu(menu);
         }
-    }
-
-    fn wide(text: &str) -> Vec<u16> {
-        text.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
     fn fill_wide(destination: &mut [u16], text: &str) {

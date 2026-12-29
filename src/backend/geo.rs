@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::config::Settings;
+use super::net::{build_client, DownloadPrefs, HttpClientConfig};
 
 /// 地理数据的三种类型；`as_str` 同时是 `geox-url` 的键名。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,22 +230,13 @@ pub fn download_geo_file(
     data_dir: &Path,
     kind: GeoKind,
     url: &str,
-    settings: &Settings,
+    prefs: &DownloadPrefs,
 ) -> Result<u64, String> {
     let url = validate_geo_url(kind, url)?;
-    let user_agent = settings.user_agent.trim();
-    let user_agent = if user_agent.is_empty() {
-        "clash.meta"
-    } else {
-        user_agent
-    };
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .connect_timeout(Duration::from_secs(10))
-        .user_agent(user_agent)
-        .danger_accept_invalid_certs(!settings.check_certificate)
-        .build()
-        .map_err(|e| format!("创建下载客户端失败：{e}"))?;
+    let client = build_client(
+        &HttpClientConfig::download(prefs, Duration::from_secs(120)),
+        "创建下载客户端失败",
+    )?;
     let resp = client
         .get(&url)
         .send()
@@ -509,12 +500,21 @@ mod tests {
     }
 
     fn serve_once(status: u16, body: &'static [u8]) -> String {
+        serve_once_capturing(status, body).0
+    }
+
+    fn serve_once_capturing(
+        status: u16,
+        body: &'static [u8],
+    ) -> (String, std::sync::mpsc::Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf);
+            let read = stream.read(&mut buf).unwrap_or(0);
+            let _ = tx.send(String::from_utf8_lossy(&buf[..read]).into_owned());
             let head = format!(
                 "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                 body.len()
@@ -522,15 +522,19 @@ mod tests {
             let _ = stream.write_all(head.as_bytes());
             let _ = stream.write_all(body);
         });
-        format!("http://{addr}/data")
+        (format!("http://{addr}/data"), rx)
+    }
+
+    fn default_prefs() -> DownloadPrefs {
+        DownloadPrefs::new("", true)
     }
 
     #[test]
     fn download_writes_file_atomically_and_replaces() {
         let data = temp_data_dir("download");
-        let settings = Settings::default();
+        let prefs = default_prefs();
         let url = serve_once(200, b"geo-bytes-v1");
-        let size = download_geo_file(&data, GeoKind::Geoip, &url, &settings).unwrap();
+        let size = download_geo_file(&data, GeoKind::Geoip, &url, &prefs).unwrap();
         assert_eq!(size, 12);
         let target = GeoKind::Geoip.file_path(&data);
         assert_eq!(fs::read(&target).unwrap(), b"geo-bytes-v1");
@@ -543,7 +547,7 @@ mod tests {
         assert!(status.modified_at.is_some());
 
         let url2 = serve_once(200, b"v2");
-        download_geo_file(&data, GeoKind::Geoip, &url2, &settings).unwrap();
+        download_geo_file(&data, GeoKind::Geoip, &url2, &prefs).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"v2");
         let _ = fs::remove_dir_all(&data);
     }
@@ -551,12 +555,28 @@ mod tests {
     #[test]
     fn http_error_leaves_existing_file_untouched() {
         let data = temp_data_dir("httperror");
-        let settings = Settings::default();
+        let prefs = default_prefs();
         let target = GeoKind::Mmdb.file_path(&data);
         fs::write(&target, b"old").unwrap();
         let url = serve_once(500, b"boom");
-        assert!(download_geo_file(&data, GeoKind::Mmdb, &url, &settings).is_err());
+        assert!(download_geo_file(&data, GeoKind::Mmdb, &url, &prefs).is_err());
         assert_eq!(fs::read(&target).unwrap(), b"old");
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn download_sends_configured_user_agent() {
+        let data = temp_data_dir("user-agent");
+        let (url, head) = serve_once_capturing(200, b"ok");
+        download_geo_file(&data, GeoKind::Geoip, &url, &default_prefs()).unwrap();
+        let head = head.recv().unwrap().to_ascii_lowercase();
+        assert!(head.contains("user-agent: clash.meta"), "{head}");
+
+        let custom = DownloadPrefs::new("my-agent/1.0", true);
+        let (url, head) = serve_once_capturing(200, b"ok");
+        download_geo_file(&data, GeoKind::Geoip, &url, &custom).unwrap();
+        let head = head.recv().unwrap().to_ascii_lowercase();
+        assert!(head.contains("user-agent: my-agent/1.0"), "{head}");
         let _ = fs::remove_dir_all(&data);
     }
 }

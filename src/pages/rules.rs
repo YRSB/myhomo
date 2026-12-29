@@ -3,6 +3,7 @@ use gpui_kit_material::prelude::*;
 
 use crate::app::Myhomo;
 use crate::backend::api::RuleItem;
+use crate::domain::format::thousands;
 use crate::ui::*;
 
 const MAX_SHOWN_RULES: usize = 200;
@@ -316,7 +317,6 @@ impl Myhomo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::config::rfc3339_to_unix;
     // The glob import of `gpui` shadows the built-in `#[test]`.
     use core::prelude::v1::test;
 
@@ -339,28 +339,5 @@ mod tests {
         ] {
             assert_eq!(rule_kind(given), written, "{given}");
         }
-    }
-
-    #[test]
-    fn kernel_times_are_read_to_unix_seconds() {
-        assert_eq!(rfc3339_to_unix("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(rfc3339_to_unix("2026-12-19T08:01:02Z"), Some(1_797_667_262));
-        assert_eq!(
-            rfc3339_to_unix("2026-12-19T16:01:02.123456789+08:00"),
-            Some(1_797_667_262)
-        );
-        assert_eq!(rfc3339_to_unix("2026-12-31T23:59:59Z"), Some(1_798_761_599));
-        // Never updated: Go's zero time is before the epoch.
-        assert_eq!(rfc3339_to_unix("0001-01-01T00:00:00Z"), None);
-        assert_eq!(rfc3339_to_unix(""), None);
-        assert_eq!(rfc3339_to_unix("yesterday"), None);
-    }
-
-    #[test]
-    fn thousands_are_set_off() {
-        assert_eq!(thousands(0), "0");
-        assert_eq!(thousands(999), "999");
-        assert_eq!(thousands(68_312), "68,312");
-        assert_eq!(thousands(1_234_567), "1,234,567");
     }
 }

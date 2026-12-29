@@ -13,40 +13,15 @@ use crate::app::{
     clean_detail_selection,
 };
 use crate::backend::api::{ConnMetadata, Connection};
-use crate::backend::config::{ConnsSort, split_bytes, split_speed};
-use crate::pages::logs::{QueryMatcher, combined_highlights, hide_rule_error};
+use crate::backend::config::ConnsSort;
+use crate::domain::connections::{ConnRowData, ConnRowsCache, ConnViewKey};
+use crate::domain::format::{split_bytes, split_speed};
+use crate::domain::query::{QueryMatcher, hide_rule_error};
 use crate::ui::*;
 
 const CONN_ROW_MIN_HEIGHT: f32 = 72.;
 const CONN_ROW_GAP: f32 = 2.;
 const CONN_ROW_HEIGHT_HINT: Pixels = px(CONN_ROW_MIN_HEIGHT + CONN_ROW_GAP);
-
-struct ConnRowData {
-    id: String,
-    target_text: String,
-    detail_aria: String,
-    path_text: String,
-    network: String,
-    down: f64,
-    up: f64,
-    total: u64,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-struct ConnViewKey {
-    revision: u64,
-    query: String,
-    hide_enabled: bool,
-    hide_query: String,
-    sort: ConnsSort,
-    desc: bool,
-}
-
-pub(crate) struct ConnRowsCache {
-    key: ConnViewKey,
-    rows: Rc<Vec<ConnRowData>>,
-    matched: usize,
-}
 
 #[derive(Clone)]
 struct ConnScrollbar(ListState);

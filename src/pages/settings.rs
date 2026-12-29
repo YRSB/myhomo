@@ -3,17 +3,18 @@ use gpui_kit_material::prelude::*;
 
 use crate::app::{
     APPEARANCES, DNS_CACHE_ALGORITHMS, DNS_FILTER_MODES, DNS_MODES, INTERFACE_NAME_MODES,
-    LOG_LEVELS, Myhomo, PROCESS_MATCH_MODES, SettingsPane, THEMES, TUN_CONGESTION_CONTROLLERS,
-    UpdateState,
+    LOG_LEVELS, Myhomo, PROCESS_MATCH_MODES, SettingsPane, TUN_CONGESTION_CONTROLLERS, UpdateState,
 };
-use crate::backend::config::{
-    DnsOverrideKey, EDITOR_FONT_SIZES, EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION,
-    ago_text, kernel_platform_label, split_bytes,
+use crate::backend::build_info::{
+    EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION, kernel_platform_label,
 };
+use crate::backend::config::{DnsOverrideKey, EDITOR_FONT_SIZES};
 use crate::backend::geo::{GeoFileStatus, GeoKind};
 use crate::backend::helper;
 use crate::backend::hotkeys;
 use crate::backend::update::RELEASES_URL;
+use crate::domain::format::split_bytes;
+use crate::domain::time::ago_text;
 use crate::ui::*;
 
 const MAX_W: f32 = 860.;

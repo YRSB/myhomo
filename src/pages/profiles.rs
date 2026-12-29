@@ -4,10 +4,10 @@ use gpui_kit_material::prelude::*;
 
 use crate::app::{Myhomo, ProfilesView};
 use crate::backend::api::{ProxyProvider, RuleProvider};
-use crate::backend::config::{
-    ProviderTraffic, SubscriptionTraffic, ago_text, editor_font_size_px, expire_date_text,
-    rfc3339_to_unix, split_bytes,
-};
+use crate::backend::config::editor_font_size_px;
+use crate::backend::profile::{ProviderTraffic, SubscriptionTraffic};
+use crate::domain::format::{bytes_text, thousands};
+use crate::domain::time::{ago_text, expire_date_text, rfc3339_to_unix};
 use crate::ui::*;
 
 const TINTS: [Tint; 4] = [Tint::Blue, Tint::Teal, Tint::Purple, Tint::Green];
@@ -62,10 +62,6 @@ fn proxy_provider_line(provider: &ProxyProvider) -> String {
 
 /// 主页同款流量块：进度条加「已用 / 总量 · 剩余 · 到期」统计行。
 fn traffic_block(traffic: &SubscriptionTraffic, progress_id: String) -> Div {
-    fn bytes_text(bytes: u64) -> String {
-        let (value, unit) = split_bytes(bytes);
-        format!("{value} {unit}")
-    }
     div()
         .flex()
         .flex_col()

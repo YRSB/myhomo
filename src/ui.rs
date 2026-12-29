@@ -12,6 +12,33 @@ use gpui_kit_material::icons::{Icon, Style, Symbol};
 use gpui_kit_material::prelude::*;
 
 pub const TITLE_BAR_HEIGHT: f32 = 40.;
+
+/// The preset themes the appearance settings offer, with their places in
+/// the settings file. The first six are the ones the first release had, in
+/// its order, so a saved place still names the same theme; the rest follow
+/// the library's order.
+pub const THEMES: [(ThemeId, &str); 20] = [
+    (ThemeId::Baseline, "Baseline"),
+    (ThemeId::Ocean, "Ocean"),
+    (ThemeId::Forest, "Forest"),
+    (ThemeId::Sunset, "Sunset"),
+    (ThemeId::Vibrant, "Vibrant"),
+    (ThemeId::Monochrome, "Monochrome"),
+    (ThemeId::Autumn, "Autumn"),
+    (ThemeId::Brownbeige, "Brownbeige"),
+    (ThemeId::Content, "Content"),
+    (ThemeId::Desert, "Desert"),
+    (ThemeId::Expressive, "Expressive"),
+    (ThemeId::Fidelity, "Fidelity"),
+    (ThemeId::FruitSalad, "FruitSalad"),
+    (ThemeId::Highcontrast, "Highcontrast"),
+    (ThemeId::Neutral, "Neutral"),
+    (ThemeId::Rainbow, "Rainbow"),
+    (ThemeId::Sageivory, "Sageivory"),
+    (ThemeId::Spring, "Spring"),
+    (ThemeId::Summer, "Summer"),
+    (ThemeId::Tealcaramel, "Tealcaramel"),
+];
 pub use gpui_kit_material::components::RAIL_COLLAPSED_WIDTH as RAIL_WIDTH;
 /// The window width from which an expanded rail sits beside the content; a
 /// narrower one shows it floating over the content instead.
@@ -107,6 +134,63 @@ pub fn highlighted_line(
     } else {
         line_frame(role, ink).child(StyledText::new(content).with_highlights(highlights))
     }
+}
+
+/// Combines fixed row styling (muted timestamp, colored level) with search
+/// matches, splitting at every boundary so the ranges stay sorted and
+/// non-overlapping as `SelectableText` requires.
+pub fn combined_highlights(
+    text_len: usize,
+    base: &[(Range<usize>, HighlightStyle)],
+    matches: &[Range<usize>],
+    match_style: HighlightStyle,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut points = Vec::with_capacity(base.len() * 2 + matches.len() * 2);
+    let mut push = |range: &Range<usize>| {
+        let start = range.start.min(text_len);
+        let end = range.end.min(text_len);
+        if start < end {
+            points.push(start);
+            points.push(end);
+        }
+    };
+    for (range, _) in base {
+        push(range);
+    }
+    for range in matches {
+        push(range);
+    }
+    points.sort_unstable();
+    points.dedup();
+
+    let mut out = Vec::new();
+    for pair in points.windows(2) {
+        let (start, end) = (pair[0], pair[1]);
+        if start >= end || end > text_len {
+            continue;
+        }
+        let mut style = HighlightStyle::default();
+        let mut covered = false;
+        if let Some((_, base_style)) = base
+            .iter()
+            .find(|(range, _)| range.start <= start && end <= range.end)
+        {
+            style = *base_style;
+            covered = true;
+        }
+        if matches
+            .iter()
+            .any(|range| range.start <= start && end <= range.end)
+        {
+            style.background_color = match_style.background_color;
+            style.font_weight = Some(FontWeight::SEMIBOLD);
+            covered = true;
+        }
+        if covered {
+            out.push((start..end, style));
+        }
+    }
+    out
 }
 
 pub fn name_line(role: TypeRole, ink: ColorRole, content: impl Into<SharedString>) -> Div {
@@ -851,18 +935,6 @@ pub fn highlighted_tag(
     }
 }
 
-pub fn thousands(count: u64) -> String {
-    let digits = count.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (at, digit) in digits.chars().enumerate() {
-        if at > 0 && (digits.len() - at).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
-}
-
 
 pub fn segment_rows(rows: Vec<AnyElement>) -> Div {
     div()
@@ -917,10 +989,10 @@ fn theme_hsl(theme: ThemeId) -> (f32, f32, f32) {
 pub fn theme_families() -> &'static [ThemeFamily] {
     static FAMILIES: std::sync::OnceLock<Vec<ThemeFamily>> = std::sync::OnceLock::new();
     FAMILIES.get_or_init(|| {
-        let count = crate::app::THEMES.len();
+        let count = THEMES.len();
         let mut places: Vec<Vec<usize>> = vec![Vec::new(); THEME_FAMILIES.len()];
         for place in 0..count {
-            let (hue, saturation, _) = theme_hsl(crate::app::THEMES[place].0);
+            let (hue, saturation, _) = theme_hsl(THEMES[place].0);
             let family = if saturation < 0.12 {
                 0
             } else if hue < 60. && saturation < 0.5 {
@@ -953,7 +1025,7 @@ pub fn theme_families() -> &'static [ThemeFamily] {
 }
 
 fn theme_primary(place: usize, mode: ThemeMode) -> Rgba {
-    let themes = &crate::app::THEMES;
+    let themes = &THEMES;
     gpui_kit_material::theme::rgba(
         themes[place.min(themes.len() - 1)]
             .0
@@ -1329,7 +1401,7 @@ mod tests {
         let listed: Vec<usize> = families.iter().flat_map(|family| family.themes.clone()).collect();
         let mut sorted = listed.clone();
         sorted.sort_unstable();
-        assert_eq!(sorted, (0..crate::app::THEMES.len()).collect::<Vec<_>>());
+        assert_eq!(sorted, (0..THEMES.len()).collect::<Vec<_>>());
         assert!(families.iter().any(|family| family.label == "中性"));
     }
 
@@ -1345,5 +1417,24 @@ mod tests {
         assert_eq!(sort_name("🚀 节点选择"), "节点选择");
         assert_eq!(sort_name("Ⓜ️ 微软服务"), "微软服务");
         assert_eq!(sort_name("DIRECT"), "DIRECT");
+    }
+
+    #[test]
+    fn highlights_stay_sorted_and_disjoint() {
+        let base = [
+            (0..8, HighlightStyle::default()),
+            (10..14, HighlightStyle::default()),
+        ];
+        let matches = vec![4..12, 12..15, 20..25];
+        let out = combined_highlights(
+            30,
+            &base,
+            &matches,
+            HighlightStyle {
+                background_color: Some(gpui_kit::transparent_black().into()),
+                ..Default::default()
+            },
+        );
+        assert!(out.windows(2).all(|pair| pair[0].0.end <= pair[1].0.start));
     }
 }

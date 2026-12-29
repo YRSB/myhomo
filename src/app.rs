@@ -17,17 +17,15 @@ use gpui_kit_material::tokens::{elevation, shape::RADIUS_LARGE};
 
 use crate::backend::api::{
     Connections, DelayHistory, LogEntry, ProxyInfo, ProxyProvider, RuleItem, RuleProvider,
-    process_memory_bytes,
 };
 use crate::backend::autolaunch;
+use crate::backend::build_info::data_dir;
 use crate::backend::config::{
     BackupFile, ConnsSort, DEFAULT_DELAY_TIMEOUT_MS, DEFAULT_TEST_URL, DnsCacheAlgorithm,
     DnsEnhancedMode, DnsFakeIpFilterMode, DnsOverrideKey, EDITOR_FONT_SIZES, InterfaceNameMode,
-    ProcessMatchMode, Profile, Settings, TunCongestionController, apply_backup,
-    backup_json, data_dir, download_profile, fetch_provider_traffic,
-    import_local_profile as import_local_file, load_profiles, load_settings, parse_backup,
-    parse_hosts_entries, parse_policy_entries, reset_dns_setting, save_profile_text,
-    save_profiles, save_settings, split_list,
+    ProcessMatchMode, Settings, TunCongestionController, apply_backup, backup_json, load_settings,
+    parse_backup, parse_hosts_entries, parse_policy_entries, reset_dns_setting, save_settings,
+    split_list,
 };
 use crate::backend::file_dialog;
 use crate::backend::geo::{GeoKind, download_geo_file, validate_geo_url};
@@ -38,9 +36,15 @@ use crate::backend::kernel::{
     helper_auth_failure, plan_tun_enable_action, send_event, should_rebuild_session_after_helper,
     validate_config_text,
 };
+use crate::backend::profile::{
+    Profile, download_profile, fetch_provider_traffic,
+    import_local_profile as import_local_file, load_profiles, save_profile_text, save_profiles,
+};
+use crate::backend::sysinfo::process_memory_bytes;
 use crate::backend::system_proxy;
 use crate::backend::update::{self, UpdateInfo};
 use crate::backend::usage::{self, TrafficUsage, load_usage, save_usage};
+use crate::domain::query::hide_rule_error;
 use crate::domain::time::{clock_text, now_day_hour, now_unix};
 use crate::pages::logs::{LogFilter, LogFilterSpec};
 use crate::pages::usage::{UsageBarFocus, UsageBarHover};
@@ -1849,22 +1853,7 @@ impl Myhomo {
     /// The order the subscription lists its proxy groups in, read from the
     /// generated runtime config: the kernel's API returns them unsorted.
     fn load_group_order(&mut self) {
-        let path = self.core.data_dir.join("runtime.yaml");
-        self.group_order = fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| yaml_serde::from_str::<yaml_serde::Value>(&text).ok())
-            .and_then(|value| {
-                let groups = value.get("proxy-groups")?.as_sequence()?;
-                Some(
-                    groups
-                        .iter()
-                        .filter_map(|group| {
-                            group.get("name").and_then(|name| name.as_str()).map(str::to_owned)
-                        })
-                        .collect(),
-                )
-            })
-            .unwrap_or_default();
+        self.group_order = crate::backend::runtime_config::proxy_group_order(&self.core.data_dir);
     }
 
     pub(crate) fn set_mode(&mut self, mode: &str) {
@@ -2420,8 +2409,8 @@ impl Myhomo {
         self.import_open = false;
         let tx = self.core.events.clone();
         let dir = self.core.data_dir.clone();
-        let settings = self.settings.clone();
-        std::thread::spawn(move || match download_profile(&dir, &url, None, &settings) {
+        let prefs = self.settings.download_prefs();
+        std::thread::spawn(move || match download_profile(&dir, &url, None, &prefs) {
             Ok(profile) => send_event(
                 &tx,
                 CoreEvent::Imported {
@@ -2464,9 +2453,9 @@ impl Myhomo {
         self.updating_profile = Some(profile.id.clone());
         let tx = self.core.events.clone();
         let dir = self.core.data_dir.clone();
-        let settings = self.settings.clone();
+        let prefs = self.settings.download_prefs();
         std::thread::spawn(
-            move || match download_profile(&dir, &profile.url, Some(&profile), &settings) {
+            move || match download_profile(&dir, &profile.url, Some(&profile), &prefs) {
                 Ok(updated) => send_event(&tx, CoreEvent::Updated { profile: updated }),
                 Err(e) => send_event(&tx, CoreEvent::Error(format!("更新订阅失败：{e}"))),
             },
@@ -2484,11 +2473,11 @@ impl Myhomo {
         self.provider_traffic_fetching = Some(profile.id.clone());
         let tx = self.core.events.clone();
         let dir = self.core.data_dir.clone();
-        let settings = self.settings.clone();
+        let prefs = self.settings.download_prefs();
         let profile = profile.clone();
         let profile_id = profile.id.clone();
         std::thread::spawn(move || {
-            let rows = fetch_provider_traffic(&dir, &profile, &settings);
+            let rows = fetch_provider_traffic(&dir, &profile, &prefs);
             send_event(
                 &tx,
                 CoreEvent::ProviderTraffic { profile_id, rows },
@@ -5251,7 +5240,7 @@ impl Myhomo {
             return None;
         }
         let hide_value = self.logs_hide_query.read(cx).value().to_string();
-        let hide_error = crate::pages::logs::hide_rule_error(&hide_value);
+        let hide_error = hide_rule_error(&hide_value);
         let limit_value = self.logs_limit_input.read(cx).value().to_string();
         let limit_error = parse_log_limit(&limit_value).err();
         let dismiss = {

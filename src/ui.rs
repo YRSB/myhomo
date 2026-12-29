@@ -109,6 +109,63 @@ pub fn highlighted_line(
     }
 }
 
+/// Combines fixed row styling (muted timestamp, colored level) with search
+/// matches, splitting at every boundary so the ranges stay sorted and
+/// non-overlapping as `SelectableText` requires.
+pub fn combined_highlights(
+    text_len: usize,
+    base: &[(Range<usize>, HighlightStyle)],
+    matches: &[Range<usize>],
+    match_style: HighlightStyle,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut points = Vec::with_capacity(base.len() * 2 + matches.len() * 2);
+    let mut push = |range: &Range<usize>| {
+        let start = range.start.min(text_len);
+        let end = range.end.min(text_len);
+        if start < end {
+            points.push(start);
+            points.push(end);
+        }
+    };
+    for (range, _) in base {
+        push(range);
+    }
+    for range in matches {
+        push(range);
+    }
+    points.sort_unstable();
+    points.dedup();
+
+    let mut out = Vec::new();
+    for pair in points.windows(2) {
+        let (start, end) = (pair[0], pair[1]);
+        if start >= end || end > text_len {
+            continue;
+        }
+        let mut style = HighlightStyle::default();
+        let mut covered = false;
+        if let Some((_, base_style)) = base
+            .iter()
+            .find(|(range, _)| range.start <= start && end <= range.end)
+        {
+            style = *base_style;
+            covered = true;
+        }
+        if matches
+            .iter()
+            .any(|range| range.start <= start && end <= range.end)
+        {
+            style.background_color = match_style.background_color;
+            style.font_weight = Some(FontWeight::SEMIBOLD);
+            covered = true;
+        }
+        if covered {
+            out.push((start..end, style));
+        }
+    }
+    out
+}
+
 pub fn name_line(role: TypeRole, ink: ColorRole, content: impl Into<SharedString>) -> Div {
     latin(line(role, ink, content))
 }
@@ -1333,5 +1390,24 @@ mod tests {
         assert_eq!(sort_name("🚀 节点选择"), "节点选择");
         assert_eq!(sort_name("Ⓜ️ 微软服务"), "微软服务");
         assert_eq!(sort_name("DIRECT"), "DIRECT");
+    }
+
+    #[test]
+    fn highlights_stay_sorted_and_disjoint() {
+        let base = [
+            (0..8, HighlightStyle::default()),
+            (10..14, HighlightStyle::default()),
+        ];
+        let matches = vec![4..12, 12..15, 20..25];
+        let out = combined_highlights(
+            30,
+            &base,
+            &matches,
+            HighlightStyle {
+                background_color: Some(gpui_kit::transparent_black().into()),
+                ..Default::default()
+            },
+        );
+        assert!(out.windows(2).all(|pair| pair[0].0.end <= pair[1].0.start));
     }
 }

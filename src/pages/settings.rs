@@ -6,10 +6,10 @@ use crate::app::{
     LOG_LEVELS, Myhomo, PROCESS_MATCH_MODES, SettingsPane, THEMES, TUN_CONGESTION_CONTROLLERS,
     UpdateState,
 };
-use crate::backend::config::{
-    DnsOverrideKey, EDITOR_FONT_SIZES, EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION,
-    kernel_platform_label,
+use crate::backend::build_info::{
+    EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION, kernel_platform_label,
 };
+use crate::backend::config::{DnsOverrideKey, EDITOR_FONT_SIZES};
 use crate::backend::geo::{GeoFileStatus, GeoKind};
 use crate::backend::helper;
 use crate::backend::hotkeys;

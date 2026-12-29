@@ -14,14 +14,14 @@ use serde::Deserialize;
 use super::api::{
     Api, Configs, Connections, LogEntry, ProxyInfo, ProxyProvider, RuleItem, RuleProvider,
 };
-use super::config::{
-    BackupFile, Profile, ProviderTraffic, Settings, bundled_kernel_size, kernel_sidecar_filename,
-    write_runtime_config,
-};
+use super::build_info::{bundled_kernel_size, kernel_sidecar_filename};
+use super::config::{BackupFile, Settings};
 #[cfg(debug_assertions)]
 use super::build_info::EMBEDDED_KERNEL_FINGERPRINT;
 use super::geo::GeoKind;
 use super::helper;
+use super::profile::{Profile, ProviderTraffic};
+use super::runtime_config::write_runtime_config;
 use super::update::UpdateInfo;
 
 #[cfg(all(debug_assertions, windows))]

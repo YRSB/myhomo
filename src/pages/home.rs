@@ -2,9 +2,9 @@ use gpui_kit::{prelude::*, *};
 use gpui_kit_material::prelude::*;
 
 use crate::app::{MODES, Myhomo, is_group, mode_label, unprobeable_kind};
-use crate::backend::api::effective_rule_count;
 use crate::backend::usage::{self, UsageFilter, UsageRange};
 use crate::domain::format::{bytes_text, format_speed, thousands};
+use crate::domain::rules::effective_rule_count;
 use crate::domain::time::{expire_date_text, now_day_hour};
 use crate::ui::*;
 
@@ -663,7 +663,7 @@ impl Myhomo {
 
     fn home_remote_profile_card(
         &self,
-        profile: &crate::backend::config::Profile,
+        profile: &crate::backend::profile::Profile,
         cx: &mut Context<Self>,
     ) -> Div {
         let traffic = profile.traffic;
@@ -742,7 +742,7 @@ impl Myhomo {
             .child(stats)
     }
 
-    fn home_local_profile_card(&self, profile: &crate::backend::config::Profile) -> Div {
+    fn home_local_profile_card(&self, profile: &crate::backend::profile::Profile) -> Div {
         let mut card = home_card()
             .p(rem(16.))
             .flex()

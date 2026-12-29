@@ -15,7 +15,7 @@ use crate::app::{
 use crate::backend::api::{ConnMetadata, Connection};
 use crate::backend::config::ConnsSort;
 use crate::domain::format::{split_bytes, split_speed};
-use crate::pages::logs::{QueryMatcher, combined_highlights, hide_rule_error};
+use crate::domain::query::{QueryMatcher, hide_rule_error};
 use crate::ui::*;
 
 const CONN_ROW_MIN_HEIGHT: f32 = 72.;

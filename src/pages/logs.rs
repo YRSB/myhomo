@@ -6,9 +6,9 @@ use gpui_kit::base::{SelectableText, TextSelection};
 use gpui_kit::component::scroll::ScrollbarHandle;
 use gpui_kit::{prelude::*, *};
 use gpui_kit_material::prelude::*;
-use regex::{Regex, RegexBuilder};
 
 use crate::app::{LogLine, Myhomo};
+use crate::domain::query::QueryMatcher;
 use crate::ui::*;
 
 /// Scrollbar adapter for the log list. Mapping a drag against the live item
@@ -118,140 +118,6 @@ fn mapped_range(range: Range<usize>, map: &[usize], display_len: usize) -> Range
     start..end
 }
 
-fn search_tokens(query: &str) -> Vec<(String, bool)> {
-    let chars: Vec<char> = query.chars().collect();
-    let mut tokens = Vec::new();
-    let mut at = 0;
-    while at < chars.len() {
-        while at < chars.len() && chars[at].is_whitespace() {
-            at += 1;
-        }
-        if at >= chars.len() {
-            break;
-        }
-        let mut excluded = false;
-        if chars[at] == '-' && at + 1 < chars.len() && !chars[at + 1].is_whitespace() {
-            excluded = true;
-            at += 1;
-        }
-        let mut term = String::new();
-        if at < chars.len() && (chars[at] == '"' || chars[at] == '\'') {
-            let quote = chars[at];
-            at += 1;
-            while at < chars.len() && chars[at] != quote {
-                if chars[at] == '\\' && at + 1 < chars.len() {
-                    at += 1;
-                }
-                term.push(chars[at]);
-                at += 1;
-            }
-            if at < chars.len() && chars[at] == quote {
-                at += 1;
-            }
-        } else {
-            while at < chars.len() && !chars[at].is_whitespace() {
-                term.push(chars[at]);
-                at += 1;
-            }
-        }
-        if !term.is_empty() {
-            tokens.push((term, excluded));
-        }
-    }
-    tokens
-}
-
-#[derive(Clone)]
-struct QueryTerm {
-    regex: Regex,
-    excluded: bool,
-}
-
-/// A compiled search or exclusion filter shared by the log and connection
-/// pages. Whitespace-separated terms all have to match; each term hits any of
-/// the fields passed to [`Self::matches`]. Matching is case-insensitive.
-#[derive(Clone)]
-pub(crate) struct QueryMatcher {
-    terms: Vec<QueryTerm>,
-    error: Option<String>,
-}
-
-impl QueryMatcher {
-    fn build(tokens: impl IntoIterator<Item = (String, bool)>, regex_mode: bool) -> Self {
-        let mut terms = Vec::new();
-        for (token, excluded) in tokens {
-            let source = if regex_mode {
-                token.clone()
-            } else {
-                regex::escape(&token)
-            };
-            match RegexBuilder::new(&source).case_insensitive(true).build() {
-                Ok(regex) => terms.push(QueryTerm { regex, excluded }),
-                Err(_) => {
-                    return Self {
-                        terms: Vec::new(),
-                        error: Some(format!("“{token}”不是有效的正则表达式")),
-                    };
-                }
-            }
-        }
-        Self {
-            terms,
-            error: None,
-        }
-    }
-
-    /// The search box: plain terms unless regex mode is on, with `-term`
-    /// meaning that a line must not contain it.
-    pub(crate) fn search(query: &str, regex_mode: bool) -> Self {
-        Self::build(search_tokens(query), regex_mode)
-    }
-
-    /// The exclusion rule always uses regex terms; all of them have to match
-    /// before the row is hidden. An invalid regex leaves the matcher inactive.
-    pub(crate) fn exclude(query: &str) -> Self {
-        let tokens = query
-            .split_whitespace()
-            .map(|token| (token.to_owned(), false));
-        Self::build(tokens, true)
-    }
-
-    /// Whether the matcher has at least one term and no invalid regex.
-    pub(crate) fn active(&self) -> bool {
-        self.error.is_none() && !self.terms.is_empty()
-    }
-
-    /// Whether every term hits at least one of `fields`; an excluded search
-    /// term instead requires none of the fields to hit.
-    pub(crate) fn matches(&self, fields: &[&str]) -> bool {
-        self.terms.iter().all(|term| {
-            let hit = fields.iter().any(|field| term.regex.is_match(field));
-            if term.excluded { !hit } else { hit }
-        })
-    }
-
-    /// Collects the byte ranges included terms match inside `field`, shifted
-    /// by `offset` into the row's displayed text. Excluded terms are not
-    /// highlighted because no visible line matches them.
-    pub(crate) fn highlight(&self, field: &str, offset: usize, out: &mut Vec<Range<usize>>) {
-        for term in &self.terms {
-            if term.excluded {
-                continue;
-            }
-            for found in term.regex.find_iter(field) {
-                if found.end() > found.start() {
-                    out.push(offset + found.start()..offset + found.end());
-                }
-            }
-        }
-    }
-}
-
-/// The error shown beside the exclusion rule field, if its regex is invalid.
-pub(crate) fn hide_rule_error(query: &str) -> Option<String> {
-    QueryMatcher::exclude(query).error
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LogFilterSpec {
     pub query: String,
@@ -275,7 +141,7 @@ impl LogFilter {
         let exclude = QueryMatcher::exclude(&spec.hide_query);
         let exclude_active = spec.hide_enabled
             && !spec.hide_query.trim().is_empty()
-            && exclude.error.is_none();
+            && exclude.error().is_none();
         Self {
             spec,
             include,
@@ -318,11 +184,11 @@ impl LogFilter {
 
     fn errors(&self) -> Vec<String> {
         let mut errors = Vec::new();
-        if let Some(error) = &self.include.error {
+        if let Some(error) = self.include.error() {
             errors.push(format!("搜索：{error}"));
         }
         if self.spec.hide_enabled
-            && let Some(error) = &self.exclude.error
+            && let Some(error) = self.exclude.error()
         {
             errors.push(format!("排除规则：{error}"));
         }
@@ -333,63 +199,6 @@ impl LogFilter {
 fn log_text_style(ink: ColorRole) -> TextStyleRefinement {
     let mut sample = mono("").line_height(rem(20.)).text_color(color(ink));
     sample.text_style().clone()
-}
-
-/// Combines fixed row styling (muted timestamp, colored level) with search
-/// matches, splitting at every boundary so the ranges stay sorted and
-/// non-overlapping as `SelectableText` requires.
-pub(crate) fn combined_highlights(
-    text_len: usize,
-    base: &[(Range<usize>, HighlightStyle)],
-    matches: &[Range<usize>],
-    match_style: HighlightStyle,
-) -> Vec<(Range<usize>, HighlightStyle)> {
-    let mut points = Vec::with_capacity(base.len() * 2 + matches.len() * 2);
-    let mut push = |range: &Range<usize>| {
-        let start = range.start.min(text_len);
-        let end = range.end.min(text_len);
-        if start < end {
-            points.push(start);
-            points.push(end);
-        }
-    };
-    for (range, _) in base {
-        push(range);
-    }
-    for range in matches {
-        push(range);
-    }
-    points.sort_unstable();
-    points.dedup();
-
-    let mut out = Vec::new();
-    for pair in points.windows(2) {
-        let (start, end) = (pair[0], pair[1]);
-        if start >= end || end > text_len {
-            continue;
-        }
-        let mut style = HighlightStyle::default();
-        let mut covered = false;
-        if let Some((_, base_style)) = base
-            .iter()
-            .find(|(range, _)| range.start <= start && end <= range.end)
-        {
-            style = *base_style;
-            covered = true;
-        }
-        if matches
-            .iter()
-            .any(|range| range.start <= start && end <= range.end)
-        {
-            style.background_color = match_style.background_color;
-            style.font_weight = Some(FontWeight::SEMIBOLD);
-            covered = true;
-        }
-        if covered {
-            out.push((start..end, style));
-        }
-    }
-    out
 }
 
 fn log_row(
@@ -944,59 +753,6 @@ mod tests {
     // The glob import of gpui shadows the built-in `#[test]`.
     use core::prelude::v1::test;
 
-    fn fields<'a>(
-        time: &'a str,
-        tag: &'a str,
-        level: &'a str,
-        payload: &'a str,
-    ) -> Vec<&'a str> {
-        vec![time, tag, level, log_source(payload), payload]
-    }
-
-    #[test]
-    fn search_terms_include_and_exclude() {
-        let matcher = QueryMatcher::search("TCP -HK", false);
-        assert!(matcher.active());
-        assert!(matcher.matches(&fields(
-            "13:00:00",
-            "INFO",
-            "info",
-            "[TCP] concord --> 10.0.0.1:443",
-        )));
-        assert!(!matcher.matches(&fields(
-            "13:00:00",
-            "INFO",
-            "info",
-            "[TCP] HK 01 --> 10.0.0.1:443",
-        )));
-        let dns = QueryMatcher::search("DNS blog.me", false);
-        assert!(dns.matches(&fields(
-            "13:00:01",
-            "INFO",
-            "info",
-            "[DNS] query blog.me A",
-        )));
-        assert!(!dns.matches(&fields(
-            "13:00:01",
-            "INFO",
-            "info",
-            "[DNS] query example.com A",
-        )));
-    }
-
-    #[test]
-    fn tokenizer_keeps_quotes_and_negation() {
-        assert_eq!(
-            search_tokens(r#"TCP -HK "blog me" -"gateway timeout""#),
-            vec![
-                ("TCP".into(), false),
-                ("HK".into(), true),
-                ("blog me".into(), false),
-                ("gateway timeout".into(), true),
-            ]
-        );
-    }
-
     #[test]
     fn filter_combines_level_source_and_terms() {
         let entry = |level: &str, payload: &str| LogLine {
@@ -1024,38 +780,10 @@ mod tests {
     }
 
     #[test]
-    fn invalid_regex_reports_error_and_deactivates() {
-        let matcher = QueryMatcher::search("[", true);
-        assert!(!matcher.active());
-        assert!(matcher.error.is_some());
-        assert!(hide_rule_error("[").is_some());
-        assert!(hide_rule_error("404").is_none());
-    }
-
-    #[test]
     fn source_is_the_first_payload_word() {
         assert_eq!(log_source("[TCP] concord --> example"), "[TCP]");
         assert_eq!(log_source("fetch answered 404"), "fetch");
         assert_eq!(log_source(""), "");
-    }
-
-    #[test]
-    fn highlights_stay_sorted_and_disjoint() {
-        let base = [
-            (0..8, HighlightStyle::default()),
-            (10..14, HighlightStyle::default()),
-        ];
-        let matches = vec![4..12, 12..15, 20..25];
-        let out = combined_highlights(
-            30,
-            &base,
-            &matches,
-            HighlightStyle {
-                background_color: Some(gpui_kit::transparent_black().into()),
-                ..Default::default()
-            },
-        );
-        assert!(out.windows(2).all(|pair| pair[0].0.end <= pair[1].0.start));
     }
 
     #[test]

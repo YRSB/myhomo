@@ -6,122 +6,6 @@ use serde::{Deserialize, Deserializer};
 
 use super::net::{build_client, HttpClientConfig};
 
-/// 进程工作集内存（字节）。进程不存在或平台不支持时为 `None`。
-/// Windows 下 OpenProcess 被拒（Helper 以 SYSTEM 启动的内核）时回退系统进程快照。
-pub fn process_memory_bytes(pid: u32) -> Option<u64> {
-    if pid == 0 {
-        return None;
-    }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::ProcessStatus::{PROCESS_MEMORY_COUNTERS, GetProcessMemoryInfo};
-        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ};
-        let handle = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid) };
-        if handle.is_null() {
-            return process_memory_fallback(pid);
-        }
-        let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
-        counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-        let ok = unsafe {
-            GetProcessMemoryInfo(
-                handle,
-                &mut counters,
-                std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
-            )
-        };
-        unsafe { CloseHandle(handle) };
-        if ok != 0 {
-            return Some(counters.WorkingSetSize as u64);
-        }
-        return process_memory_fallback(pid);
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-        for line in status.lines() {
-            if let Some(rest) = line.strip_prefix("VmRSS:") {
-                let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
-                return Some(kb * 1024);
-            }
-        }
-        return None;
-    }
-    #[allow(unreachable_code)]
-    None
-}
-
-/// TUN 模式下内核由 Helper 服务以 SYSTEM 启动，界面进程无权打开其句柄，
-/// 只能从系统进程快照读工作集。
-#[cfg(all(windows, target_pointer_width = "64"))]
-fn process_memory_fallback(pid: u32) -> Option<u64> {
-    process_memory_snapshot(pid)
-}
-
-#[cfg(all(windows, not(target_pointer_width = "64")))]
-fn process_memory_fallback(_pid: u32) -> Option<u64> {
-    None
-}
-
-#[cfg(all(windows, target_pointer_width = "64"))]
-fn process_memory_snapshot(pid: u32) -> Option<u64> {
-    use std::ffi::c_void;
-    #[link(name = "ntdll")]
-    unsafe extern "system" {
-        fn NtQuerySystemInformation(
-            class: u32,
-            buffer: *mut c_void,
-            length: u32,
-            returned: *mut u32,
-        ) -> i32;
-    }
-    // SystemProcessInformation
-    const SYSTEM_PROCESS_INFORMATION: u32 = 5;
-    let mut buf = vec![0u8; 512 * 1024];
-    loop {
-        let mut returned: u32 = 0;
-        let status = unsafe {
-            NtQuerySystemInformation(
-                SYSTEM_PROCESS_INFORMATION,
-                buf.as_mut_ptr().cast(),
-                buf.len() as u32,
-                &mut returned,
-            )
-        };
-        if status == 0 {
-            return working_set_in_snapshot(&buf, pid);
-        }
-        let needed = (returned as usize).max(buf.len() * 2);
-        if needed <= buf.len() || needed > 64 * 1024 * 1024 {
-            return None;
-        }
-        buf.resize(needed, 0);
-    }
-}
-
-/// 在 SystemProcessInformation 快照中按 pid 找工作集（64 位布局）：
-/// NextEntryOffset @0、UniqueProcessId @80、WorkingSetSize @144。
-#[cfg(all(windows, target_pointer_width = "64"))]
-fn working_set_in_snapshot(buf: &[u8], pid: u32) -> Option<u64> {
-    fn read_u64(buf: &[u8], offset: usize) -> Option<u64> {
-        buf.get(offset..offset + 8)
-            .map(|bytes| u64::from_le_bytes(bytes.try_into().unwrap()))
-    }
-    let mut offset = 0usize;
-    loop {
-        let next = buf
-            .get(offset..offset + 4)
-            .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()))? as usize;
-        if read_u64(buf, offset + 80) == Some(pid as u64) {
-            return read_u64(buf, offset + 144);
-        }
-        if next == 0 {
-            return None;
-        }
-        offset += next;
-    }
-}
-
 /// Concord 外部控制 REST API 的同步客户端。只监听 127.0.0.1，且显式禁用系统代理，
 /// 避免开启系统代理后控制请求回环进入代理。
 #[derive(Clone)]
@@ -238,36 +122,6 @@ impl RuleProvider {
     pub fn is_remote(&self) -> bool {
         self.vehicle_type.eq_ignore_ascii_case("http")
     }
-}
-
-/// 生效的分流规则总数：启用的普通规则各计 1；启用的规则集引用按规则集内部条目数
-/// 计入；启用的 GeoSite 规则按本地 GeoSite.dat 中对应分类的条目数计入。
-/// 停用的规则不计入；引用了不存在的提供者或分类时按 1 计。
-pub fn effective_rule_count(
-    rules: &[RuleItem],
-    providers: &[RuleProvider],
-    geosite: &std::collections::HashMap<String, u64>,
-) -> u64 {
-    rules
-        .iter()
-        .filter(|r| !r.extra.disabled)
-        .map(|r| {
-            if r.kind == "RuleSet" {
-                providers
-                    .iter()
-                    .find(|p| p.name == r.payload)
-                    .map(|p| p.rule_count)
-                    .unwrap_or(1)
-            } else if r.kind == "GeoSite" {
-                geosite
-                    .get(&r.payload.trim().to_uppercase())
-                    .copied()
-                    .unwrap_or(1)
-            } else {
-                1
-            }
-        })
-        .sum()
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -628,48 +482,6 @@ impl Api {
 mod tests {
     use super::*;
 
-    fn rule(kind: &str, payload: &str, disabled: bool) -> RuleItem {
-        RuleItem {
-            kind: kind.to_string(),
-            payload: payload.to_string(),
-            extra: RuleExtra {
-                disabled,
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn effective_rules_expand_rulesets_and_skip_disabled() {
-        let rules = vec![
-            rule("Domain", "example.com", false),
-            rule("RuleSet", "reject_domainset", false),
-            rule("MATCH", "", false),
-            rule("Domain", "off.example.com", true),
-            rule("RuleSet", "reject_domainset", true),
-        ];
-        let providers = vec![RuleProvider {
-            name: "reject_domainset".to_string(),
-            rule_count: 152_683,
-            ..Default::default()
-        }];
-        let no_geo = std::collections::HashMap::new();
-        assert_eq!(effective_rule_count(&rules, &providers, &no_geo), 152_685);
-        assert_eq!(
-            effective_rule_count(&[rule("RuleSet", "missing", false)], &[], &no_geo),
-            1
-        );
-        assert_eq!(effective_rule_count(&[], &[], &no_geo), 0);
-        let geosite = std::collections::HashMap::from([("CN".to_string(), 100)]);
-        let geo_rules = vec![
-            rule("GeoSite", "cn", false),
-            rule("GeoSite", "unknown", false),
-            rule("GeoSite", "CN", true),
-        ];
-        assert_eq!(effective_rule_count(&geo_rules, &[], &geosite), 101);
-    }
-
     #[test]
     fn conn_metadata_parses_kernel_payload() {
         // 内联真实 /connections 载荷形态（uid 为 JSON 数字）。
@@ -719,29 +531,4 @@ mod tests {
         assert!(!disabled.tun.enable);
     }
 
-    #[test]
-    fn process_memory_reads_current_process() {
-        assert_eq!(process_memory_bytes(0), None);
-        let bytes = process_memory_bytes(std::process::id()).expect("当前进程应可采样");
-        assert!(bytes > 0);
-    }
-
-    #[cfg(all(windows, target_pointer_width = "64"))]
-    #[test]
-    fn working_set_snapshot_walks_entries() {
-        // 两条目快照，间隔 160 字节；次条目 NextEntryOffset 为 0 表示结束。
-        let mut buf = vec![0u8; 320];
-        let put = |buf: &mut [u8], off: usize, val: u64| {
-            buf[off..off + 8].copy_from_slice(&val.to_le_bytes())
-        };
-        buf[0..4].copy_from_slice(&160u32.to_le_bytes());
-        put(&mut buf, 80, 111);
-        put(&mut buf, 144, 222_000);
-        put(&mut buf, 160 + 80, 333);
-        put(&mut buf, 160 + 144, 444_000);
-        assert_eq!(working_set_in_snapshot(&buf, 111), Some(222_000));
-        assert_eq!(working_set_in_snapshot(&buf, 333), Some(444_000));
-        assert_eq!(working_set_in_snapshot(&buf, 999), None);
-        assert_eq!(working_set_in_snapshot(&buf[..100], 111), None);
-    }
 }

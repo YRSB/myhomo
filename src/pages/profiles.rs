@@ -4,7 +4,8 @@ use gpui_kit_material::prelude::*;
 
 use crate::app::{Myhomo, ProfilesView};
 use crate::backend::api::{ProxyProvider, RuleProvider};
-use crate::backend::config::{ProviderTraffic, SubscriptionTraffic, editor_font_size_px};
+use crate::backend::config::editor_font_size_px;
+use crate::backend::profile::{ProviderTraffic, SubscriptionTraffic};
 use crate::domain::format::{bytes_text, thousands};
 use crate::domain::time::{ago_text, expire_date_text, rfc3339_to_unix};
 use crate::ui::*;

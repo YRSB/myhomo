@@ -151,7 +151,7 @@ fn main() {
                 async {}
             }));
 
-            let data_dir = backend::config::data_dir();
+            let data_dir = backend::build_info::data_dir();
             let settings = backend::config::load_settings(&data_dir);
             let (theme_id, _) = THEMES[settings.theme.min(THEMES.len() - 1)];
             let dark = if settings.follow_system {

@@ -509,12 +509,21 @@ mod tests {
     }
 
     fn serve_once(status: u16, body: &'static [u8]) -> String {
+        serve_once_capturing(status, body).0
+    }
+
+    fn serve_once_capturing(
+        status: u16,
+        body: &'static [u8],
+    ) -> (String, std::sync::mpsc::Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf);
+            let read = stream.read(&mut buf).unwrap_or(0);
+            let _ = tx.send(String::from_utf8_lossy(&buf[..read]).into_owned());
             let head = format!(
                 "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                 body.len()
@@ -522,7 +531,7 @@ mod tests {
             let _ = stream.write_all(head.as_bytes());
             let _ = stream.write_all(body);
         });
-        format!("http://{addr}/data")
+        (format!("http://{addr}/data"), rx)
     }
 
     #[test]
@@ -557,6 +566,25 @@ mod tests {
         let url = serve_once(500, b"boom");
         assert!(download_geo_file(&data, GeoKind::Mmdb, &url, &settings).is_err());
         assert_eq!(fs::read(&target).unwrap(), b"old");
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn download_sends_configured_user_agent() {
+        let data = temp_data_dir("user-agent");
+        let (url, head) = serve_once_capturing(200, b"ok");
+        download_geo_file(&data, GeoKind::Geoip, &url, &Settings::default()).unwrap();
+        let head = head.recv().unwrap().to_ascii_lowercase();
+        assert!(head.contains("user-agent: clash.meta"), "{head}");
+
+        let custom = Settings {
+            user_agent: "my-agent/1.0".into(),
+            ..Default::default()
+        };
+        let (url, head) = serve_once_capturing(200, b"ok");
+        download_geo_file(&data, GeoKind::Geoip, &url, &custom).unwrap();
+        let head = head.recv().unwrap().to_ascii_lowercase();
+        assert!(head.contains("user-agent: my-agent/1.0"), "{head}");
         let _ = fs::remove_dir_all(&data);
     }
 }

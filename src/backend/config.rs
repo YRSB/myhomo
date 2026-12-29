@@ -2633,4 +2633,75 @@ rules:
         assert_eq!(days_from_civil(1970, 1, 1), 0);
         assert_eq!(days_from_civil(2023, 11, 14), 1_700_000_000 / 86_400);
     }
+
+    #[test]
+    fn expire_date_text_formats_local_calendar_date() {
+        let text = expire_date_text(1_800_000_000);
+        assert!(text.starts_with("2027 年 1 月 1"), "{text}");
+        assert!(text.ends_with('日'), "{text}");
+    }
+
+    #[test]
+    fn byte_and_speed_formatting_contract() {
+        assert_eq!(split_bytes(0), ("0".to_string(), "B"));
+        assert_eq!(split_bytes(1023), ("1023".to_string(), "B"));
+        assert_eq!(split_bytes(1024), ("1.0".to_string(), "KB"));
+        assert_eq!(split_bytes(1536), ("1.5".to_string(), "KB"));
+        assert_eq!(split_bytes(3 * 1024u64.pow(4)), ("3.0".to_string(), "TB"));
+        assert_eq!(format_speed(1024.0), "1.0 KB/s");
+        assert_eq!(
+            split_speed(1_048_576.0),
+            ("1.0".to_string(), "MB/s".to_string())
+        );
+        assert_eq!(format_amount(0.0), "0 B");
+        assert_eq!(format_amount(1536.0), "1.5 KB");
+    }
+
+    #[test]
+    fn ago_text_reports_age_buckets() {
+        let now = now_unix();
+        assert_eq!(ago_text(0), "刚刚");
+        assert_eq!(ago_text(now + 3600), "刚刚");
+        assert_eq!(ago_text(now - 90), "1 分钟前");
+        assert_eq!(ago_text(now - 7_200), "2 小时前");
+        assert_eq!(ago_text(now - 3 * 86_400), "3 天前");
+    }
+
+    #[test]
+    fn runtime_config_preserves_proxy_group_order() {
+        let data = std::env::temp_dir().join(format!("myhomo-runtime-groups-{}", now_millis()));
+        fs::create_dir_all(data.join("profiles")).unwrap();
+        let profile = Profile {
+            id: "p1".into(),
+            name: "测试".into(),
+            kind: ProfileKind::Local,
+            url: String::new(),
+            proxies: 0,
+            proxy_providers: 0,
+            rule_providers: 0,
+            updated_at: 0,
+            auto_update: false,
+            auto_update_interval_hours: 24,
+            traffic: SubscriptionTraffic::default(),
+            provider_traffic: Vec::new(),
+        };
+        fs::write(
+            profile.yaml_path(&data),
+            "proxy-groups:\n  - name: ZETA\n    type: select\n    proxies: [DIRECT]\n  - name: ALPHA\n    type: select\n    proxies: [DIRECT]\n  - name: MID\n    type: select\n    proxies: [DIRECT]\nrules:\n  - MATCH,ZETA\n",
+        )
+        .unwrap();
+        let path = write_runtime_config(&data, &Settings::default(), Some(&profile)).unwrap();
+        let value: Value = yaml_serde::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let names: Vec<&str> = value
+            .as_mapping()
+            .unwrap()
+            .get("proxy-groups")
+            .and_then(Value::as_sequence)
+            .unwrap()
+            .iter()
+            .filter_map(|group| group.get("name").and_then(Value::as_str))
+            .collect();
+        assert_eq!(names, ["ZETA", "ALPHA", "MID"]);
+        let _ = fs::remove_dir_all(&data);
+    }
 }

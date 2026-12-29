@@ -15,8 +15,9 @@ use gpui_kit_material::prelude::*;
 use gpui_kit_material::theme;
 use gpui_kit_material::tokens::{elevation, shape::RADIUS_LARGE};
 
+use crate::app_task::{send_task, TaskEvent};
 use crate::backend::api::{
-    Connections, DelayHistory, LogEntry, ProxyInfo, ProxyProvider, RuleItem, RuleProvider,
+    Api, Connections, DelayHistory, LogEntry, ProxyInfo, ProxyProvider, RuleItem, RuleProvider,
 };
 use crate::backend::autolaunch;
 use crate::backend::build_info::data_dir;
@@ -397,6 +398,7 @@ pub struct Myhomo {
     pub(crate) theme_menu_open: bool,
 
     pub(crate) core: Arc<Core>,
+    task_tx: async_channel::Sender<TaskEvent>,
     pub(crate) settings: Settings,
     pub(crate) profiles: Vec<Profile>,
     pub(crate) profiles_view: ProfilesView,
@@ -813,6 +815,7 @@ impl Myhomo {
 
         let (tx, rx) = async_channel::unbounded::<CoreEvent>();
         let core = Core::new(data_dir, tx);
+        let (task_tx, task_rx) = async_channel::unbounded::<TaskEvent>();
         let geosite_counts = crate::backend::geo::geosite_rule_counts(&core.data_dir);
         core.set_conns_interval_ms(settings.conns_refresh_ms);
         let mut subs = vec![
@@ -949,6 +952,7 @@ impl Myhomo {
             rail_modal: false,
             theme_menu_open: false,
             core,
+            task_tx,
             settings,
             profiles,
             profiles_view: ProfilesView::List,
@@ -1192,6 +1196,18 @@ impl Myhomo {
             while let Ok(event) = rx.recv().await {
                 if this
                     .update(cx, |this, cx| this.handle_event(event, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        cx.spawn(async move |this, cx| {
+            while let Ok(event) = task_rx.recv().await {
+                if this
+                    .update(cx, |this, cx| this.handle_task(event, cx))
                     .is_err()
                 {
                     break;
@@ -1654,23 +1670,23 @@ impl Myhomo {
         self.helper_busy = true;
         self.helper_ready = probe.ready;
         self.helper_outdated = probe.ready;
-        let tx = self.core.events.clone();
+        let tx = self.task_tx.clone();
         let data_dir = self.core.data_dir.clone();
         std::thread::spawn(move || {
             let result = helper::authorize(&data_dir);
             match result {
-                Ok(()) => send_event(
+                Ok(()) => send_task(
                     &tx,
-                    CoreEvent::HelperResult {
+                    TaskEvent::HelperResult {
                         ok: true,
                         message: None,
                         enable_tun,
                         updated: updating,
                     },
                 ),
-                Err(error) => send_event(
+                Err(error) => send_task(
                     &tx,
-                    CoreEvent::HelperResult {
+                    TaskEvent::HelperResult {
                         ok: false,
                         message: Some(error),
                         enable_tun,
@@ -1697,12 +1713,12 @@ impl Myhomo {
         self.helper_outdated = false;
         self.settings.tun = false;
         self.persist_settings();
-        let tx = self.core.events.clone();
+        let tx = self.task_tx.clone();
         std::thread::spawn(move || {
             let message = helper::uninstall().err();
-            send_event(
+            send_task(
                 &tx,
-                CoreEvent::HelperRemoved {
+                TaskEvent::HelperRemoved {
                     ok: message.is_none(),
                     message,
                 },
@@ -1711,54 +1727,47 @@ impl Myhomo {
         cx.notify();
     }
 
-    pub(crate) fn refresh_configs(&self) {
+    /// 后台拉取一次内核数据，结果通过 `CoreEvent` 回到界面。
+    fn spawn_api_task(
+        &self,
+        failure: &'static str,
+        fetch: impl FnOnce(Api) -> Result<CoreEvent, String> + Send + 'static,
+    ) {
         if let Some(api) = self.core.api() {
             let tx = self.core.events.clone();
-            std::thread::spawn(move || match api.configs() {
-                Ok(configs) => send_event(&tx, CoreEvent::Configs(configs)),
-                Err(e) => send_event(&tx, CoreEvent::Error(format!("读取内核配置失败：{e}"))),
+            std::thread::spawn(move || match fetch(api) {
+                Ok(event) => send_event(&tx, event),
+                Err(e) => send_event(&tx, CoreEvent::Error(format!("{failure}：{e}"))),
             });
         }
+    }
+
+    pub(crate) fn refresh_configs(&self) {
+        self.spawn_api_task("读取内核配置失败", |api| {
+            api.configs().map(CoreEvent::Configs)
+        });
     }
 
     pub(crate) fn refresh_proxies(&self) {
-        if let Some(api) = self.core.api() {
-            let tx = self.core.events.clone();
-            std::thread::spawn(move || match api.proxies() {
-                Ok(proxies) => send_event(&tx, CoreEvent::Proxies(proxies)),
-                Err(e) => send_event(&tx, CoreEvent::Error(format!("获取代理列表失败：{e}"))),
-            });
-        }
+        self.spawn_api_task("获取代理列表失败", |api| {
+            api.proxies().map(CoreEvent::Proxies)
+        });
     }
 
     pub(crate) fn refresh_rules(&self) {
-        if let Some(api) = self.core.api() {
-            let tx = self.core.events.clone();
-            std::thread::spawn(move || match api.rules() {
-                Ok(rules) => send_event(&tx, CoreEvent::Rules(rules)),
-                Err(e) => send_event(&tx, CoreEvent::Error(format!("获取规则失败：{e}"))),
-            });
-        }
+        self.spawn_api_task("获取规则失败", |api| api.rules().map(CoreEvent::Rules));
     }
 
     pub(crate) fn refresh_rule_providers(&self) {
-        if let Some(api) = self.core.api() {
-            let tx = self.core.events.clone();
-            std::thread::spawn(move || match api.rule_providers() {
-                Ok(providers) => send_event(&tx, CoreEvent::RuleProviders(providers)),
-                Err(e) => send_event(&tx, CoreEvent::Error(format!("获取规则提供者失败：{e}"))),
-            });
-        }
+        self.spawn_api_task("获取规则提供者失败", |api| {
+            api.rule_providers().map(CoreEvent::RuleProviders)
+        });
     }
 
     pub(crate) fn refresh_proxy_providers(&self) {
-        if let Some(api) = self.core.api() {
-            let tx = self.core.events.clone();
-            std::thread::spawn(move || match api.proxy_providers() {
-                Ok(providers) => send_event(&tx, CoreEvent::ProxyProviders(providers)),
-                Err(e) => send_event(&tx, CoreEvent::Error(format!("获取代理提供者失败：{e}"))),
-            });
-        }
+        self.spawn_api_task("获取代理提供者失败", |api| {
+            api.proxy_providers().map(CoreEvent::ProxyProviders)
+        });
     }
 
     /// Parks a rule until the kernel reloads its config, or lets it match
@@ -2183,11 +2192,11 @@ impl Myhomo {
         // 循环并 panic；放到后台线程，选完后通过事件把路径带回 UI。
         self.local_browsing = true;
         let owner = crate::backend::window::hwnd(window);
-        let tx = self.core.events.clone();
+        let tx = self.task_tx.clone();
         std::thread::spawn(move || {
             let path = file_dialog::pick_yaml_file(owner)
                 .map(|path| path.to_string_lossy().to_string());
-            send_event(&tx, CoreEvent::LocalFilePicked { path });
+            send_task(&tx, TaskEvent::LocalFilePicked { path });
         });
         cx.notify();
     }
@@ -2205,17 +2214,17 @@ impl Myhomo {
         self.local_error = None;
         self.local_importing = true;
         self.local_open = false;
-        let tx = self.core.events.clone();
+        let tx = self.task_tx.clone();
         let dir = self.core.data_dir.clone();
         std::thread::spawn(move || match import_local_file(&dir, &path) {
-            Ok(profile) => send_event(
+            Ok(profile) => send_task(
                 &tx,
-                CoreEvent::Imported {
+                TaskEvent::Imported {
                     profile,
                     activate: true,
                 },
             ),
-            Err(e) => send_event(&tx, CoreEvent::Error(e)),
+            Err(e) => send_task(&tx, TaskEvent::Error(e)),
         });
         cx.notify();
     }
@@ -2407,18 +2416,18 @@ impl Myhomo {
         self.profile_error = None;
         self.importing = true;
         self.import_open = false;
-        let tx = self.core.events.clone();
+        let tx = self.task_tx.clone();
         let dir = self.core.data_dir.clone();
         let prefs = self.settings.download_prefs();
         std::thread::spawn(move || match download_profile(&dir, &url, None, &prefs) {
-            Ok(profile) => send_event(
+            Ok(profile) => send_task(
                 &tx,
-                CoreEvent::Imported {
+                TaskEvent::Imported {
                     profile,
                     activate: true,
                 },
             ),
-            Err(e) => send_event(&tx, CoreEvent::Error(e)),
+            Err(e) => send_task(&tx, TaskEvent::Error(e)),
         });
         cx.notify();
     }
@@ -2451,13 +2460,13 @@ impl Myhomo {
             return;
         }
         self.updating_profile = Some(profile.id.clone());
-        let tx = self.core.events.clone();
+        let tx = self.task_tx.clone();
         let dir = self.core.data_dir.clone();
         let prefs = self.settings.download_prefs();
         std::thread::spawn(
             move || match download_profile(&dir, &profile.url, Some(&profile), &prefs) {
-                Ok(updated) => send_event(&tx, CoreEvent::Updated { profile: updated }),
-                Err(e) => send_event(&tx, CoreEvent::Error(format!("更新订阅失败：{e}"))),
+                Ok(updated) => send_task(&tx, TaskEvent::Updated { profile: updated }),
+                Err(e) => send_task(&tx, TaskEvent::Error(format!("更新订阅失败：{e}"))),
             },
         );
     }
@@ -2471,16 +2480,16 @@ impl Myhomo {
             return;
         }
         self.provider_traffic_fetching = Some(profile.id.clone());
-        let tx = self.core.events.clone();
+        let tx = self.task_tx.clone();
         let dir = self.core.data_dir.clone();
         let prefs = self.settings.download_prefs();
         let profile = profile.clone();
         let profile_id = profile.id.clone();
         std::thread::spawn(move || {
             let rows = fetch_provider_traffic(&dir, &profile, &prefs);
-            send_event(
+            send_task(
                 &tx,
-                CoreEvent::ProviderTraffic { profile_id, rows },
+                TaskEvent::ProviderTraffic { profile_id, rows },
             );
         });
     }
@@ -3476,25 +3485,9 @@ impl Myhomo {
         cx.notify();
     }
 
-    pub(crate) fn set_tun(&mut self, on: bool, cx: &mut Context<Self>) {
-        if self.settings.tun == on {
-            return;
-        }
-        self.settings.tun = on;
-        self.tun.wanted = on;
-        self.persist_settings();
-        if !on {
-            self.tun.failure = None;
-            if self.kernel_running {
-                self.tun.pending = Some(false);
-                self.core
-                    .apply_tun(self.settings.clone(), self.selected_profile(), false);
-            } else {
-                self.tun.pending = None;
-            }
-            cx.notify();
-            return;
-        }
+    /// 按当前 Helper 与内核状态应用开启 TUN 的意图；`set_tun(true)` 与
+    /// 「重试」共用这一条判定路径。
+    fn apply_tun_enable(&mut self, cx: &mut Context<Self>) {
         let probe = helper::probe();
         self.helper_ready = probe.ready;
         self.helper_outdated = probe.ready && !probe.current;
@@ -3528,6 +3521,28 @@ impl Myhomo {
                 self.install_helper(true, cx);
             }
         }
+    }
+
+    pub(crate) fn set_tun(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.settings.tun == on {
+            return;
+        }
+        self.settings.tun = on;
+        self.tun.wanted = on;
+        self.persist_settings();
+        if !on {
+            self.tun.failure = None;
+            if self.kernel_running {
+                self.tun.pending = Some(false);
+                self.core
+                    .apply_tun(self.settings.clone(), self.selected_profile(), false);
+            } else {
+                self.tun.pending = None;
+            }
+            cx.notify();
+            return;
+        }
+        self.apply_tun_enable(cx);
         cx.notify();
     }
 
@@ -3540,30 +3555,7 @@ impl Myhomo {
             cx.notify();
             return;
         }
-        let probe = helper::probe();
-        self.helper_ready = probe.ready;
-        self.helper_outdated = probe.ready && !probe.current;
-        match plan_tun_enable_action(current_platform(), true, self.tun.owner, probe) {
-            TunEnableAction::SaveOnly => {}
-            TunEnableAction::ApplyHot => {
-                self.tun.pending = Some(true);
-                self.tun.failure = None;
-                self.core
-                    .apply_tun(self.settings.clone(), self.selected_profile(), true);
-            }
-            TunEnableAction::RebuildSession => self.restart_for_tun_with_helper(cx),
-            TunEnableAction::AuthorizeHelper { outdated } => {
-                self.tun.pending = None;
-                self.tun.failure = Some(if outdated {
-                    TunFailure::HelperOutdated
-                } else if cfg!(target_os = "linux") {
-                    TunFailure::PermissionMissing
-                } else {
-                    TunFailure::HelperMissing
-                });
-                self.install_helper(true, cx);
-            }
-        }
+        self.apply_tun_enable(cx);
         cx.notify();
     }
 
@@ -3709,13 +3701,13 @@ impl Myhomo {
         let text = usage::export_csv(&self.usage, &dates, filter);
         self.usage_export_busy = true;
         let owner = crate::backend::window::hwnd(window);
-        let tx = self.core.events.clone();
+        let tx = self.task_tx.clone();
         std::thread::spawn(move || {
             let name = format!("myhomo-usage-{today}.csv");
             let Some(path) = file_dialog::save_usage_file(owner, &name) else {
-                send_event(
+                send_task(
                     &tx,
-                    CoreEvent::UsageExported {
+                    TaskEvent::UsageExported {
                         ok: false,
                         message: String::new(),
                     },
@@ -3723,16 +3715,16 @@ impl Myhomo {
                 return;
             };
             match fs::write(&path, text) {
-                Ok(()) => send_event(
+                Ok(()) => send_task(
                     &tx,
-                    CoreEvent::UsageExported {
+                    TaskEvent::UsageExported {
                         ok: true,
                         message: format!("已导出流量统计：{}", path.display()),
                     },
                 ),
-                Err(error) => send_event(
+                Err(error) => send_task(
                     &tx,
-                    CoreEvent::UsageExported {
+                    TaskEvent::UsageExported {
                         ok: false,
                         message: format!("写入流量统计失败：{error}"),
                     },
@@ -3752,12 +3744,12 @@ impl Myhomo {
             return;
         };
         self.dns_cache_busy = true;
-        let tx = self.core.events.clone();
+        let tx = self.task_tx.clone();
         std::thread::spawn(move || {
             let result = api.flush_dns_cache();
-            send_event(
+            send_task(
                 &tx,
-                CoreEvent::DnsCacheCleared {
+                TaskEvent::DnsCacheCleared {
                     message: result.err(),
                 },
             );
@@ -3775,12 +3767,12 @@ impl Myhomo {
             return;
         };
         self.fakeip_cache_busy = true;
-        let tx = self.core.events.clone();
+        let tx = self.task_tx.clone();
         std::thread::spawn(move || {
             let result = api.flush_fakeip_cache();
-            send_event(
+            send_task(
                 &tx,
-                CoreEvent::FakeIpCacheCleared {
+                TaskEvent::FakeIpCacheCleared {
                     message: result.err(),
                 },
             );
@@ -3802,13 +3794,13 @@ impl Myhomo {
         };
         self.backup_export_busy = true;
         let owner = crate::backend::window::hwnd(window);
-        let tx = self.core.events.clone();
+        let tx = self.task_tx.clone();
         std::thread::spawn(move || {
             let name = format!("myhomo-backup-{}.json", now_unix());
             let Some(path) = file_dialog::save_backup_file(owner, &name) else {
-                send_event(
+                send_task(
                     &tx,
-                    CoreEvent::BackupExported {
+                    TaskEvent::BackupExported {
                         ok: false,
                         message: String::new(),
                     },
@@ -3816,16 +3808,16 @@ impl Myhomo {
                 return;
             };
             match fs::write(&path, json) {
-                Ok(()) => send_event(
+                Ok(()) => send_task(
                     &tx,
-                    CoreEvent::BackupExported {
+                    TaskEvent::BackupExported {
                         ok: true,
                         message: format!("已导出备份：{}", path.display()),
                     },
                 ),
-                Err(error) => send_event(
+                Err(error) => send_task(
                     &tx,
-                    CoreEvent::BackupExported {
+                    TaskEvent::BackupExported {
                         ok: false,
                         message: format!("写入备份失败：{error}"),
                     },
@@ -3841,12 +3833,12 @@ impl Myhomo {
         }
         self.backup_import_busy = true;
         let owner = crate::backend::window::hwnd(window);
-        let tx = self.core.events.clone();
+        let tx = self.task_tx.clone();
         std::thread::spawn(move || {
             let Some(path) = file_dialog::pick_backup_file(owner) else {
-                send_event(
+                send_task(
                     &tx,
-                    CoreEvent::BackupImportReady {
+                    TaskEvent::BackupImportReady {
                         backup: None,
                         error: None,
                     },
@@ -3857,16 +3849,16 @@ impl Myhomo {
                 .map_err(|e| format!("读取备份文件失败：{e}"))
                 .and_then(|text| parse_backup(&text));
             match result {
-                Ok(backup) => send_event(
+                Ok(backup) => send_task(
                     &tx,
-                    CoreEvent::BackupImportReady {
+                    TaskEvent::BackupImportReady {
                         backup: Some(backup),
                         error: None,
                     },
                 ),
-                Err(error) => send_event(
+                Err(error) => send_task(
                     &tx,
-                    CoreEvent::BackupImportReady {
+                    TaskEvent::BackupImportReady {
                         backup: None,
                         error: Some(error),
                     },
@@ -3970,13 +3962,13 @@ impl Myhomo {
         text.push_str("\r\n");
         self.log_export_busy = true;
         let owner = crate::backend::window::hwnd(window);
-        let tx = self.core.events.clone();
+        let tx = self.task_tx.clone();
         std::thread::spawn(move || {
             let name = format!("myhomo-log-{}.txt", now_unix());
             let Some(path) = file_dialog::save_log_file(owner, &name) else {
-                send_event(
+                send_task(
                     &tx,
-                    CoreEvent::LogExported {
+                    TaskEvent::LogExported {
                         ok: false,
                         message: String::new(),
                     },
@@ -3984,16 +3976,16 @@ impl Myhomo {
                 return;
             };
             match fs::write(&path, text) {
-                Ok(()) => send_event(
+                Ok(()) => send_task(
                     &tx,
-                    CoreEvent::LogExported {
+                    TaskEvent::LogExported {
                         ok: true,
                         message: format!("已导出日志：{}", path.display()),
                     },
                 ),
-                Err(error) => send_event(
+                Err(error) => send_task(
                     &tx,
-                    CoreEvent::LogExported {
+                    TaskEvent::LogExported {
                         ok: false,
                         message: format!("写入日志失败：{error}"),
                     },
@@ -4116,7 +4108,7 @@ impl Myhomo {
         self.check_update(false, cx);
     }
 
-    /// 在后台检查更新，完成后通过 `CoreEvent::UpdateChecked` 回到界面。
+    /// 在后台检查更新，完成后通过 `TaskEvent::UpdateChecked` 回到界面。
     pub(crate) fn check_update(&mut self, manual: bool, cx: &mut Context<Self>) {
         if matches!(self.update_state, UpdateState::Checking) {
             return;
@@ -4128,10 +4120,10 @@ impl Myhomo {
             self.settings.last_update_check = now;
             self.persist_settings();
         }
-        let tx = self.core.events.clone();
+        let tx = self.task_tx.clone();
         std::thread::spawn(move || {
             let result = update::check_for_update();
-            send_event(&tx, CoreEvent::UpdateChecked { result });
+            send_task(&tx, TaskEvent::UpdateChecked { result });
         });
         cx.notify();
     }
@@ -4174,7 +4166,7 @@ impl Myhomo {
         }
     }
 
-    /// 后台下载一个地理数据文件，完成后通过 `CoreEvent::GeoFileUpdated` 回到界面。
+    /// 后台下载一个地理数据文件，完成后通过 `TaskEvent::GeoFileUpdated` 回到界面。
     pub(crate) fn update_geo_file(&mut self, kind: GeoKind, cx: &mut Context<Self>) {
         if self.geo_updating[kind.index()] {
             return;
@@ -4186,12 +4178,12 @@ impl Myhomo {
             .url_or_default(kind);
         self.geo_updating[kind.index()] = true;
         self.geo_attempts[kind.index()] = now_unix();
-        let tx = self.core.events.clone();
+        let tx = self.task_tx.clone();
         let dir = self.core.data_dir.clone();
         let prefs = self.settings.download_prefs();
         std::thread::spawn(move || {
             let result = download_geo_file(&dir, kind, &url, &prefs);
-            send_event(&tx, CoreEvent::GeoFileUpdated { kind, result });
+            send_task(&tx, TaskEvent::GeoFileUpdated { kind, result });
         });
         cx.notify();
     }
@@ -4497,56 +4489,6 @@ impl Myhomo {
                     self.show_snackbar(message);
                 }
             }
-            CoreEvent::HelperResult {
-                ok,
-                message,
-                enable_tun,
-                updated,
-            } => {
-                self.helper_busy = false;
-                let probe = helper::probe();
-                self.helper_ready = probe.ready;
-                self.helper_outdated = probe.ready && !probe.current;
-                if ok && probe.current {
-                    let label = helper_label();
-                    if enable_tun {
-                        self.settings.tun = true;
-                        self.tun.wanted = true;
-                        self.persist_settings();
-                    }
-                    let message = if enable_tun {
-                        if updated {
-                            format!("{label}已更新，TUN 模式已开启")
-                        } else {
-                            format!("{label}已就绪，TUN 模式已开启")
-                        }
-                    } else if updated {
-                        format!("{label}已更新到当前版本")
-                    } else {
-                        format!("{label}已就绪")
-                    };
-                    if should_rebuild_session_after_helper(
-                        ok,
-                        probe.current,
-                        self.kernel_running,
-                        self.settings.tun,
-                    ) {
-                        self.restart_for_tun_with_helper(cx);
-                    } else if enable_tun {
-                        self.tun.failure = None;
-                    }
-                    self.show_snackbar(message);
-                } else {
-                    let text = message.unwrap_or_else(|| "更新后版本仍不匹配".into());
-                    if let Some(failure) = helper_auth_failure(enable_tun, &text) {
-                        self.tun.failure = Some(failure);
-                        self.tun.pending = None;
-                    } else if !updated {
-                        self.kernel_message = Some(format!("{}不可用：{text}", helper_label()));
-                    }
-                    self.show_snackbar(format!("授权失败：{}", truncate(&text, 120)));
-                }
-            }
             CoreEvent::Configs(configs) => {
                 if matches!(configs.mode.as_str(), "rule" | "global" | "direct") {
                     self.settings.mode = configs.mode;
@@ -4640,26 +4582,6 @@ impl Myhomo {
                 self.config_saving = false;
                 self.config_error = Some(message);
                 notify = self.page == "profiles";
-            }
-            CoreEvent::HelperRemoved { ok, message } => {
-                self.helper_busy = false;
-                let probe = helper::probe();
-                self.helper_ready = probe.ready;
-                self.helper_outdated = probe.ready && !probe.current;
-                if ok {
-                    self.show_snackbar(if cfg!(target_os = "linux") {
-                        "TUN 权限已撤销".to_string()
-                    } else {
-                        "Helper 服务已卸载".to_string()
-                    });
-                } else {
-                    let text = message.unwrap_or_else(|| "未知错误".into());
-                    self.show_snackbar(format!(
-                        "移除 {} 失败：{}",
-                        helper_label(),
-                        truncate(&text, 120)
-                    ));
-                }
             }
             CoreEvent::Connections(mut conns) => {
                 let unchanged = conns == self.conns;
@@ -4758,25 +4680,86 @@ impl Myhomo {
                 self.show_snackbar("配置已重新加载");
                 self.refresh_all();
             }
-            CoreEvent::Error(message) => {
-                let import_failed = self.importing;
-                let local_failed = self.local_importing;
-                if local_failed {
-                    self.local_error = Some(message);
-                    self.local_open = true;
-                    self.local_focus = true;
-                } else if import_failed {
-                    self.profile_error = Some(message);
-                    self.import_open = true;
-                    self.import_focus = true;
-                } else {
+            CoreEvent::Error(message) => self.handle_task_error(message),
+        }
+        if notify {
+            cx.notify();
+        }
+    }
+
+    fn handle_task(&mut self, event: TaskEvent, cx: &mut Context<Self>) {
+        match event {
+            TaskEvent::HelperResult {
+                ok,
+                message,
+                enable_tun,
+                updated,
+            } => {
+                self.helper_busy = false;
+                let probe = helper::probe();
+                self.helper_ready = probe.ready;
+                self.helper_outdated = probe.ready && !probe.current;
+                if ok && probe.current {
+                    let label = helper_label();
+                    if enable_tun {
+                        self.settings.tun = true;
+                        self.tun.wanted = true;
+                        self.persist_settings();
+                    }
+                    let message = if enable_tun {
+                        if updated {
+                            format!("{label}已更新，TUN 模式已开启")
+                        } else {
+                            format!("{label}已就绪，TUN 模式已开启")
+                        }
+                    } else if updated {
+                        format!("{label}已更新到当前版本")
+                    } else {
+                        format!("{label}已就绪")
+                    };
+                    if should_rebuild_session_after_helper(
+                        ok,
+                        probe.current,
+                        self.kernel_running,
+                        self.settings.tun,
+                    ) {
+                        self.restart_for_tun_with_helper(cx);
+                    } else if enable_tun {
+                        self.tun.failure = None;
+                    }
                     self.show_snackbar(message);
+                } else {
+                    let text = message.unwrap_or_else(|| "更新后版本仍不匹配".into());
+                    if let Some(failure) = helper_auth_failure(enable_tun, &text) {
+                        self.tun.failure = Some(failure);
+                        self.tun.pending = None;
+                    } else if !updated {
+                        self.kernel_message = Some(format!("{}不可用：{text}", helper_label()));
+                    }
+                    self.show_snackbar(format!("授权失败：{}", truncate(&text, 120)));
                 }
-                self.importing = false;
-                self.local_importing = false;
-                self.updating_profile = None;
             }
-            CoreEvent::Imported { profile, activate } => {
+            TaskEvent::HelperRemoved { ok, message } => {
+                self.helper_busy = false;
+                let probe = helper::probe();
+                self.helper_ready = probe.ready;
+                self.helper_outdated = probe.ready && !probe.current;
+                if ok {
+                    self.show_snackbar(if cfg!(target_os = "linux") {
+                        "TUN 权限已撤销".to_string()
+                    } else {
+                        "Helper 服务已卸载".to_string()
+                    });
+                } else {
+                    let text = message.unwrap_or_else(|| "未知错误".into());
+                    self.show_snackbar(format!(
+                        "移除 {} 失败：{}",
+                        helper_label(),
+                        truncate(&text, 120)
+                    ));
+                }
+            }
+            TaskEvent::Imported { profile, activate } => {
                 self.importing = false;
                 self.local_importing = false;
                 self.profile_error = None;
@@ -4809,7 +4792,7 @@ impl Myhomo {
                     }
                 }
             }
-            CoreEvent::Updated { profile } => {
+            TaskEvent::Updated { profile } => {
                 self.updating_profile = None;
                 self.auto_update_attempts.remove(&profile.id);
                 if let Some(existing) = self.profiles.iter_mut().find(|p| p.id == profile.id) {
@@ -4829,7 +4812,7 @@ impl Myhomo {
                         .reload_config(self.settings.clone(), Some(profile));
                 }
             }
-            CoreEvent::ProviderTraffic { profile_id, rows } => {
+            TaskEvent::ProviderTraffic { profile_id, rows } => {
                 self.provider_traffic_fetching = None;
                 if let Some(existing) = self
                     .profiles
@@ -4840,7 +4823,7 @@ impl Myhomo {
                 }
                 let _ = save_profiles(&self.core.data_dir, &self.profiles);
             }
-            CoreEvent::LocalFilePicked { path } => {
+            TaskEvent::LocalFilePicked { path } => {
                 self.local_browsing = false;
                 if let Some(path) = path.filter(|_| self.local_open) {
                     self.pending_local_path = Some(path);
@@ -4848,7 +4831,7 @@ impl Myhomo {
                     self.local_focus = true;
                 }
             }
-            CoreEvent::DnsCacheCleared { message } => {
+            TaskEvent::DnsCacheCleared { message } => {
                 self.dns_cache_busy = false;
                 match message {
                     Some(error) => self.show_snackbar(format!(
@@ -4858,7 +4841,7 @@ impl Myhomo {
                     None => self.show_snackbar("DNS 缓存已清空"),
                 }
             }
-            CoreEvent::FakeIpCacheCleared { message } => {
+            TaskEvent::FakeIpCacheCleared { message } => {
                 self.fakeip_cache_busy = false;
                 match message {
                     Some(error) => self.show_snackbar(format!(
@@ -4868,13 +4851,13 @@ impl Myhomo {
                     None => self.show_snackbar("Fake-IP 缓存已清空"),
                 }
             }
-            CoreEvent::BackupExported { ok, message } => {
+            TaskEvent::BackupExported { ok, message } => {
                 self.backup_export_busy = false;
                 if ok || !message.is_empty() {
                     self.show_snackbar(message);
                 }
             }
-            CoreEvent::BackupImportReady { backup, error } => {
+            TaskEvent::BackupImportReady { backup, error } => {
                 self.backup_import_busy = false;
                 if let Some(backup) = backup {
                     self.confirm_restore = Some(backup);
@@ -4883,19 +4866,19 @@ impl Myhomo {
                     self.show_snackbar(format!("读取备份失败：{}", truncate(&error, 120)));
                 }
             }
-            CoreEvent::LogExported { ok, message } => {
+            TaskEvent::LogExported { ok, message } => {
                 self.log_export_busy = false;
                 if ok || !message.is_empty() {
                     self.show_snackbar(message);
                 }
             }
-            CoreEvent::UsageExported { ok, message } => {
+            TaskEvent::UsageExported { ok, message } => {
                 self.usage_export_busy = false;
                 if ok || !message.is_empty() {
                     self.show_snackbar(message);
                 }
             }
-            CoreEvent::GeoFileUpdated { kind, result } => {
+            TaskEvent::GeoFileUpdated { kind, result } => {
                 self.geo_updating[kind.index()] = false;
                 match result {
                     Ok(_) => {
@@ -4918,7 +4901,7 @@ impl Myhomo {
                     )),
                 }
             }
-            CoreEvent::UpdateChecked { result } => {
+            TaskEvent::UpdateChecked { result } => {
                 let manual = std::mem::replace(&mut self.update_manual, false);
                 match result {
                     Ok(info) => {
@@ -4945,10 +4928,28 @@ impl Myhomo {
                     }
                 }
             }
+            TaskEvent::Error(message) => self.handle_task_error(message),
         }
-        if notify {
-            cx.notify();
+        cx.notify();
+    }
+
+    fn handle_task_error(&mut self, message: String) {
+        let import_failed = self.importing;
+        let local_failed = self.local_importing;
+        if local_failed {
+            self.local_error = Some(message);
+            self.local_open = true;
+            self.local_focus = true;
+        } else if import_failed {
+            self.profile_error = Some(message);
+            self.import_open = true;
+            self.import_focus = true;
+        } else {
+            self.show_snackbar(message);
         }
+        self.importing = false;
+        self.local_importing = false;
+        self.updating_profile = None;
     }
 
     fn rail_docked(&self, window: f32) -> bool {

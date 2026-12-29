@@ -1,6 +1,7 @@
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 
 mod app;
+mod app_task;
 mod backend;
 mod domain;
 mod pages;

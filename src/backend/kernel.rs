@@ -15,14 +15,12 @@ use super::api::{
     Api, Configs, Connections, LogEntry, ProxyInfo, ProxyProvider, RuleItem, RuleProvider,
 };
 use super::build_info::{bundled_kernel_size, kernel_sidecar_filename};
-use super::config::{BackupFile, Settings};
+use super::config::Settings;
 #[cfg(debug_assertions)]
 use super::build_info::EMBEDDED_KERNEL_FINGERPRINT;
-use super::geo::GeoKind;
 use super::helper;
-use super::profile::{Profile, ProviderTraffic};
+use super::profile::Profile;
 use super::runtime_config::write_runtime_config;
-use super::update::UpdateInfo;
 
 #[cfg(all(debug_assertions, windows))]
 const EMBEDDED_KERNEL: &[u8] = include_bytes!("../../resources/bin/concord.exe");
@@ -394,70 +392,6 @@ pub enum CoreEvent {
     },
     Reloaded,
     Error(String),
-    Imported {
-        profile: Profile,
-        activate: bool,
-    },
-    Updated {
-        profile: Profile,
-    },
-    /// 本地配置各 http 代理提供者的流量头拉取结果。
-    ProviderTraffic {
-        profile_id: String,
-        rows: Vec<ProviderTraffic>,
-    },
-    /// 系统文件选择对话框关闭：选中的路径，取消时为 `None`。
-    LocalFilePicked {
-        path: Option<String>,
-    },
-    HelperResult {
-        ok: bool,
-        message: Option<String>,
-        enable_tun: bool,
-        updated: bool,
-    },
-    /// Helper 服务卸载的结果；`message` 有值即失败原因。
-    HelperRemoved {
-        ok: bool,
-        message: Option<String>,
-    },
-    /// 清空 DNS 缓存请求结束；`message` 有值即失败原因。
-    DnsCacheCleared {
-        message: Option<String>,
-    },
-    /// 清空 Fake-IP 映射缓存请求结束；`message` 有值即失败原因。
-    FakeIpCacheCleared {
-        message: Option<String>,
-    },
-    /// 备份导出结束；`message` 为空且 `ok` 为假表示用户取消。
-    BackupExported {
-        ok: bool,
-        message: String,
-    },
-    /// 备份文件已读取并解析，等待用户确认覆盖；或解析失败。
-    BackupImportReady {
-        backup: Option<BackupFile>,
-        error: Option<String>,
-    },
-    /// 日志导出结束；`message` 为空且 `ok` 为假表示用户取消。
-    LogExported {
-        ok: bool,
-        message: String,
-    },
-    /// 流量统计导出结束；`message` 为空且 `ok` 为假表示用户取消。
-    UsageExported {
-        ok: bool,
-        message: String,
-    },
-    /// 检查更新结束；失败时携带原因。
-    UpdateChecked {
-        result: Result<UpdateInfo, String>,
-    },
-    /// 地理数据文件更新结束；成功带新文件大小，失败带原因。
-    GeoFileUpdated {
-        kind: GeoKind,
-        result: Result<u64, String>,
-    },
 }
 
 pub fn send_event(tx: &Sender<CoreEvent>, event: CoreEvent) {

@@ -4,6 +4,8 @@ use std::time::Duration;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Deserializer};
 
+use super::net::{build_client, HttpClientConfig};
+
 /// 进程工作集内存（字节）。进程不存在或平台不支持时为 `None`。
 /// Windows 下 OpenProcess 被拒（Helper 以 SYSTEM 启动的内核）时回退系统进程快照。
 pub fn process_memory_bytes(pid: u32) -> Option<u64> {
@@ -400,18 +402,28 @@ impl Api {
     }
 
     pub fn with_connect_timeout(port: u16, secret: &str, connect_timeout: Duration) -> Self {
-        let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(8))
-            .connect_timeout(connect_timeout)
-            .no_proxy()
-            .build()
-            .expect("build http client");
-        let stream_client = reqwest::blocking::Client::builder()
-            .timeout(None)
-            .connect_timeout(Duration::from_secs(3))
-            .no_proxy()
-            .build()
-            .expect("build stream client");
+        let client = build_client(
+            &HttpClientConfig {
+                user_agent: None,
+                timeout: Some(Duration::from_secs(8)),
+                connect_timeout,
+                accept_invalid_certs: false,
+                no_proxy: true,
+            },
+            "创建内核客户端失败",
+        )
+        .expect("build http client");
+        let stream_client = build_client(
+            &HttpClientConfig {
+                user_agent: None,
+                timeout: None,
+                connect_timeout: Duration::from_secs(3),
+                accept_invalid_certs: false,
+                no_proxy: true,
+            },
+            "创建流式客户端失败",
+        )
+        .expect("build stream client");
         Self {
             client,
             stream_client,

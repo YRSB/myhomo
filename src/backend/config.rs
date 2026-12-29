@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use yaml_serde::{Mapping, Value};
 
 use super::hotkeys::HotkeyBinding;
+use super::net::{build_client, DownloadPrefs, HttpClientConfig};
 
 use crate::domain::time::{now_millis, now_unix};
 
@@ -623,6 +624,13 @@ impl Default for Settings {
     }
 }
 
+impl Settings {
+    /// 下载类请求（订阅、代理提供者、地理数据）的网络偏好。
+    pub fn download_prefs(&self) -> DownloadPrefs {
+        DownloadPrefs::new(&self.user_agent, self.check_certificate)
+    }
+}
+
 /// 把某个 DNS 覆写项对应的设置恢复为默认值（添加或移除覆写项时）。
 pub fn reset_dns_setting(settings: &mut Settings, key: DnsOverrideKey) {
     let defaults = Settings::default();
@@ -1021,19 +1029,13 @@ pub fn apply_backup(data_dir: &Path, backup: &BackupFile) -> Result<(), String> 
 }
 
 fn http_client(settings: &Settings, timeout_secs: u64) -> Result<reqwest::blocking::Client, String> {
-    let user_agent = settings.user_agent.trim();
-    let user_agent = if user_agent.is_empty() {
-        "clash.meta"
-    } else {
-        user_agent
-    };
-    reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(timeout_secs))
-        .connect_timeout(Duration::from_secs(10))
-        .user_agent(user_agent)
-        .danger_accept_invalid_certs(!settings.check_certificate)
-        .build()
-        .map_err(|e| format!("创建下载客户端失败：{e}"))
+    build_client(
+        &HttpClientConfig::download(
+            &settings.download_prefs(),
+            Duration::from_secs(timeout_secs),
+        ),
+        "创建下载客户端失败",
+    )
 }
 
 /// 配置文本中带 `url` 的代理提供者（http 型），按 YAML 中的顺序返回（名称、地址）。

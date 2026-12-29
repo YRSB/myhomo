@@ -7,6 +7,7 @@ pub mod geo;
 pub mod helper;
 pub mod hotkeys;
 pub mod kernel;
+pub mod net;
 pub mod system_proxy;
 pub mod touch;
 pub mod tray;

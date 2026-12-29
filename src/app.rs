@@ -4199,9 +4199,9 @@ impl Myhomo {
         self.geo_attempts[kind.index()] = now_unix();
         let tx = self.core.events.clone();
         let dir = self.core.data_dir.clone();
-        let settings = self.settings.clone();
+        let prefs = self.settings.download_prefs();
         std::thread::spawn(move || {
-            let result = download_geo_file(&dir, kind, &url, &settings);
+            let result = download_geo_file(&dir, kind, &url, &prefs);
             send_event(&tx, CoreEvent::GeoFileUpdated { kind, result });
         });
         cx.notify();

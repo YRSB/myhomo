@@ -297,13 +297,13 @@ pub(crate) enum UsageChart {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct UsageBarHover {
+pub(crate) struct UsageChartHover {
     pub chart: UsageChart,
     pub index: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum UsageBarFocus {
+pub(crate) enum UsageChartFocus {
     Hour(u8),
     Day(String),
 }
@@ -561,8 +561,8 @@ pub struct Myhomo {
     pub(crate) usage_sort_open: bool,
     pub(crate) usage_show_all: bool,
     pub(crate) usage_selected: Option<String>,
-    pub(crate) usage_bar_focus: Option<UsageBarFocus>,
-    pub(crate) usage_bar_hover: Option<UsageBarHover>,
+    pub(crate) usage_chart_focus: Option<UsageChartFocus>,
+    pub(crate) usage_chart_hover: Option<UsageChartHover>,
     pub(crate) usage_export_busy: bool,
     pub(crate) confirm_clear_usage: bool,
     /// Per-connection throughput in bytes per second, keyed by connection id.
@@ -1082,8 +1082,8 @@ impl Myhomo {
             usage_sort_open: false,
             usage_show_all: false,
             usage_selected: None,
-            usage_bar_focus: None,
-            usage_bar_hover: None,
+            usage_chart_focus: None,
+            usage_chart_hover: None,
             usage_export_busy: false,
             confirm_clear_usage: false,
             conn_speeds: HashMap::new(),
@@ -1578,7 +1578,7 @@ impl Myhomo {
         }
         if page != "usage" {
             self.usage_sort_open = false;
-            self.usage_bar_hover = None;
+            self.usage_chart_hover = None;
         }
         if page == "profiles" {
             self.profiles_view = ProfilesView::List;
@@ -3658,8 +3658,8 @@ impl Myhomo {
                 self.usage_saved_at = Instant::now();
                 self.usage_show_all = false;
                 self.usage_selected = None;
-                self.usage_bar_focus = None;
-                self.usage_bar_hover = None;
+                self.usage_chart_focus = None;
+                self.usage_chart_hover = None;
                 self.show_snackbar("流量统计已清空");
             }
             Err(error) => {

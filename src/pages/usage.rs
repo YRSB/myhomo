@@ -2,7 +2,7 @@ use gpui_kit::{prelude::*, *};
 use gpui_kit_material::color::{Color, Scheme};
 use gpui_kit_material::prelude::*;
 
-use crate::app::{Myhomo, SettingsPane, UsageBarFocus, UsageBarHover, UsageChart};
+use crate::app::{Myhomo, SettingsPane, UsageChart, UsageChartFocus, UsageChartHover};
 use crate::backend::usage::{
     self, TrafficAmount, UsageDimension, UsageFilter, UsageRange, UsageSort,
 };
@@ -11,9 +11,16 @@ use crate::domain::time::now_day_hour;
 use crate::ui::*;
 
 const TOP_ROWS: usize = 12;
-/// Visual gap between chart bars; each bar's hover target absorbs half of it.
-const BAR_GAP: f32 = 3.;
-const MAX_BAR_WIDTH: f32 = 44.;
+/// 折线宽度、数据点半径与焦点点放大半径（px）。
+const LINE_WIDTH: f32 = 2.;
+const POINT_RADIUS: f32 = 2.;
+const FOCUS_POINT_RADIUS: f32 = 3.;
+/// 折线在画布上下留出线宽与圆点余量；0 值落在底部基线上。
+const LINE_TOP_PAD: f32 = 4.;
+const LINE_BOTTOM_PAD: f32 = 2.;
+/// Y 轴数值列的宽度与到绘图区的间距（px）。
+const Y_AXIS_WIDTH: f32 = 56.;
+const Y_AXIS_GAP: f32 = 8.;
 const DOWNLOAD_ROLE: ColorRole = ColorRole::PRIMARY;
 const UPLOAD_ROLE_CANDIDATES: [ColorRole; 3] = [
     ColorRole::TERTIARY,
@@ -33,11 +40,12 @@ const SORTS: [UsageSort; 4] = [
     UsageSort::Name,
 ];
 
-/// Download stays on the theme's primary; upload takes the theme role farthest
-/// in hue among the candidates so green or teal accents cannot merge the two.
+/// 图表调色板：主色（download）绘制总流量折线；upload 保留给双系列主题的
+/// 色相距离与对比度契约测试，当前不参与绘制。
 #[derive(Clone, Copy)]
 struct UsageChartColors {
     download: ColorRole,
+    #[allow(dead_code)]
     upload: ColorRole,
 }
 
@@ -193,66 +201,288 @@ fn legend_item(label: &'static str, role: ColorRole) -> Div {
         .child(text(TypeRole::LabelSmall, ColorRole::ON_SURFACE_VARIANT, label))
 }
 
-fn bar_chart(
+/// 折线图的像素几何：`count` 个等宽槽位，x 取槽中心，y 把字节值线性映射到
+/// `[top, bottom]`，0 落在底部基线；全零数据（max 为 0）时 y 恒为基线。
+#[derive(Clone, Copy, Debug)]
+struct LineGeometry {
+    top: f32,
+    bottom: f32,
+    width: f32,
+    count: usize,
+}
+
+impl LineGeometry {
+    fn new(top: f32, bottom: f32, width: f32, count: usize) -> Self {
+        Self {
+            top,
+            bottom,
+            width,
+            count,
+        }
+    }
+
+    fn slot(&self) -> f32 {
+        if self.count == 0 {
+            0.
+        } else {
+            self.width / self.count as f32
+        }
+    }
+
+    fn slot_left(&self, index: usize) -> f32 {
+        index as f32 * self.slot()
+    }
+
+    fn center_x(&self, index: usize) -> f32 {
+        self.slot_left(index) + self.slot() * 0.5
+    }
+
+    fn y(&self, value: u64, max: u64) -> f32 {
+        if max == 0 {
+            return self.bottom;
+        }
+        let fraction = (value as f64 / max as f64).clamp(0., 1.) as f32;
+        self.bottom - fraction * (self.bottom - self.top)
+    }
+}
+
+fn paint_total_line(
+    bounds: Bounds<Pixels>,
+    geometry: &LineGeometry,
+    values: &[TrafficAmount],
+    recorded: &[bool],
+    max: u64,
+    role: ColorRole,
+    alpha: f32,
+    focus: Option<usize>,
+    window: &mut Window,
+) {
+    let mut line = PathBuilder::stroke(px(LINE_WIDTH));
+    let mut pen_down = false;
+    for (index, amount) in values.iter().enumerate() {
+        if !recorded.get(index).copied().unwrap_or(false) {
+            pen_down = false;
+            continue;
+        }
+        let x = bounds.left() + px(geometry.center_x(index));
+        let y = bounds.top() + px(geometry.y(amount.total(), max));
+        if pen_down {
+            line.line_to(point(x, y));
+        } else {
+            line.move_to(point(x, y));
+            pen_down = true;
+        }
+    }
+    if let Ok(path) = line.build() {
+        let mut ink = color(role);
+        ink.a = alpha;
+        window.paint_path(path, ink);
+    }
+    for (index, amount) in values.iter().enumerate() {
+        if !recorded.get(index).copied().unwrap_or(false)
+            || amount.total() == 0
+            || focus == Some(index)
+        {
+            continue;
+        }
+        let x = bounds.left() + px(geometry.center_x(index));
+        let y = bounds.top() + px(geometry.y(amount.total(), max));
+        let mut ink = color(role);
+        ink.a = alpha;
+        let dot = Bounds::centered_at(
+            point(x, y),
+            size(px(POINT_RADIUS * 2.), px(POINT_RADIUS * 2.)),
+        );
+        window.paint_quad(fill(dot, ink).corner_radii(px(POINT_RADIUS)));
+    }
+}
+
+/// 已记录点的合计流量峰值，Y 轴刻度与折线共用同一上限。
+fn chart_max(values: &[TrafficAmount], recorded: &[bool]) -> u64 {
+    values
+        .iter()
+        .zip(recorded.iter())
+        .filter(|(_, recorded)| **recorded)
+        .map(|(amount, _)| amount.total())
+        .max()
+        .unwrap_or(0)
+}
+
+fn y_axis_labels(max: u64, height: f32) -> Div {
+    let mut labels: Vec<Div> = Vec::with_capacity(3);
+    if max > 0 {
+        labels.push(text(
+            TypeRole::LabelSmall,
+            ColorRole::ON_SURFACE_VARIANT,
+            bytes_text(max),
+        ));
+        let mid = max / 2;
+        if mid > 0 {
+            labels.push(text(
+                TypeRole::LabelSmall,
+                ColorRole::ON_SURFACE_VARIANT,
+                bytes_text(mid),
+            ));
+        }
+    }
+    labels.push(text(
+        TypeRole::LabelSmall,
+        ColorRole::ON_SURFACE_VARIANT,
+        "0".to_string(),
+    ));
+    div()
+        .flex()
+        .flex_none()
+        .flex_col()
+        .justify_between()
+        .items_end()
+        .w(px(Y_AXIS_WIDTH))
+        .h(rem(height))
+        .children(labels)
+}
+
+/// 绘制单条总流量折线（下载 + 上传）：未记录的列断开连线，已记录但流量为 0 的列
+/// 落到基线上并继续连线且不描点；有焦点列时其余折线与点降到 0.28 透明度，焦点列
+/// 保留竖带与亮点。全零数据只画基线。
+fn paint_line_chart(
+    bounds: Bounds<Pixels>,
+    values: &[TrafficAmount],
+    recorded: &[bool],
+    colors: UsageChartColors,
+    hovered_index: Option<usize>,
+    selected_index: Option<usize>,
+    window: &mut Window,
+) {
+    let width = f32::from(bounds.size.width);
+    let height = f32::from(bounds.size.height);
+    if width <= 0. || height <= 0. {
+        return;
+    }
+    let baseline = Bounds::new(
+        point(bounds.left(), bounds.bottom() - px(1.)),
+        size(bounds.size.width, px(1.)),
+    );
+    window.paint_quad(fill(baseline, color(ColorRole::SURFACE_CONTAINER_HIGHEST)));
+    let count = values.len();
+    if count == 0 {
+        return;
+    }
+    let geometry = LineGeometry::new(LINE_TOP_PAD, height - LINE_BOTTOM_PAD, width, count);
+    let focus = hovered_index.or(selected_index).filter(|index| *index < count);
+    if let Some(index) = focus {
+        let band = Bounds::new(
+            point(bounds.left() + px(geometry.slot_left(index)), bounds.top()),
+            size(px(geometry.slot()), bounds.size.height),
+        );
+        let band_color = if hovered_index == Some(index) {
+            color(ColorRole::SURFACE_CONTAINER_HIGHEST)
+        } else {
+            let mut selected = color(ColorRole::SECONDARY_CONTAINER);
+            selected.a = 0.45;
+            selected
+        };
+        window.paint_quad(fill(band, band_color));
+    }
+    let max = chart_max(values, recorded);
+    if max == 0 {
+        return;
+    }
+    let alpha = if focus.is_some() { 0.28 } else { 1.0 };
+    paint_total_line(
+        bounds,
+        &geometry,
+        values,
+        recorded,
+        max,
+        colors.download,
+        alpha,
+        focus,
+        window,
+    );
+    let Some(index) = focus else {
+        return;
+    };
+    let amount = &values[index];
+    if !recorded.get(index).copied().unwrap_or(false) || amount.total() == 0 {
+        return;
+    }
+    let x = bounds.left() + px(geometry.center_x(index));
+    let y = bounds.top() + px(geometry.y(amount.total(), max));
+    let dot = Bounds::centered_at(
+        point(x, y),
+        size(px(FOCUS_POINT_RADIUS * 2.), px(FOCUS_POINT_RADIUS * 2.)),
+    );
+    window.paint_quad(
+        fill(dot, color(colors.download)).corner_radii(px(FOCUS_POINT_RADIUS)),
+    );
+}
+
+/// 时段序列的记录范围：当前小时及以前视为已记录（0 流量也连线到基线），未来小时
+/// 断开；已出现流量的未来桶（时钟异常）仍保留。
+fn recorded_hours(points: &[(String, TrafficAmount)], now_hour: u8) -> Vec<bool> {
+    points
+        .iter()
+        .enumerate()
+        .map(|(index, (_, amount))| {
+            index <= usize::from(now_hour) || amount.total() > 0
+        })
+        .collect()
+}
+
+/// 日序列画满整个时间窗口：只要窗口内存在非零流量，缺失的日期也作为 0 值参与
+/// 连线；整个窗口都没有数据时返回全 false，由页面空态承接。
+fn recorded_days(points: &[(String, TrafficAmount)]) -> Vec<bool> {
+    let has_data = points.iter().any(|(_, amount)| amount.total() > 0);
+    vec![has_data; points.len()]
+}
+
+fn line_chart(
     chart: UsageChart,
     tip_id: &'static str,
     column_id: &'static str,
     points: &[(String, TrafficAmount)],
+    recorded: &[bool],
     colors: UsageChartColors,
-    focus_keys: &[UsageBarFocus],
+    focus_keys: &[UsageChartFocus],
     hovered_index: Option<usize>,
     selected_index: Option<usize>,
     allow_select: bool,
     height: f32,
-    max_bar_width: Option<f32>,
     cx: &mut Context<Myhomo>,
 ) -> Div {
-    let max = points
+    let values: Vec<TrafficAmount> = points
         .iter()
-        .map(|(_, amount)| amount.total())
-        .max()
-        .unwrap_or(0);
-    let bars = points
+        .map(|(_, amount)| amount.clone())
+        .collect();
+    let recorded_flags = recorded.to_vec();
+    let max = chart_max(&values, &recorded_flags);
+    let show_y_axis = matches!(chart, UsageChart::Main);
+    let plot = canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            paint_line_chart(
+                bounds,
+                &values,
+                &recorded_flags,
+                colors,
+                hovered_index,
+                selected_index,
+                window,
+            );
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
+    let columns = points
         .iter()
         .enumerate()
         .map(|(index, (label, amount))| {
-            let mut column = div()
-                .w_full()
-                .h(rem(height))
-                .flex()
-                .flex_col()
-                .justify_end();
-            if let Some(width) = max_bar_width {
-                column = column.max_w(rem(width)).mx_auto();
-            }
-            if amount.total() == 0 || max == 0 {
-                column = column.child(
-                    div()
-                        .w_full()
-                        .h(px(2.))
-                        .bg(color(ColorRole::SURFACE_CONTAINER_HIGHEST)),
-                );
-            } else {
-                let upload = (amount.upload as f64 / max as f64 * height as f64) as f32;
-                let download = (amount.download as f64 / max as f64 * height as f64) as f32;
-                if amount.upload > 0 {
-                    column = column.child(
-                        div()
-                            .w_full()
-                            .h(rem(upload))
-                            .bg(color(colors.upload)),
-                    );
-                }
-                if amount.download > 0 {
-                    column = column.child(
-                        div()
-                            .w_full()
-                            .h(rem(download))
-                            .bg(color(colors.download)),
-                    );
-                }
-            }
-            let supporting = if amount.total() == 0 {
+            let is_recorded = recorded.get(index).copied().unwrap_or(false);
+            let supporting = if !is_recorded {
+                "暂无记录".to_string()
+            } else if amount.total() == 0 {
                 "无流量".to_string()
             } else {
                 format!(
@@ -262,46 +492,30 @@ fn bar_chart(
                     bytes_text(amount.total())
                 )
             };
-            let focus_index = hovered_index.or(selected_index);
-            let dimmed = focus_index.is_some_and(|focus| focus != index);
-            let selected = selected_index == Some(index);
-            let hovered = hovered_index == Some(index);
-            let hover_key = UsageBarHover { chart, index };
+            let hover_key = UsageChartHover { chart, index };
             let mut hit = div()
                 .id((column_id, index))
                 .w_full()
                 .h(rem(height))
-                .px(rem(BAR_GAP / 2.))
                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                     let next = (*hovered).then_some(hover_key);
                     let changed = match next {
-                        Some(key) => this.usage_bar_hover != Some(key),
-                        None => this.usage_bar_hover == Some(hover_key),
+                        Some(key) => this.usage_chart_hover != Some(key),
+                        None => this.usage_chart_hover == Some(hover_key),
                     };
                     if changed {
-                        this.usage_bar_hover = next;
+                        this.usage_chart_hover = next;
                         cx.notify();
                     }
-                }))
-                .child(
-                    column
-                        .rounded_t(rem(4.))
-                        .opacity(if dimmed { 0.28 } else { 1.0 })
-                        .when(selected, |column| {
-                            column.bg(color(ColorRole::SECONDARY_CONTAINER).opacity(0.45))
-                        })
-                        .when(hovered, |column| {
-                            column.bg(color(ColorRole::SURFACE_CONTAINER_HIGHEST))
-                        }),
-                );
+                }));
             if allow_select && amount.total() > 0 {
                 if let Some(focus_key) = focus_keys.get(index).cloned() {
                     hit = hit.cursor_pointer().on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| {
-                            if this.usage_bar_focus.as_ref() == Some(&focus_key) {
-                                this.usage_bar_focus = None;
+                            if this.usage_chart_focus.as_ref() == Some(&focus_key) {
+                                this.usage_chart_focus = None;
                             } else {
-                                this.usage_bar_focus = Some(focus_key.clone());
+                                this.usage_chart_focus = Some(focus_key.clone());
                             }
                             this.usage_show_all = false;
                             cx.notify();
@@ -324,20 +538,57 @@ fn bar_chart(
         .collect::<Vec<_>>();
     div()
         .flex()
-        .items_end()
         .w_full()
-        .h(rem(height))
-        .children(bars)
+        .when(show_y_axis, |row| {
+            row.gap(px(Y_AXIS_GAP))
+                .child(y_axis_labels(max, height))
+        })
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h(rem(height))
+                .child(plot)
+                .child(
+                    div()
+                        .flex()
+                        .items_end()
+                        .w_full()
+                        .h(rem(height))
+                        .children(columns),
+                ),
+        )
 }
 
-fn axis_labels(labels: &[String]) -> Div {
+/// X 轴标签沿用折线的等宽列槽位：标签在对应列槽内居中，首尾标签与首尾数据点
+/// 的 x 坐标一致。
+fn axis_labels(labels: &[(usize, String)], count: usize, show_y_axis: bool) -> Div {
     div()
         .flex()
-        .justify_between()
         .w_full()
         .mt(rem(6.))
-        .children(labels.iter().map(|label| {
-            text(TypeRole::LabelSmall, ColorRole::ON_SURFACE_VARIANT, label.clone())
+        .when(show_y_axis, |labels| {
+            labels.pl(px(Y_AXIS_WIDTH + Y_AXIS_GAP))
+        })
+        .children((0..count).map(|index| {
+            let label = labels
+                .iter()
+                .find(|(slot, _)| *slot == index)
+                .map(|(_, label)| label.clone());
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .justify_center()
+                .whitespace_nowrap()
+                .when_some(label, |cell, label| {
+                    cell.child(text(
+                        TypeRole::LabelSmall,
+                        ColorRole::ON_SURFACE_VARIANT,
+                        label,
+                    ))
+                })
         }))
 }
 
@@ -434,13 +685,13 @@ fn scoped_breakdown_view(
     is_today: bool,
     filter: UsageFilter,
     dim: UsageDimension,
-    bar_focus: Option<&UsageBarFocus>,
+    chart_focus: Option<&UsageChartFocus>,
 ) -> usage::BreakdownView {
-    match bar_focus {
-        Some(UsageBarFocus::Hour(hour)) if is_today => {
+    match chart_focus {
+        Some(UsageChartFocus::Hour(hour)) if is_today => {
             usage::hour_breakdown_view(usage, today, *hour, filter, dim)
         }
-        Some(UsageBarFocus::Day(date)) => {
+        Some(UsageChartFocus::Day(date)) => {
             usage::breakdown_view(usage, std::slice::from_ref(date), filter, dim)
         }
         _ => usage::breakdown_view(usage, dates, filter, dim),
@@ -455,8 +706,8 @@ impl Myhomo {
         let dim = self.usage_dimension;
         let sort = self.usage_sort;
         let show_all = self.usage_show_all;
-        let bar_focus = self.usage_bar_focus.clone();
-        let bar_hover = self.usage_bar_hover;
+        let chart_focus = self.usage_chart_focus.clone();
+        let chart_hover = self.usage_chart_hover;
         let enabled = self.settings.traffic_statistics;
         let filter = if self.settings.traffic_only_proxy {
             UsageFilter::ProxyOnly
@@ -518,8 +769,8 @@ impl Myhomo {
                     this.usage_range = next;
                     this.usage_show_all = false;
                     this.usage_selected = None;
-                    this.usage_bar_focus = None;
-                    this.usage_bar_hover = None;
+                    this.usage_chart_focus = None;
+                    this.usage_chart_hover = None;
                 }
                 cx.notify();
             }));
@@ -537,20 +788,25 @@ impl Myhomo {
         };
         let legacy_hours = is_today && total_bytes > 0 && hourly_sum == 0;
         let peak_info = usage::peak(&points);
-        let main_focus_keys: Vec<UsageBarFocus> = if is_today {
+        let main_recorded = if is_today {
+            recorded_hours(&points, now_hour)
+        } else {
+            recorded_days(&points)
+        };
+        let main_focus_keys: Vec<UsageChartFocus> = if is_today {
             (0..points.len())
-                .map(|index| UsageBarFocus::Hour(index as u8))
+                .map(|index| UsageChartFocus::Hour(index as u8))
                 .collect()
         } else {
             points
                 .iter()
-                .map(|(label, _)| UsageBarFocus::Day(label.clone()))
+                .map(|(label, _)| UsageChartFocus::Day(label.clone()))
                 .collect()
         };
-        let main_selected = bar_focus.as_ref().and_then(|focus| {
+        let main_selected = chart_focus.as_ref().and_then(|focus| {
             main_focus_keys.iter().position(|key| key == focus)
         });
-        let main_hovered = bar_hover
+        let main_hovered = chart_hover
             .filter(|hovered| hovered.chart == UsageChart::Main)
             .map(|hovered| hovered.index);
 
@@ -642,8 +898,7 @@ impl Myhomo {
                 subline,
             ))
             .child(div().flex_1())
-            .child(legend_item("下载", chart_colors.download))
-            .child(legend_item("上传", chart_colors.upload));
+            .child(legend_item("总流量", chart_colors.download));
         let mut trend_card = div()
             .rounded(rem(20.))
             .bg(color(ColorRole::SURFACE_CONTAINER_LOW))
@@ -659,10 +914,14 @@ impl Myhomo {
                 "该日数据来自旧版本，未记录小时分布。",
             ));
         } else {
-            let labels: Vec<String> = if is_today {
+            let labels: Vec<(usize, String)> = if is_today {
                 [0usize, 6, 12, 18, 23]
                     .iter()
-                    .filter_map(|index| points.get(*index).map(|(label, _)| label.clone()))
+                    .filter_map(|index| {
+                        points
+                            .get(*index)
+                            .map(|(label, _)| (*index, label.clone()))
+                    })
                     .collect()
             } else {
                 let len = points.len();
@@ -674,30 +933,30 @@ impl Myhomo {
                     indexes.dedup();
                     indexes
                         .into_iter()
-                        .map(|index| short_point_label(&points[index].0))
+                        .map(|index| (index, short_point_label(&points[index].0)))
                         .collect()
                 }
             };
             trend_card = trend_card
-                .child(bar_chart(
+                .child(line_chart(
                     UsageChart::Main,
                     "usage-range-tip",
-                    "usage-range-bar",
+                    "usage-range-line",
                     &points,
+                    &main_recorded,
                     chart_colors,
                     &main_focus_keys,
                     main_hovered,
                     main_selected,
                     true,
                     160.,
-                    None,
                     cx,
                 ))
-                .child(axis_labels(&labels));
+                .child(axis_labels(&labels, points.len(), true));
         }
 
-        let scoped_hour = match &bar_focus {
-            Some(UsageBarFocus::Hour(hour)) if is_today => Some(*hour),
+        let scoped_hour = match &chart_focus {
+            Some(UsageChartFocus::Hour(hour)) if is_today => Some(*hour),
             _ => None,
         };
         let hour_details_missing = scoped_hour.is_some_and(|hour| {
@@ -713,9 +972,9 @@ impl Myhomo {
             is_today,
             filter,
             dim,
-            bar_focus.as_ref(),
+            chart_focus.as_ref(),
         );
-        let previous_view = if bar_focus.is_none() && range == UsageRange::Last7 {
+        let previous_view = if chart_focus.is_none() && range == UsageRange::Last7 {
             usage::previous_dates(&today, range)
                 .map(|previous_dates| usage::breakdown_view(&self.usage, &previous_dates, filter, dim))
         } else {
@@ -819,11 +1078,11 @@ impl Myhomo {
             .child(dimension_group)
             .child(search_wrap)
             .child(sort_select);
-        let focus_label = match &bar_focus {
-            Some(UsageBarFocus::Hour(hour)) if is_today => {
+        let focus_label = match &chart_focus {
+            Some(UsageChartFocus::Hour(hour)) if is_today => {
                 Some(format!("时段 {hour:02}:00"))
             }
-            Some(UsageBarFocus::Day(date)) => Some(format!("日期 {date}")),
+            Some(UsageChartFocus::Day(date)) => Some(format!("日期 {date}")),
             _ => None,
         };
         let filter_row = focus_label.as_ref().map(|label| {
@@ -832,7 +1091,7 @@ impl Myhomo {
                     .button_size(ButtonSize::Small)
                     .label("查看全部")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.usage_bar_focus = None;
+                        this.usage_chart_focus = None;
                         this.usage_show_all = false;
                         cx.notify();
                     }));
@@ -1058,8 +1317,8 @@ impl Myhomo {
         };
         let dates = usage::recent_dates(&today, range);
         let is_today = range == UsageRange::Today;
-        let bar_focus = self.usage_bar_focus.clone();
-        let bar_hover = self.usage_bar_hover;
+        let chart_focus = self.usage_chart_focus.clone();
+        let chart_hover = self.usage_chart_hover;
         let chart_colors = UsageChartColors::for_scheme(&self.target_scheme(cx));
         let view = scoped_breakdown_view(
             &self.usage,
@@ -1068,7 +1327,7 @@ impl Myhomo {
             is_today,
             filter,
             dim,
-            bar_focus.as_ref(),
+            chart_focus.as_ref(),
         );
         let selected = self.usage_selected.clone();
         selected
@@ -1108,7 +1367,7 @@ impl Myhomo {
                     ),
                     None => format!("合计 {}", bytes_text(series_total.total())),
                 };
-                let labels: Vec<String> = {
+                let labels: Vec<(usize, String)> = {
                     let len = series_dates.len();
                     if len == 0 {
                         Vec::new()
@@ -1118,44 +1377,49 @@ impl Myhomo {
                         indexes.dedup();
                         indexes
                             .into_iter()
-                            .map(|index| short_point_label(&series_dates[index]))
+                            .map(|index| {
+                                (index, short_point_label(&series_dates[index]))
+                            })
                             .collect()
                     }
                 };
-                let drill_focus_keys: Vec<UsageBarFocus> = series
+                let drill_focus_keys: Vec<UsageChartFocus> = series
                     .iter()
-                    .map(|(label, _)| UsageBarFocus::Day(label.clone()))
+                    .map(|(label, _)| UsageChartFocus::Day(label.clone()))
                     .collect();
-                let drill_selected = bar_focus.as_ref().and_then(|focus| {
+                let drill_selected = chart_focus.as_ref().and_then(|focus| {
                     drill_focus_keys.iter().position(|key| key == focus)
                 });
-                let drill_hovered = bar_hover
+                let drill_hovered = chart_hover
                     .filter(|hovered| hovered.chart == UsageChart::Drilldown)
                     .map(|hovered| hovered.index);
+                let drill_recorded = recorded_days(&series);
                 MaterialDialog::new("usage-trend-dialog")
                     .headline(format!("「{name}」{span_label}"))
                     .supporting_text(series_subline)
-                    .width(680.)
+                    .width(560.)
                     .content(
                         div()
+                            .px(rem(24.))
+                            .pt(rem(8.))
                             .flex()
                             .flex_col()
                             .gap(rem(12.))
-                            .child(bar_chart(
+                            .child(line_chart(
                                 UsageChart::Drilldown,
                                 "usage-drilldown-tip",
-                                "usage-drilldown-bar",
+                                "usage-drilldown-line",
                                 &series,
+                                &drill_recorded,
                                 chart_colors,
                                 &drill_focus_keys,
                                 drill_hovered,
                                 drill_selected,
                                 false,
                                 200.,
-                                Some(MAX_BAR_WIDTH),
                                 cx,
                             ))
-                            .child(axis_labels(&labels)),
+                            .child(axis_labels(&labels, series_dates.len(), false)),
                     )
                     .action(
                         material_button("usage-trend-close", ButtonVariant::Text)
@@ -1189,6 +1453,142 @@ mod tests {
         assert_eq!(percent_text(share_percent(0, 0)), "0.0%");
         assert!((share_percent(25, 100) - 25.0).abs() < f64::EPSILON);
         assert_eq!(format!("{:.1}%", share_percent(1, 3)), "33.3%");
+    }
+
+    #[test]
+    fn chart_max_uses_total_of_recorded_points() {
+        let values = [
+            TrafficAmount {
+                download: 10,
+                upload: 5,
+            },
+            TrafficAmount {
+                download: 100,
+                upload: 0,
+            },
+            TrafficAmount {
+                download: 2,
+                upload: 3,
+            },
+        ];
+        assert_eq!(chart_max(&values, &[true, false, true]), 15);
+        assert_eq!(chart_max(&values, &[false, false, false]), 0);
+    }
+
+    #[test]
+    fn recorded_flags_cover_whole_window_when_range_has_data() {
+        let points = (0u8..24)
+            .map(|hour| {
+                let download = if hour == 22 { 10 } else { 0 };
+                (
+                    format!("{hour:02}:00"),
+                    TrafficAmount { download, upload: 0 },
+                )
+            })
+            .collect::<Vec<_>>();
+        let hours = recorded_hours(&points, 19);
+        assert_eq!(hours.len(), 24);
+        assert!(hours[..=19].iter().all(|flag| *flag));
+        assert!(!hours[20]);
+        assert!(hours[22]);
+        assert!(!hours[23]);
+
+        let days = vec![
+            (
+                "2026-12-23".to_string(),
+                TrafficAmount {
+                    download: 0,
+                    upload: 0,
+                },
+            ),
+            (
+                "2026-12-24".to_string(),
+                TrafficAmount {
+                    download: 10,
+                    upload: 0,
+                },
+            ),
+            (
+                "2026-12-25".to_string(),
+                TrafficAmount {
+                    download: 0,
+                    upload: 0,
+                },
+            ),
+        ];
+        assert_eq!(recorded_days(&days), vec![true, true, true]);
+        let empty = vec![
+            (
+                "2026-12-23".to_string(),
+                TrafficAmount {
+                    download: 0,
+                    upload: 0,
+                },
+            ),
+            (
+                "2026-12-24".to_string(),
+                TrafficAmount {
+                    download: 0,
+                    upload: 0,
+                },
+            ),
+        ];
+        assert_eq!(recorded_days(&empty), vec![false, false]);
+    }
+
+    #[test]
+    fn line_geometry_maps_slots_and_values_to_pixels() {
+        let geometry = LineGeometry::new(4., 158., 300., 3);
+        assert!((geometry.slot() - 100.).abs() < 1e-4);
+        assert!((geometry.slot_left(0) - 0.).abs() < 1e-4);
+        assert!((geometry.slot_left(2) - 200.).abs() < 1e-4);
+        assert!((geometry.center_x(0) - 50.).abs() < 1e-4);
+        assert!((geometry.center_x(1) - 150.).abs() < 1e-4);
+        assert!((geometry.center_x(2) - 250.).abs() < 1e-4);
+        assert!((geometry.y(0, 200) - 158.).abs() < 1e-4);
+        assert!((geometry.y(100, 200) - 81.).abs() < 1e-4);
+        assert!((geometry.y(200, 200) - 4.).abs() < 1e-4);
+        assert!((geometry.y(400, 200) - 4.).abs() < 1e-4);
+        assert!((geometry.y(0, 0) - 158.).abs() < 1e-4);
+        assert_eq!(LineGeometry::new(4., 158., 300., 0).slot(), 0.);
+    }
+
+    #[test]
+    fn column_hits_match_nearest_point_hits_on_real_chart_widths() {
+        for (count, width) in [
+            (24, 448.),
+            (30, 448.),
+            (24, 504.),
+            (7, 504.),
+            (30, 504.),
+            (7, 512.),
+            (30, 512.),
+            (24, 568.),
+            (7, 568.),
+            (30, 568.),
+            (30, 840.),
+        ] {
+            let geometry = LineGeometry::new(4., 158., width, count);
+            let slot = geometry.slot();
+            assert!(
+                slot >= 10.,
+                "{count} points in {width}px: slot {slot} under minimum hit width"
+            );
+            let mut x = 0.5;
+            while x < width {
+                let column = ((x / slot) as usize).min(count - 1);
+                let nearest = (0..count)
+                    .min_by(|a, b| {
+                        (geometry.center_x(*a) - x)
+                            .abs()
+                            .partial_cmp(&(geometry.center_x(*b) - x).abs())
+                            .unwrap()
+                    })
+                    .unwrap();
+                assert_eq!(column, nearest, "{count} points in {width}px at x={x}");
+                x += 1.;
+            }
+        }
     }
 
     #[test]

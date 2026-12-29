@@ -654,7 +654,12 @@ impl RenderOnce for MaterialTooltip {
             .relative()
             .flex_shrink_0()
             .child(wrapper)
-            .child(deferred(crate::scope::current_scope(positioner)).with_priority(200))
+            .child(
+                // Above every dialog layer and snackbar, as Base's tooltips
+                // (`TOP_PRIORITY + 1` since GPUI Base 1.1, 200 before).
+                deferred(crate::scope::current_scope(positioner))
+                    .with_priority(gpui_base::TOP_PRIORITY + 1),
+            )
             .into_any_element()
     }
 }
@@ -1054,5 +1059,71 @@ mod tests {
         draw(cx);
         draw(cx);
         assert!(tooltip_shown(cx), "the focused action did not vanish");
+    }
+
+    /// A rich tooltip shown beside an open modal dialog, whose action counts
+    /// presses.
+    #[cfg(feature = "dialogs")]
+    struct BesideDialog {
+        actions: usize,
+        dismissals: usize,
+    }
+
+    #[cfg(feature = "dialogs")]
+    impl Render for BesideDialog {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            window.set_rem_size(px(16.));
+            let tip = MaterialTooltip::rich("tip", "Supporting")
+                .force_visible(true)
+                .action(
+                    div()
+                        .id("action")
+                        .debug_selector(|| "tip-action".into())
+                        .size(px(20.))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, _| this.actions += 1),
+                        ),
+                )
+                .trigger(div().debug_selector(|| "trigger".into()).size(px(40.)));
+            div().size_full().p(px(100.)).child(tip).child(
+                crate::components::MaterialDialog::new("dialog")
+                    .headline("Share")
+                    .modal(true)
+                    .on_dismiss({
+                        let this = cx.entity().downgrade();
+                        move |_, cx| {
+                            let _ = this.update(cx, |this, _| this.dismissals += 1);
+                        }
+                    }),
+            )
+        }
+    }
+
+    /// A tooltip draws, and takes presses, above any dialog, as Base's
+    /// tooltips do: Base 1.1 draws each dialog layer above the fixed layer
+    /// (200) tooltips drew in before.
+    #[cfg(feature = "dialogs")]
+    #[gpui::test]
+    fn a_tooltip_draws_above_an_open_dialog(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (view, cx) = cx.add_window_view(|_, _| BesideDialog {
+            actions: 0,
+            dismissals: 0,
+        });
+        for _ in 0..3 {
+            draw(cx);
+        }
+        assert!(tooltip_shown(cx), "forced visible");
+        let action = cx.debug_bounds("tip-action").expect("action");
+        cx.simulate_click(action.center(), Modifiers::default());
+        draw(cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.actions, 1, "the action is above the dialog layer");
+            assert_eq!(view.dismissals, 0, "the press is not the scrim's");
+        });
     }
 }

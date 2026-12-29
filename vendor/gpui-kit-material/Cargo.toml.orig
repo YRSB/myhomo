@@ -81,12 +81,12 @@ dynamic-color = ["gpui-kit-material-color/dynamic"]
 log = "0.4"
 gpui-kit-material-color.workspace = true
 gpui-kit.workspace = true
-gpui-material-symbols = { version = "0.6", default-features = false, features = ["gpui-kit"] }
+gpui-material-symbols = { version = "0.6.1", default-features = false, features = ["gpui-kit"] }
 gpui-base.workspace = true
-# Pin gpui-fast to the release gpui-kit 1.0.0 builds with: Kit and Base specify `^0.1.23`,
+# Pin gpui-fast to the release gpui-kit 1.2.0 builds with: Kit and Base specify `^0.1.25`,
 # but a later gpui-fast (0.1.16 added a blanket `IntoElement` impl that broke Base 0.9.1)
-# is not tested with this release; the workspace vendors 0.1.23 (vendor/gpui-fast).
-gpui-fast = { version = "=0.1.23", default-features = false, optional = true }
+# is not tested with this release; the workspace vendors 0.1.25 (vendor/gpui-fast).
+gpui-fast = { version = "=0.1.25", default-features = false, optional = true }
 # Already in Cargo.lock through GPUI Base's calendar; the pickers share its date types.
 jiff = { version = "1.0", optional = true }
 

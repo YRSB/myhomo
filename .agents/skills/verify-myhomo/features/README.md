@@ -8,7 +8,7 @@ feature file as the recipe.
 
 - Launch inside Windows Sandbox with
   `.agents/skills/verify-myhomo/scripts/verify-myhomo.ps1 launch`.
-- Every run gets its own host `target/verify-runs/<run>/` with `artifacts/`
+- Every run gets its own host `target-aux/verify-runs/<run>/` with `artifacts/`
   and a seed; the app uses the Sandbox guest `%APPDATA%\myhomo`, which `launch`
   replaces from the seed and `stop` clears. Never drive the host's installed
   app or the real host `%APPDATA%\myhomo`.

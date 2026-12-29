@@ -6,7 +6,7 @@
 
 .DESCRIPTION
   The host builds myhomo, stages a loose-layout package under
-  target\verify-sandbox\stage, and deploys it with `winapp run --on sandbox`.
+  target-aux\verify-sandbox\stage, and deploys it with `winapp run --on sandbox`.
   A host run directory holds:
 
     run.json      run metadata (guest PID, guest paths, host paths, workflow id)
@@ -55,7 +55,7 @@ $PackageName = 'MyHomoVerify'
 $RepoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..\..'))
 $SkillRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $DefaultExe = Join-Path $RepoRoot 'target\debug\myhomo.exe'
-$StageDir = Join-Path $RepoRoot 'target\verify-sandbox\stage'
+$StageDir = Join-Path $RepoRoot 'target-aux\verify-sandbox\stage'
 $GuestHelperSource = Join-Path $PSScriptRoot 'verify-myhomo-guest.ps1'
 $FixturesSource = Join-Path $SkillRoot 'fixtures'
 
@@ -291,10 +291,10 @@ function Invoke-Launch {
 
     if (-not $RunDir) {
         $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-        $RunDir = Join-Path $RepoRoot "target\verify-runs\$stamp"
+        $RunDir = Join-Path $RepoRoot "target-aux\verify-runs\$stamp"
         $n = 2
         while (Test-Path -LiteralPath $RunDir) {
-            $RunDir = Join-Path $RepoRoot "target\verify-runs\$stamp-$n"
+            $RunDir = Join-Path $RepoRoot "target-aux\verify-runs\$stamp-$n"
             $n++
         }
     }

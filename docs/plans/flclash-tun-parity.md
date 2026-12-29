@@ -173,7 +173,7 @@ Helper 不存在、过旧或服务启动失败时，myhomo 仍能启动内核并
 
 - [ ] 单元：`cargo test --locked` 通过。新增纯函数表测试覆盖：Windows Helper 匹配/缺失/过旧 × TUN 开/关；Helper 启动失败回退；Linux 有能力/无能力；运行配置的 `tun.enable` 等于 `effective_tun`。
 - [ ] 形式化：按 `verify-kernel-session` 更新模型并运行：
-  `pwsh -NoProfile -Command 'New-Item -ItemType Directory -Force target/verify-kernel-session | Out-Null; rustc -O --edition 2021 .agents/skills/verify-kernel-session/model/session_check.rs -o target/verify-kernel-session/session_check.exe; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; & target/verify-kernel-session/session_check.exe'`
+  `pwsh -NoProfile -Command 'New-Item -ItemType Directory -Force target-aux/verify-kernel-session | Out-Null; rustc -O --edition 2021 .agents/skills/verify-kernel-session/model/session_check.rs -o target-aux/verify-kernel-session/session_check.exe; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; & target-aux/verify-kernel-session/session_check.exe'`
   退出 0；若模型未覆盖 Helper 分支需在文档中保持“未覆盖”说明。
 - [ ] Live（一次性 Windows，缺 Helper）：卸载/删除 `MyHomoHelperService`，种子 `tun: true`，启动应用。通过条件：内核运行中，`/version` 成功，`/configs` 的 `tun.enable == false`，没有 `KernelFailed`，运行态记录 `HelperMissing`；截图显示内核运行中。失败：内核退出或启动失败。
 - [ ] Live（一次性 Windows，坏 Helper）：注册服务指向暂存的 Helper 文件后重命名该文件，种子 `tun: true`，启动应用。通过条件：服务启动失败后回退直启，内核运行中，`tun.enable == false`，运行态记录 `HelperStartFailed`；`helper.log` 有服务启动失败证据。失败：内核被 Helper 失败阻断。

@@ -8,7 +8,7 @@ description: "Launch myhomo (GPUI Windows desktop app) in Windows Sandbox with w
 This skill builds `myhomo.exe` on the host, deploys it into Windows Sandbox
 through `winapp run --on sandbox`, drives the guest app from the host with
 `winapp ui --on sandbox -a <guest pid>`, and keeps proof artifacts under the
-host's `target/verify-runs/<run>/artifacts/`. It never drives the user's
+host's `target-aux/verify-runs/<run>/artifacts/`. It never drives the user's
 installed copy in `C:\Program Files\myhomo` and never uses the host's real
 `%APPDATA%\myhomo`.
 
@@ -52,7 +52,7 @@ The helper:
 1. Runs `cargo build --locked --bin myhomo` on the host (pass `-SkipBuild` only
    when `target\debug\myhomo.exe` is fresh for the current source; a custom
    `-Exe` skips the build).
-2. Stages a loose-layout package under `target\verify-sandbox\stage`:
+2. Stages a loose-layout package under `target-aux\verify-sandbox\stage`:
    `myhomo.exe` plus the full MSVC set (`vcruntime140.dll`,
    `vcruntime140_1.dll`, `msvcp140.dll`, `msvcp140_1.dll`) copied from the
    host's `System32` (the Sandbox image does not ship the MSVC runtime) into
@@ -70,7 +70,7 @@ The helper:
    and runs `winapp run <stage> --on sandbox --detach --json`.
 4. Waits up to 20 seconds for the guest `winapp ui status --on sandbox -a <pid>`
    to report a main window titled `myhomo`.
-5. Creates the host run directory under `target/verify-runs/<timestamp>/` (or
+5. Creates the host run directory under `target-aux/verify-runs/<timestamp>/` (or
    `-RunDir <path>`) with `seed\myhomo\settings.json`, `artifacts\`,
    `run.json`, and `pid.txt`, then prints:
 
@@ -324,9 +324,9 @@ Get-ChildItem "<runDir>\artifacts"
 
 Require the recorded guest PID to be gone; if another `myhomo` process exists,
 it belongs to another instance and stop leaves it alone. `stop` leaves the
-development package from `target\verify-sandbox\stage` registered in the
+development package from `target-aux\verify-sandbox\stage` registered in the
 Sandbox; remove it explicitly with
-`winapp unregister target\verify-sandbox\stage --on sandbox` only when you need
+`winapp unregister target-aux\verify-sandbox\stage --on sandbox` only when you need
 the registration gone. The guest work directory
 `<workRoot>\verify-myhomo\<runId>` is left in the Sandbox.
 

@@ -1,4 +1,5 @@
 /target
+/target-aux
 /dist
 /resources/bin/
 /resources/kernel-release.txt

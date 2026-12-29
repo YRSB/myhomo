@@ -30,7 +30,7 @@ From the repository root, compile and run the checker with the repo's Rust
 toolchain (tested with `rustc 1.100.1`, Windows x64; std only):
 
 ```powershell
-pwsh -NoProfile -Command 'New-Item -ItemType Directory -Force target/verify-kernel-session | Out-Null; rustc -O --edition 2021 .agents/skills/verify-kernel-session/model/session_check.rs -o target/verify-kernel-session/session_check.exe; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; & target/verify-kernel-session/session_check.exe'
+pwsh -NoProfile -Command 'New-Item -ItemType Directory -Force target-aux/verify-kernel-session | Out-Null; rustc -O --edition 2021 .agents/skills/verify-kernel-session/model/session_check.rs -o target-aux/verify-kernel-session/session_check.exe; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; & target-aux/verify-kernel-session/session_check.exe'
 ```
 
 - Exit `0`: property held in every explored reachable state (`PASS: ...`).

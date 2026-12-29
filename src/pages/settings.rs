@@ -3,8 +3,7 @@ use gpui_kit_material::prelude::*;
 
 use crate::app::{
     APPEARANCES, DNS_CACHE_ALGORITHMS, DNS_FILTER_MODES, DNS_MODES, INTERFACE_NAME_MODES,
-    LOG_LEVELS, Myhomo, PROCESS_MATCH_MODES, SettingsPane, THEMES, TUN_CONGESTION_CONTROLLERS,
-    UpdateState,
+    LOG_LEVELS, Myhomo, PROCESS_MATCH_MODES, SettingsPane, TUN_CONGESTION_CONTROLLERS, UpdateState,
 };
 use crate::backend::build_info::{
     EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION, kernel_platform_label,

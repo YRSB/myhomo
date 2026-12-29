@@ -7,7 +7,10 @@ use gpui_kit::component::scroll::ScrollbarHandle;
 use gpui_kit::{prelude::*, *};
 use gpui_kit_material::prelude::*;
 
-use crate::app::{LogLine, Myhomo};
+use crate::app::Myhomo;
+use crate::domain::log::{
+    log_bucket, log_source, log_tag, LogFilter, LogFilterSpec, LogLine,
+};
 use crate::domain::query::QueryMatcher;
 use crate::ui::*;
 
@@ -45,33 +48,13 @@ const FILTERS: [(&str, &str); 5] = [
     ("debug", "调试"),
 ];
 
-fn log_bucket(level: &str) -> &'static str {
-    match level.to_ascii_lowercase().as_str() {
-        "error" | "err" | "fatal" | "panic" => "error",
-        "warning" | "warn" => "warning",
-        "debug" | "trace" => "debug",
-        _ => "info",
-    }
-}
-
 fn log_style(bucket: &str) -> (&'static str, ColorRole) {
     match bucket {
-        "error" => ("ERROR", ColorRole::ERROR),
-        "warning" => ("WARN", ColorRole::WARNING),
-        "debug" => ("DEBUG", ColorRole::OUTLINE),
-        _ => ("INFO", ColorRole::PRIMARY),
+        "error" => (log_tag(bucket), ColorRole::ERROR),
+        "warning" => (log_tag(bucket), ColorRole::WARNING),
+        "debug" => (log_tag(bucket), ColorRole::OUTLINE),
+        _ => (log_tag(bucket), ColorRole::PRIMARY),
     }
-}
-
-fn log_source(payload: &str) -> &str {
-    let end = payload.find(char::is_whitespace).unwrap_or(payload.len());
-    &payload[..end]
-}
-
-/// The text a log row shows and copies: its time, level and message.
-pub(crate) fn log_row_text(line: &LogLine) -> String {
-    let (tag, _) = log_style(log_bucket(&line.entry.level));
-    format!("{}  {:<5}  {}", line.at, tag, line.entry.payload)
 }
 
 const LONG_TOKEN_CHARS: usize = 24;
@@ -116,84 +99,6 @@ fn mapped_range(range: Range<usize>, map: &[usize], display_len: usize) -> Range
     let start = map.get(range.start).copied().unwrap_or(display_len).min(display_len);
     let end = map.get(range.end).copied().unwrap_or(display_len).min(display_len);
     start..end
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct LogFilterSpec {
-    pub query: String,
-    pub hide_query: String,
-    pub regex: bool,
-    pub hide_enabled: bool,
-    pub level: &'static str,
-    pub source: Option<String>,
-}
-
-pub(crate) struct LogFilter {
-    spec: LogFilterSpec,
-    include: QueryMatcher,
-    exclude: QueryMatcher,
-    exclude_active: bool,
-}
-
-impl LogFilter {
-    pub(crate) fn new(spec: LogFilterSpec) -> Self {
-        let include = QueryMatcher::search(&spec.query, spec.regex);
-        let exclude = QueryMatcher::exclude(&spec.hide_query);
-        let exclude_active = spec.hide_enabled
-            && !spec.hide_query.trim().is_empty()
-            && exclude.error().is_none();
-        Self {
-            spec,
-            include,
-            exclude,
-            exclude_active,
-        }
-    }
-
-    pub(crate) fn spec(&self) -> &LogFilterSpec {
-        &self.spec
-    }
-
-    pub(crate) fn matches(&self, line: &LogLine) -> bool {
-        let bucket = log_bucket(&line.entry.level);
-        if self.spec.level != "all" && bucket != self.spec.level {
-            return false;
-        }
-        let source = log_source(&line.entry.payload);
-        if let Some(wanted) = self.spec.source.as_deref()
-            && source != wanted
-        {
-            return false;
-        }
-        let tag = log_style(bucket).0;
-        let fields = [
-            line.at.as_str(),
-            tag,
-            line.entry.level.as_str(),
-            source,
-            line.entry.payload.as_str(),
-        ];
-        if self.include.active() && !self.include.matches(&fields) {
-            return false;
-        }
-        if self.exclude_active && self.exclude.matches(&fields) {
-            return false;
-        }
-        true
-    }
-
-    fn errors(&self) -> Vec<String> {
-        let mut errors = Vec::new();
-        if let Some(error) = self.include.error() {
-            errors.push(format!("搜索：{error}"));
-        }
-        if self.spec.hide_enabled
-            && let Some(error) = self.exclude.error()
-        {
-            errors.push(format!("排除规则：{error}"));
-        }
-        errors
-    }
 }
 
 fn log_text_style(ink: ColorRole) -> TextStyleRefinement {
@@ -456,7 +361,7 @@ impl Myhomo {
         self.log_follow = top.item_ix == 0 && top.offset_in_item <= px(8.);
 
         let log_filter_state = self.logs_filter.as_ref().expect("log filter");
-        let include_match = log_filter_state.include.clone();
+        let include_match = log_filter_state.include();
         let errors = log_filter_state.errors();
         let matched = self.logs_view.len();
         let total = self.logs.len();

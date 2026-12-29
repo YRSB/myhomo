@@ -9,7 +9,7 @@ use gpui_kit::base::input::{EditorState, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{prelude::*, *};
 use gpui_kit_material::color::Scheme;
-use gpui_kit_material::color::themes::{Contrast, ThemeId, ThemeMode};
+use gpui_kit_material::color::themes::{Contrast, ThemeMode};
 use gpui_kit_material::motion::{MotionScheme, set_motion_scheme};
 use gpui_kit_material::prelude::*;
 use gpui_kit_material::theme;
@@ -17,7 +17,7 @@ use gpui_kit_material::tokens::{elevation, shape::RADIUS_LARGE};
 
 use crate::app_task::{send_task, TaskEvent};
 use crate::backend::api::{
-    Api, Connections, DelayHistory, LogEntry, ProxyInfo, ProxyProvider, RuleItem, RuleProvider,
+    Api, Connections, DelayHistory, ProxyInfo, ProxyProvider, RuleItem, RuleProvider,
 };
 use crate::backend::autolaunch;
 use crate::backend::build_info::data_dir;
@@ -47,8 +47,8 @@ use crate::backend::update::{self, UpdateInfo};
 use crate::backend::usage::{self, TrafficUsage, load_usage, save_usage};
 use crate::domain::query::hide_rule_error;
 use crate::domain::time::{clock_text, now_day_hour, now_unix};
-use crate::pages::logs::{LogFilter, LogFilterSpec};
-use crate::pages::usage::{UsageBarFocus, UsageBarHover};
+use crate::domain::connections::ConnRowsCache;
+use crate::domain::log::{LogLine, LogFilter, LogFilterSpec, log_row_text};
 use crate::ui::*;
 
 fn yaml_editor_state(
@@ -101,33 +101,6 @@ pub(crate) const PAGES: [PageDef; 8] = [
     PageDef { id: "usage", label: "流量", icon: "monitoring" },
     PageDef { id: "logs", label: "日志", icon: "receipt_long" },
     PageDef { id: "settings", label: "设置", icon: "settings" },
-];
-
-/// The preset themes the appearance settings offer, with their places in
-/// the settings file. The first six are the ones the first release had, in
-/// its order, so a saved place still names the same theme; the rest follow
-/// the library's order.
-pub(crate) const THEMES: [(ThemeId, &str); 20] = [
-    (ThemeId::Baseline, "Baseline"),
-    (ThemeId::Ocean, "Ocean"),
-    (ThemeId::Forest, "Forest"),
-    (ThemeId::Sunset, "Sunset"),
-    (ThemeId::Vibrant, "Vibrant"),
-    (ThemeId::Monochrome, "Monochrome"),
-    (ThemeId::Autumn, "Autumn"),
-    (ThemeId::Brownbeige, "Brownbeige"),
-    (ThemeId::Content, "Content"),
-    (ThemeId::Desert, "Desert"),
-    (ThemeId::Expressive, "Expressive"),
-    (ThemeId::Fidelity, "Fidelity"),
-    (ThemeId::FruitSalad, "FruitSalad"),
-    (ThemeId::Highcontrast, "Highcontrast"),
-    (ThemeId::Neutral, "Neutral"),
-    (ThemeId::Rainbow, "Rainbow"),
-    (ThemeId::Sageivory, "Sageivory"),
-    (ThemeId::Spring, "Spring"),
-    (ThemeId::Summer, "Summer"),
-    (ThemeId::Tealcaramel, "Tealcaramel"),
 ];
 
 pub(crate) const APPEARANCES: [(&str, &str, &str); 3] = [
@@ -317,12 +290,22 @@ pub(crate) enum UpdateState {
     Failed,
 }
 
-/// A line of the kernel's log with the time it reached the app: the kernel
-/// does not stamp its lines.
-pub(crate) struct LogLine {
-    pub id: u64,
-    pub at: String,
-    pub entry: LogEntry,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UsageChart {
+    Main,
+    Drilldown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct UsageBarHover {
+    pub chart: UsageChart,
+    pub index: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum UsageBarFocus {
+    Hour(u8),
+    Day(String),
 }
 
 /// One connection's throughput between consecutive polls of `/connections`.
@@ -403,8 +386,8 @@ pub struct Myhomo {
     pub(crate) profiles: Vec<Profile>,
     pub(crate) profiles_view: ProfilesView,
 
-    pub(crate) sub_url: Entity<InputState>,
-    pub(crate) local_path: Entity<InputState>,
+    sub_url: Entity<InputState>,
+    local_path: Entity<InputState>,
     pub(crate) editor_text: Entity<EditorState>,
     pub(crate) runtime_editor: Entity<EditorState>,
     /// The editor row under the latest right-click, shared across renders for
@@ -420,7 +403,7 @@ pub struct Myhomo {
     pub(crate) proxies_query: Entity<InputState>,
     pub(crate) logs_query: Entity<InputState>,
     pub(crate) logs_hide_query: Entity<InputState>,
-    pub(crate) logs_limit_input: Entity<InputState>,
+    logs_limit_input: Entity<InputState>,
     pub(crate) conns_query: Entity<InputState>,
     pub(crate) conns_hide_query: Entity<InputState>,
     pub(crate) conns_refresh_open: bool,
@@ -430,7 +413,7 @@ pub struct Myhomo {
     pub(crate) conns_list_hints_pending: bool,
     pub(crate) conns_list_hints_requested: bool,
     pub(crate) conns_revision: u64,
-    pub(crate) conns_rows_cache: Option<crate::pages::connections::ConnRowsCache>,
+    pub(crate) conns_rows_cache: Option<ConnRowsCache>,
     /// 详情抽屉最近一次右键时选中的文本，供右键菜单与 Ctrl+C 复制。
     pub(crate) conns_detail_selection: String,
     pub(crate) conns_sort_open: bool,
@@ -474,19 +457,19 @@ pub struct Myhomo {
     pub(crate) user_agent_input: Entity<InputState>,
     pub(crate) dns_error: Option<String>,
     /// 是否打开“添加覆写项”侧边选择面板。
-    pub(crate) dns_override_add_open: bool,
+    dns_override_add_open: bool,
     /// 订阅自动更新设置对话框：正在编辑的订阅 id、草稿开关与间隔输入框。
-    pub(crate) auto_update_dialog: Option<String>,
-    pub(crate) auto_update_enabled: bool,
-    pub(crate) auto_update_hours_input: Entity<InputState>,
-    pub(crate) auto_update_error: Option<String>,
+    auto_update_dialog: Option<String>,
+    auto_update_enabled: bool,
+    auto_update_hours_input: Entity<InputState>,
+    auto_update_error: Option<String>,
     /// 自动更新尝试时间，失败后避免每次检查都立刻重试。
     auto_update_attempts: HashMap<String, u64>,
     /// 地理数据下载地址输入框（按 GeoKind::index 排列），在地址对话框里编辑。
-    pub(crate) geo_url_inputs: [Entity<InputState>; 3],
+    geo_url_inputs: [Entity<InputState>; 3],
     /// 正在编辑下载地址的地理数据类型；None 时对话框关闭。
-    pub(crate) geo_url_dialog: Option<GeoKind>,
-    pub(crate) geo_url_error: Option<String>,
+    geo_url_dialog: Option<GeoKind>,
+    geo_url_error: Option<String>,
     pub(crate) geo_interval_input: Entity<InputState>,
     pub(crate) geo_error: Option<String>,
     /// 正在下载的地理数据类型（按 GeoKind::index）；每种文件独立下载，互不阻塞。
@@ -501,25 +484,25 @@ pub struct Myhomo {
     pub(crate) fakeip_cache_busy: bool,
     pub(crate) backup_export_busy: bool,
     pub(crate) backup_import_busy: bool,
-    pub(crate) confirm_restore: Option<BackupFile>,
-    pub(crate) log_export_busy: bool,
+    confirm_restore: Option<BackupFile>,
+    log_export_busy: bool,
     pub(crate) ports_editing: bool,
     port_focus: bool,
     pub(crate) port_error: Option<String>,
     /// Whether the import dialog is showing, and whether its field still
     /// needs the focus once the dialog is in the tree.
-    pub(crate) import_open: bool,
+    import_open: bool,
     import_focus: bool,
-    pub(crate) local_open: bool,
+    local_open: bool,
     local_focus: bool,
-    pub(crate) local_importing: bool,
+    local_importing: bool,
     /// 系统文件选择对话框正在后台线程中打开。
-    pub(crate) local_browsing: bool,
+    local_browsing: bool,
     /// 对话框选中的路径，等下一帧拿到 window 后写进输入框。
     pending_local_path: Option<String>,
-    pub(crate) local_error: Option<String>,
+    local_error: Option<String>,
 
-    pub(crate) config_text: String,
+    config_text: String,
     pub(crate) config_editing: bool,
     config_focus: bool,
     pub(crate) config_saving: bool,
@@ -530,7 +513,7 @@ pub struct Myhomo {
     /// Between a start asked for and the kernel answering, or failing to.
     pub(crate) kernel_starting: bool,
     /// 窗口当前不可见（托盘隐藏或最小化）；驱动内核取数降频。
-    pub(crate) window_hidden: bool,
+    window_hidden: bool,
     pub(crate) kernel_version: String,
     pub(crate) kernel_message: Option<String>,
     pub(crate) kernel_pid: u32,
@@ -559,7 +542,7 @@ pub struct Myhomo {
     pub(crate) rules_providers_open: bool,
     /// The rule sets the rules refer to, in the order the rules first use them.
     pub(crate) rule_providers: Vec<RuleProvider>,
-    pub(crate) rule_providers_loaded: bool,
+    rule_providers_loaded: bool,
     /// The proxy providers of the current config, in name order.
     pub(crate) proxy_providers: Vec<ProxyProvider>,
     pub(crate) proxy_providers_loaded: bool,
@@ -593,7 +576,7 @@ pub struct Myhomo {
     pub(crate) mem_kernel: Option<u64>,
     pub(crate) mem_self: Option<u64>,
     /// 正在拉取代理提供者流量的配置 ID；同一时刻只拉一个配置。
-    pub(crate) provider_traffic_fetching: Option<String>,
+    provider_traffic_fetching: Option<String>,
     traffic_mark: Option<(Instant, u64, u64)>,
     pub(crate) logs: VecDeque<Rc<LogLine>>,
     /// 当前筛选条件对应的可见日志视图（新的在前）；日志到达或筛选变化时更新。
@@ -628,14 +611,14 @@ pub struct Myhomo {
     /// 本轮“全部测速”已经测过的叶子节点，避免同一节点被多个组重复测速。
     all_tested: HashSet<String>,
 
-    pub(crate) importing: bool,
+    importing: bool,
     pub(crate) updating_profile: Option<String>,
-    pub(crate) profile_error: Option<String>,
+    profile_error: Option<String>,
 
     pub(crate) confirm_delete: Option<Profile>,
     pub(crate) confirm_uninstall_helper: bool,
-    pub(crate) snackbar: Option<(String, u64)>,
-    pub(crate) snackbar_seq: u64,
+    snackbar: Option<(String, u64)>,
+    snackbar_seq: u64,
 
     pub(crate) settings_pane: SettingsPane,
     /// Whether a pane is open in the one-pane layout; the two-pane layout
@@ -3956,7 +3939,7 @@ impl Myhomo {
             .logs
             .iter()
             .rev()
-            .map(|line| crate::pages::logs::log_row_text(line))
+            .map(|line| log_row_text(line))
             .collect::<Vec<_>>()
             .join("\r\n");
         text.push_str("\r\n");

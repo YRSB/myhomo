@@ -2,7 +2,7 @@ use gpui_kit::{prelude::*, *};
 use gpui_kit_material::color::{Color, Scheme};
 use gpui_kit_material::prelude::*;
 
-use crate::app::{Myhomo, SettingsPane};
+use crate::app::{Myhomo, SettingsPane, UsageBarFocus, UsageBarHover, UsageChart};
 use crate::backend::usage::{
     self, TrafficAmount, UsageDimension, UsageFilter, UsageRange, UsageSort,
 };
@@ -33,18 +33,6 @@ const SORTS: [UsageSort; 4] = [
     UsageSort::Name,
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum UsageChart {
-    Main,
-    Drilldown,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct UsageBarHover {
-    pub chart: UsageChart,
-    pub index: usize,
-}
-
 /// Download stays on the theme's primary; upload takes the theme role farthest
 /// in hue among the candidates so green or teal accents cannot merge the two.
 #[derive(Clone, Copy)]
@@ -70,12 +58,6 @@ impl UsageChartColors {
             upload,
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum UsageBarFocus {
-    Hour(u8),
-    Day(String),
 }
 
 fn range_id(range: UsageRange) -> &'static str {
@@ -1212,7 +1194,7 @@ mod tests {
     #[test]
     fn chart_series_stay_distinct_in_every_theme() {
         for mode in [ThemeMode::Light, ThemeMode::Dark] {
-            for (theme, name) in crate::app::THEMES {
+            for (theme, name) in crate::ui::THEMES {
                 let scheme = theme.scheme(mode, Contrast::Standard);
                 let colors = UsageChartColors::for_scheme(&scheme);
                 let background = scheme.get(ColorRole::SURFACE_CONTAINER_LOW);

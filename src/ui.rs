@@ -12,6 +12,33 @@ use gpui_kit_material::icons::{Icon, Style, Symbol};
 use gpui_kit_material::prelude::*;
 
 pub const TITLE_BAR_HEIGHT: f32 = 40.;
+
+/// The preset themes the appearance settings offer, with their places in
+/// the settings file. The first six are the ones the first release had, in
+/// its order, so a saved place still names the same theme; the rest follow
+/// the library's order.
+pub const THEMES: [(ThemeId, &str); 20] = [
+    (ThemeId::Baseline, "Baseline"),
+    (ThemeId::Ocean, "Ocean"),
+    (ThemeId::Forest, "Forest"),
+    (ThemeId::Sunset, "Sunset"),
+    (ThemeId::Vibrant, "Vibrant"),
+    (ThemeId::Monochrome, "Monochrome"),
+    (ThemeId::Autumn, "Autumn"),
+    (ThemeId::Brownbeige, "Brownbeige"),
+    (ThemeId::Content, "Content"),
+    (ThemeId::Desert, "Desert"),
+    (ThemeId::Expressive, "Expressive"),
+    (ThemeId::Fidelity, "Fidelity"),
+    (ThemeId::FruitSalad, "FruitSalad"),
+    (ThemeId::Highcontrast, "Highcontrast"),
+    (ThemeId::Neutral, "Neutral"),
+    (ThemeId::Rainbow, "Rainbow"),
+    (ThemeId::Sageivory, "Sageivory"),
+    (ThemeId::Spring, "Spring"),
+    (ThemeId::Summer, "Summer"),
+    (ThemeId::Tealcaramel, "Tealcaramel"),
+];
 pub use gpui_kit_material::components::RAIL_COLLAPSED_WIDTH as RAIL_WIDTH;
 /// The window width from which an expanded rail sits beside the content; a
 /// narrower one shows it floating over the content instead.
@@ -962,10 +989,10 @@ fn theme_hsl(theme: ThemeId) -> (f32, f32, f32) {
 pub fn theme_families() -> &'static [ThemeFamily] {
     static FAMILIES: std::sync::OnceLock<Vec<ThemeFamily>> = std::sync::OnceLock::new();
     FAMILIES.get_or_init(|| {
-        let count = crate::app::THEMES.len();
+        let count = THEMES.len();
         let mut places: Vec<Vec<usize>> = vec![Vec::new(); THEME_FAMILIES.len()];
         for place in 0..count {
-            let (hue, saturation, _) = theme_hsl(crate::app::THEMES[place].0);
+            let (hue, saturation, _) = theme_hsl(THEMES[place].0);
             let family = if saturation < 0.12 {
                 0
             } else if hue < 60. && saturation < 0.5 {
@@ -998,7 +1025,7 @@ pub fn theme_families() -> &'static [ThemeFamily] {
 }
 
 fn theme_primary(place: usize, mode: ThemeMode) -> Rgba {
-    let themes = &crate::app::THEMES;
+    let themes = &THEMES;
     gpui_kit_material::theme::rgba(
         themes[place.min(themes.len() - 1)]
             .0
@@ -1374,7 +1401,7 @@ mod tests {
         let listed: Vec<usize> = families.iter().flat_map(|family| family.themes.clone()).collect();
         let mut sorted = listed.clone();
         sorted.sort_unstable();
-        assert_eq!(sorted, (0..crate::app::THEMES.len()).collect::<Vec<_>>());
+        assert_eq!(sorted, (0..THEMES.len()).collect::<Vec<_>>());
         assert!(families.iter().any(|family| family.label == "中性"));
     }
 

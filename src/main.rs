@@ -8,7 +8,7 @@ mod pages;
 mod ui;
 mod yaml;
 
-use app::{Myhomo, THEMES};
+use app::Myhomo;
 use backend::config::Settings;
 use gpui_kit::{prelude::*, *};
 use gpui_kit_material::color::themes::{Contrast, ThemeMode};
@@ -17,7 +17,7 @@ use gpui_kit_material::icons::Assets;
 use gpui_kit_material::motion::{MotionScheme, set_motion_scheme};
 use gpui_kit_material::theme;
 use gpui_kit_material::tokens::typography::BASE_PX;
-use ui::TITLE_BAR_HEIGHT;
+use ui::{THEMES, TITLE_BAR_HEIGHT};
 
 const MIN_WINDOW: (f32, f32) = (720., 620.);
 

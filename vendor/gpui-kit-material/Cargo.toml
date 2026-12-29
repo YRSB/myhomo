@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.100"
 name = "gpui-kit-material"
-version = "0.7.0"
+version = "0.7.1"
 authors = ["mizorewww"]
 build = false
 include = [
@@ -145,22 +145,22 @@ path = "tests/wheel_guard.rs"
 required-features = ["full"]
 
 [dependencies.gpui-base]
-version = "1.0.0"
+version = "1.2.0"
 
 [dependencies.gpui-fast]
-version = "=0.1.23"
+version = "=0.1.25"
 optional = true
 default-features = false
 
 [dependencies.gpui-kit]
-version = "1.0.0"
+version = "1.2.0"
 
 [dependencies.gpui-kit-material-color]
 version = "0.1.1"
 default-features = false
 
 [dependencies.gpui-material-symbols]
-version = "0.6"
+version = "0.6.1"
 features = ["gpui-kit"]
 default-features = false
 
@@ -175,7 +175,7 @@ version = "0.4"
 version = "1"
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies.gpui-kit]
-version = "1.0.0"
+version = "1.2.0"
 features = ["test-support"]
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies.serde_json]

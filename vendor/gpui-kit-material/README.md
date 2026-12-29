@@ -18,16 +18,16 @@ color from [gpui-kit-material-color](https://crates.io/crates/gpui-kit-material-
 
 ```toml
 [dependencies]
-gpui-kit = "1.0.0"
+gpui-kit = "1.2.0"
 gpui-kit-material = "0.7"
 ```
 
-Use the `gpui-kit` release this crate depends on (1.0.0 or a later 1.0), so that Kit,
+Use the `gpui-kit` release this crate depends on (1.2.0 or a later 1.2), so that Kit,
 Base, GPUI and the Symbols crate resolve to one implementation; no `[patch]` is
 needed. A Kit 1.x minor release can move GPUI, whose API Kit re-exports, so take one
 with the release of this crate that follows it. Minimum Rust: **1.100**.
 
-In the browser, published Kit 1.0.0 builds its Web platform multithreaded (its default
+In the browser, published Kit 1.2.0 builds its Web platform multithreaded (its default
 `web-threads` feature, which this crate's Kit dependency keeps on), which needs the
 nightly toolchain its [WebAssembly guide](https://github.com/longbridge/gpui-kit/blob/main/website/docs/webassembly.md)
 names (`wasm_thread` does not build on stable).

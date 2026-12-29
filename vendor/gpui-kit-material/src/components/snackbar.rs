@@ -25,16 +25,18 @@ const CLOSE_BOX: f32 = 48.;
 const TRAVEL: f32 = 12.;
 /// A placed snackbar's distance from the edges of its ancestor.
 const EDGE: f32 = 16.;
-/// The deferred layer a snackbar draws in, just below menus and popovers
-/// (`gpui_base::POPUP_PRIORITY`, 100) and tooltips (200), which stay above it.
+/// The deferred layer a snackbar draws in: GPUI Base's
+/// [`gpui_base::TOP_PRIORITY`], where Kit draws its own toasts, with tooltips
+/// (Base's and Material's, one above it) the only surfaces above it.
 ///
-/// M3 snackbars appear above other content, a modal surface included. GPUI
-/// Base's dialog host is a deferred layer at 10 plus its `layer`: 10 for a
-/// `MaterialDialog`, and Material's modal sheets are at 10 too. Kit's
-/// `Root` dialogs (`window.open_dialog`) pass a per-window counter that
-/// grows with every dialog the window has opened, so after about 90 of them
-/// a Kit dialog draws above a snackbar; by then it draws above Kit's own
-/// menus too. Window caption buttons (50) are below it.
+/// M3 snackbars appear above other content, a modal surface included. Since
+/// GPUI Base 1.1, each dialog layer draws a thousand above the one below it
+/// (the first, a `MaterialDialog`'s, at 1010) and the menus and popovers
+/// opened in it ([`gpui_base::layer_priority`]) just above it, so no fixed
+/// layer below Base's top one stays above every dialog. A menu open where a
+/// snackbar shows therefore draws below it, as Kit's menus do below its
+/// toasts. Material's modal sheets (10) and window caption buttons (50) are
+/// below it.
 ///
 /// Raised content keeps its place's clip but not its ancestors' opacity: a
 /// parent fading in or out does not fade the snackbar (GPUI applies element
@@ -49,7 +51,7 @@ const EDGE: f32 = 16.;
 /// that are not Material's, such as Kit's `window.open_dialog` or a plain
 /// GPUI Base `Dialog`, do not pause it. Give its command another keyboard
 /// route too, as M3 asks of snackbar actions.
-pub const SNACKBAR_PRIORITY: usize = gpui_base::POPUP_PRIORITY - 1;
+pub const SNACKBAR_PRIORITY: usize = gpui_base::TOP_PRIORITY;
 
 type SnackbarHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;

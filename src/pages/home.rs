@@ -503,7 +503,7 @@ impl Myhomo {
                                 div()
                                     .h_full()
                                     .w(relative((1. - frac) as f32))
-                                    .bg(color(ColorRole::TERTIARY)),
+                                    .bg(color(ColorRole::PRIMARY_CONTAINER)),
                             ),
                     );
                 }
@@ -536,7 +536,7 @@ impl Myhomo {
                                         div()
                                             .size(rem(8.))
                                             .rounded(rem(2.))
-                                            .bg(color(ColorRole::TERTIARY)),
+                                            .bg(color(ColorRole::PRIMARY_CONTAINER)),
                                     )
                                     .child(card_label(format!("界面 {}", bytes_text(mine)))),
                             )

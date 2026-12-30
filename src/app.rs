@@ -1149,27 +1149,24 @@ impl Myhomo {
         let tray_events = crate::backend::tray::start();
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(event) = tray_events.recv().await {
-                match event {
-                    crate::backend::tray::TrayEvent::Show => {
-                        let _ = cx.update(|window, app| {
-                            crate::backend::tray::show_window(window);
-                            let _ = this.update(app, |this, _| {
-                                this.window_hidden = false;
-                                this.core.set_fetch_suppressed(false);
-                            });
+                if event == crate::backend::tray::TrayEvent::Quit {
+                    let _ = cx.update(|window, app| {
+                        let _ = this.update(app, |this, cx| {
+                            this.remember_window_bounds(window, cx, true);
+                            this.persist_settings();
+                            this.flush_usage();
                         });
-                    }
-                    crate::backend::tray::TrayEvent::Quit => {
-                        let _ = cx.update(|window, app| {
-                            let _ = this.update(app, |this, cx| {
-                                this.remember_window_bounds(window, cx, true);
-                                this.persist_settings();
-                                this.flush_usage();
-                            });
-                            app.quit();
-                        });
-                        break;
-                    }
+                        app.quit();
+                    });
+                    break;
+                }
+                let handled = cx.update(|window, app| {
+                    this.update(app, |this, cx| {
+                        this.handle_tray_event(event, window, cx);
+                    })
+                });
+                if handled.map_or(true, |inner| inner.is_err()) {
+                    break;
                 }
             }
         })
@@ -1208,6 +1205,7 @@ impl Myhomo {
             crate::backend::tray::hide_window(window);
             this.window_hidden = true;
             this.core.set_fetch_suppressed(true);
+            this.sync_tray();
         }
 
         let hotkey_events = hotkeys::start(
@@ -1218,8 +1216,14 @@ impl Myhomo {
             while let Ok(action) = hotkey_events.recv().await {
                 match action {
                     hotkeys::HotkeyAction::ToggleWindow => {
-                        let _ =
-                            cx.update(|window, _| crate::backend::tray::toggle_window(window));
+                        let handled = cx.update(|window, app| {
+                            this.update(app, |this, cx| {
+                                this.toggle_window_from_tray(window, cx)
+                            })
+                        });
+                        if handled.map_or(true, |inner| inner.is_err()) {
+                            break;
+                        }
                     }
                     hotkeys::HotkeyAction::ToggleKernel => {
                         if this
@@ -1595,9 +1599,108 @@ impl Myhomo {
         cx.notify();
     }
 
+    fn tray_state(&self) -> crate::backend::tray::TrayState {
+        crate::backend::tray::TrayState {
+            kernel_running: self.kernel_running,
+            kernel_starting: self.kernel_starting,
+            mode: self.settings.mode.clone(),
+            system_proxy: self.settings.system_proxy,
+            tun: self.settings.tun,
+            window_hidden: self.window_hidden,
+        }
+    }
+
+    fn sync_tray(&self) {
+        crate::backend::tray::set_state(self.tray_state());
+    }
+
+    fn show_window_from_tray(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
+        crate::backend::tray::show_window(window);
+        self.window_hidden = false;
+        self.core.set_fetch_suppressed(false);
+        self.sync_tray();
+    }
+
+    fn hide_window_to_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_window_bounds(window, cx, true);
+        self.persist_settings();
+        self.window_hidden = true;
+        self.core.set_fetch_suppressed(true);
+        crate::backend::tray::hide_window(window);
+        self.sync_tray();
+    }
+
+    fn toggle_window_from_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.window_hidden
+            || !window.is_visible()
+            || crate::backend::window::is_minimized(window)
+        {
+            self.show_window_from_tray(window, cx);
+        } else {
+            self.hide_window_to_tray(window, cx);
+        }
+    }
+
+    fn handle_tray_event(
+        &mut self,
+        event: crate::backend::tray::TrayEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::backend::tray::TrayEvent;
+        match event {
+            TrayEvent::Show => {
+                self.show_window_from_tray(window, cx);
+                return;
+            }
+            TrayEvent::Hide => {
+                self.hide_window_to_tray(window, cx);
+                return;
+            }
+            TrayEvent::ToggleWindow => {
+                self.toggle_window_from_tray(window, cx);
+                return;
+            }
+            TrayEvent::ToggleKernel => {
+                if !self.kernel_starting {
+                    if self.kernel_running {
+                        self.stop_kernel();
+                    } else {
+                        self.start_kernel();
+                    }
+                }
+            }
+            TrayEvent::RestartKernel => {
+                if self.kernel_running && !self.kernel_starting {
+                    self.restart_kernel();
+                }
+            }
+            TrayEvent::SetMode(mode) => {
+                if self.kernel_running {
+                    self.set_mode(mode);
+                    self.show_snackbar(format!("已切换到{}模式", mode_label(mode)));
+                }
+            }
+            TrayEvent::ToggleSystemProxy => {
+                if self.kernel_running {
+                    self.set_system_proxy(!self.settings.system_proxy);
+                }
+            }
+            TrayEvent::ToggleTun => {
+                if self.kernel_running {
+                    self.set_tun(!self.settings.tun, cx);
+                }
+            }
+            TrayEvent::Quit => {}
+        }
+        self.sync_tray();
+        cx.notify();
+    }
+
     pub(crate) fn start_kernel(&mut self) {
         self.kernel_message = None;
         self.kernel_starting = true;
+        self.sync_tray();
         let profile = self.selected_profile();
         self.core.start(self.settings.clone(), profile);
     }
@@ -1858,6 +1961,7 @@ impl Myhomo {
             self.core
                 .patch_config(serde_json::json!({ "mode": mode }), "切换模式失败");
         }
+        self.sync_tray();
     }
 
     /// 组员最终拨号到的叶子节点：代理组沿 `now` 往下找，节点或未列出的名字就是它自己。
@@ -3464,6 +3568,7 @@ impl Myhomo {
         self.tun.pending = Some(true);
         self.tun.failure = None;
         self.kernel_starting = true;
+        self.sync_tray();
         self.core.start(self.settings.clone(), self.selected_profile());
         cx.notify();
     }
@@ -3508,6 +3613,7 @@ impl Myhomo {
 
     pub(crate) fn set_tun(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.settings.tun == on {
+            self.sync_tray();
             return;
         }
         self.settings.tun = on;
@@ -3522,10 +3628,12 @@ impl Myhomo {
             } else {
                 self.tun.pending = None;
             }
+            self.sync_tray();
             cx.notify();
             return;
         }
         self.apply_tun_enable(cx);
+        self.sync_tray();
         cx.notify();
     }
 
@@ -3555,6 +3663,7 @@ impl Myhomo {
             }
             Err(e) => self.show_snackbar(format!("设置系统代理失败：{e}")),
         }
+        self.sync_tray();
     }
 
     pub(crate) fn close_connection(&mut self, id: String) {
@@ -4666,6 +4775,7 @@ impl Myhomo {
             }
             CoreEvent::Error(message) => self.handle_task_error(message),
         }
+        self.sync_tray();
         if notify {
             cx.notify();
         }
@@ -6036,6 +6146,7 @@ fn close_request(view: &WeakEntity<Myhomo>, window: &mut Window, cx: &mut App) -
                 this.window_hidden = true;
                 this.core.set_fetch_suppressed(true);
             }
+            this.sync_tray();
             hide
         })
         .unwrap_or(false);
@@ -6055,6 +6166,7 @@ impl Render for Myhomo {
             self.window_hidden = hidden;
             self.core.set_fetch_suppressed(hidden);
         }
+        self.sync_tray();
         let viewport = window.viewport_size();
         self.width = f32::from(viewport.width)
             - RAIL_WIDTH

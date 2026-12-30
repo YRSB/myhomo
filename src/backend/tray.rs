@@ -2,13 +2,163 @@
 #[cfg(not(any(windows, target_os = "linux")))]
 use gpui_kit::Window;
 
+use std::sync::{LazyLock, Mutex};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrayState {
+    pub kernel_running: bool,
+    pub kernel_starting: bool,
+    pub mode: String,
+    pub system_proxy: bool,
+    pub tun: bool,
+    pub window_hidden: bool,
+}
+
+impl Default for TrayState {
+    fn default() -> Self {
+        Self {
+            kernel_running: false,
+            kernel_starting: false,
+            mode: "rule".into(),
+            system_proxy: false,
+            tun: false,
+            window_hidden: false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayEvent {
     Show,
+    Hide,
+    ToggleWindow,
+    ToggleKernel,
+    RestartKernel,
+    SetMode(&'static str),
+    ToggleSystemProxy,
+    ToggleTun,
     Quit,
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TrayMenuItem {
+    Action {
+        event: TrayEvent,
+        label: String,
+        checked: bool,
+        enabled: bool,
+    },
+    Submenu {
+        label: String,
+        items: Vec<TrayMenuItem>,
+    },
+    Separator,
+}
+
+fn action(event: TrayEvent, label: &str, checked: bool, enabled: bool) -> TrayMenuItem {
+    TrayMenuItem::Action {
+        event,
+        label: label.to_string(),
+        checked,
+        enabled,
+    }
+}
+
+pub fn menu_items(state: &TrayState) -> Vec<TrayMenuItem> {
+    let kernel_label = if state.kernel_starting {
+        "正在启动内核…"
+    } else if state.kernel_running {
+        "停止内核"
+    } else {
+        "启动内核"
+    };
+    let modes: Vec<TrayMenuItem> = crate::app::MODES
+        .iter()
+        .map(|&(id, label, _)| {
+            action(
+                TrayEvent::SetMode(id),
+                label,
+                state.mode == id,
+                state.kernel_running,
+            )
+        })
+        .collect();
+    vec![
+        action(TrayEvent::Show, "显示主窗口", false, true),
+        action(TrayEvent::Hide, "隐藏到托盘", false, !state.window_hidden),
+        TrayMenuItem::Separator,
+        action(
+            TrayEvent::ToggleKernel,
+            kernel_label,
+            false,
+            !state.kernel_starting,
+        ),
+        action(
+            TrayEvent::RestartKernel,
+            "重启内核",
+            false,
+            state.kernel_running && !state.kernel_starting,
+        ),
+        TrayMenuItem::Separator,
+        TrayMenuItem::Submenu {
+            label: "出站模式".into(),
+            items: modes,
+        },
+        action(
+            TrayEvent::ToggleSystemProxy,
+            "系统代理",
+            state.system_proxy,
+            state.kernel_running,
+        ),
+        action(
+            TrayEvent::ToggleTun,
+            "TUN 模式",
+            state.tun,
+            state.kernel_running,
+        ),
+        TrayMenuItem::Separator,
+        action(TrayEvent::Quit, "退出", false, true),
+    ]
+}
+
+pub fn tooltip(state: &TrayState) -> String {
+    if state.kernel_starting {
+        "myhomo · 正在启动内核".into()
+    } else if state.kernel_running {
+        format!(
+            "myhomo · 内核运行中 · {}模式",
+            crate::app::mode_label(&state.mode)
+        )
+    } else {
+        "myhomo · 内核未运行".into()
+    }
+}
+
+static SHARED: LazyLock<Mutex<TrayState>> = LazyLock::new(|| Mutex::new(TrayState::default()));
+
+pub fn state() -> TrayState {
+    SHARED
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default()
+}
+
+pub fn set_state(next: TrayState) {
+    let Ok(mut guard) = SHARED.lock() else {
+        return;
+    };
+    if *guard == next {
+        return;
+    }
+    *guard = next;
+    drop(guard);
+    #[cfg(windows)]
+    imp::refresh();
+    #[cfg(target_os = "linux")]
+    linux_imp::refresh();
+}
+
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 mod icon {
     pub(super) const SIZE: usize = 32;
 
@@ -19,9 +169,18 @@ mod icon {
         pub alpha: f32,
     }
 
-    pub(super) fn rasterize() -> Vec<Pixel> {
-        const TOP: (f32, f32, f32) = (0x67 as f32, 0x50 as f32, 0xA4 as f32);
-        const BOTTOM: (f32, f32, f32) = (0x4F as f32, 0x37 as f32, 0x8B as f32);
+    pub(super) fn rasterize(running: bool) -> Vec<Pixel> {
+        let (top, bottom) = if running {
+            (
+                (0x67 as f32, 0x50 as f32, 0xA4 as f32),
+                (0x4F as f32, 0x37 as f32, 0x8B as f32),
+            )
+        } else {
+            (
+                (0x9E as f32, 0xA2 as f32, 0xA8 as f32),
+                (0x6E as f32, 0x72 as f32, 0x78 as f32),
+            )
+        };
         const BOUNDS_LEFT: f32 = 2.0;
         const BOUNDS_TOP: f32 = 2.0;
         const BOUNDS_RIGHT: f32 = 30.0;
@@ -71,9 +230,9 @@ mod icon {
                 let alpha = inside as f32 / total;
                 let glyph_alpha = glyph as f32 / total;
                 let t = (y as f32 / (SIZE - 1) as f32).clamp(0.0, 1.0);
-                let mut red = TOP.0 + (BOTTOM.0 - TOP.0) * t;
-                let mut green = TOP.1 + (BOTTOM.1 - TOP.1) * t;
-                let mut blue = TOP.2 + (BOTTOM.2 - TOP.2) * t;
+                let mut red = top.0 + (bottom.0 - top.0) * t;
+                let mut green = top.1 + (bottom.1 - top.1) * t;
+                let mut blue = top.2 + (bottom.2 - top.2) * t;
                 if glyph_alpha > 0.0 {
                     red += (255.0 - red) * glyph_alpha;
                     green += (255.0 - green) * glyph_alpha;
@@ -126,7 +285,7 @@ mod icon {
 
 #[cfg(windows)]
 mod imp {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::ffi::c_void;
     use std::mem::size_of;
     use std::ptr::{null, null_mut};
@@ -147,41 +306,88 @@ mod imp {
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Shell::{
-                NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+                NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
                 Shell_NotifyIconW,
             },
             WindowsAndMessaging::{
                 AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW,
                 DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW,
-                GetCursorPos, GetMessageW, GetWindowPlacement, ICONINFO, IDI_APPLICATION, IsIconic,
-                IsWindowVisible, LoadIconW, MF_SEPARATOR, MF_STRING, MSG, PostMessageW,
-                PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SW_HIDE, SW_RESTORE,
-                SW_SHOW, SW_SHOWMAXIMIZED, SetForegroundWindow, SetMenuDefaultItem,
-                ShowWindowAsync, TPM_BOTTOMALIGN, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
-                UnregisterClassW, WINDOWPLACEMENT, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY,
-                WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW, WS_OVERLAPPED,
+                GetCursorPos, GetMessageW, GetWindowPlacement, HMENU, ICONINFO, IDI_APPLICATION,
+                IsIconic, IsWindowVisible, LoadIconW, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
+                MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
+                RegisterWindowMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED,
+                SetForegroundWindow, SetMenuDefaultItem, ShowWindow, TPM_BOTTOMALIGN,
+                TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, UnregisterClassW,
+                WINDOWPLACEMENT, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK,
+                WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW, WS_OVERLAPPED,
                 WPF_RESTORETOMAXIMIZED, HICON,
             },
         },
     };
 
-    use super::TrayEvent;
+    use super::{TrayEvent, TrayMenuItem};
 
     const TRAY_ICON_ID: u32 = 1;
     const WM_TRAY: u32 = WM_APP + 1;
     const WM_TRAY_SHUTDOWN: u32 = WM_APP + 2;
-    const MENU_SHOW: u32 = 1;
-    const MENU_QUIT: u32 = 2;
+    const WM_TRAY_REFRESH: u32 = WM_APP + 3;
+
+    impl TrayEvent {
+        fn menu_id(self) -> u16 {
+            match self {
+                TrayEvent::Show => 1,
+                TrayEvent::Hide => 2,
+                TrayEvent::ToggleKernel => 3,
+                TrayEvent::RestartKernel => 4,
+                TrayEvent::SetMode("rule") => 5,
+                TrayEvent::SetMode("global") => 6,
+                TrayEvent::SetMode("direct") => 7,
+                TrayEvent::SetMode(_) | TrayEvent::ToggleWindow => 0,
+                TrayEvent::ToggleSystemProxy => 8,
+                TrayEvent::ToggleTun => 9,
+                TrayEvent::Quit => 10,
+            }
+        }
+
+        fn from_menu_id(id: u16) -> Option<TrayEvent> {
+            match id {
+                1 => Some(TrayEvent::Show),
+                2 => Some(TrayEvent::Hide),
+                3 => Some(TrayEvent::ToggleKernel),
+                4 => Some(TrayEvent::RestartKernel),
+                5 => Some(TrayEvent::SetMode("rule")),
+                6 => Some(TrayEvent::SetMode("global")),
+                7 => Some(TrayEvent::SetMode("direct")),
+                8 => Some(TrayEvent::ToggleSystemProxy),
+                9 => Some(TrayEvent::ToggleTun),
+                10 => Some(TrayEvent::Quit),
+                _ => None,
+            }
+        }
+    }
 
     struct TrayWindowState {
         events: async_channel::Sender<TrayEvent>,
         taskbar_created: u32,
-        icon: HICON,
-        owns_icon: bool,
+        stopped_icon: HICON,
+        stopped_owns_icon: bool,
+        running_icon: HICON,
+        running_owns_icon: bool,
+    }
+
+    impl TrayWindowState {
+        fn icon(&self, running: bool) -> HICON {
+            if running {
+                self.running_icon
+            } else {
+                self.stopped_icon
+            }
+        }
     }
 
     thread_local! {
         static STATE: RefCell<Option<TrayWindowState>> = const { RefCell::new(None) };
+        static SUPPRESS_CLICK: Cell<bool> = const { Cell::new(false) };
     }
 
     struct TrayRuntime {
@@ -197,22 +403,7 @@ mod imp {
         if hwnd == 0 {
             return;
         }
-        unsafe { ShowWindowAsync(hwnd as HWND, SW_HIDE) };
-    }
-
-    /// 在主窗口可见且未最小化时隐藏到托盘，否则从托盘恢复并激活。
-    pub fn toggle_window(window: &Window) {
-        let hwnd = crate::backend::window::hwnd(window);
-        if hwnd == 0 {
-            return;
-        }
-        let hwnd = hwnd as HWND;
-        let visible = unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 };
-        if visible {
-            hide_window(window);
-        } else {
-            show_window(window);
-        }
+        unsafe { ShowWindow(hwnd as HWND, SW_HIDE) };
     }
 
     /// 从托盘恢复并激活主窗口；普通最小化到任务栏的窗口也会恢复。
@@ -228,11 +419,22 @@ mod imp {
                 placement.length = size_of::<WINDOWPLACEMENT>() as u32;
                 let to_maximize = GetWindowPlacement(hwnd, &mut placement) != 0
                     && placement.flags & WPF_RESTORETOMAXIMIZED != 0;
-                ShowWindowAsync(hwnd, if to_maximize { SW_SHOWMAXIMIZED } else { SW_RESTORE });
+                ShowWindow(hwnd, if to_maximize { SW_SHOWMAXIMIZED } else { SW_RESTORE });
             } else if IsWindowVisible(hwnd) == 0 {
-                ShowWindowAsync(hwnd, SW_SHOW);
+                ShowWindow(hwnd, SW_SHOW);
             }
             SetForegroundWindow(hwnd);
+        }
+    }
+
+    /// 状态变化后投递刷新消息；托盘线程未启动时忽略。
+    pub fn refresh() {
+        let hwnd = RUNTIME
+            .lock()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(|runtime| runtime.hwnd));
+        if let Some(hwnd) = hwnd {
+            unsafe { PostMessageW(hwnd as HWND, WM_TRAY_REFRESH, 0, 0) };
         }
     }
 
@@ -281,8 +483,16 @@ mod imp {
             let class_name = wide(&class_name_string);
             let taskbar_created_text = wide("TaskbarCreated");
             let taskbar_created = RegisterWindowMessageW(taskbar_created_text.as_ptr());
-            let (icon, owns_icon) = create_icon();
-            if icon.is_null() {
+            let (stopped_icon, stopped_owns_icon) = create_icon(false);
+            if stopped_icon.is_null() {
+                let _ = ready.send(None);
+                return;
+            }
+            let (running_icon, running_owns_icon) = create_icon(true);
+            if running_icon.is_null() {
+                if stopped_owns_icon {
+                    DestroyIcon(stopped_icon);
+                }
                 let _ = ready.send(None);
                 return;
             }
@@ -290,8 +500,10 @@ mod imp {
                 *cell.borrow_mut() = Some(TrayWindowState {
                     events,
                     taskbar_created,
-                    icon,
-                    owns_icon,
+                    stopped_icon,
+                    stopped_owns_icon,
+                    running_icon,
+                    running_owns_icon,
                 });
             });
 
@@ -302,12 +514,12 @@ mod imp {
                 cbClsExtra: 0,
                 cbWndExtra: 0,
                 hInstance: hinstance,
-                hIcon: icon,
+                hIcon: stopped_icon,
                 hCursor: null_mut(),
                 hbrBackground: null_mut(),
                 lpszMenuName: null(),
                 lpszClassName: class_name.as_ptr(),
-                hIconSm: icon,
+                hIconSm: stopped_icon,
             };
             if RegisterClassExW(&wc) == 0 {
                 clear_state();
@@ -361,8 +573,13 @@ mod imp {
 
     fn clear_state() {
         let state = STATE.with(|cell| cell.borrow_mut().take());
-        if let Some(state) = state.filter(|state| state.owns_icon) {
-            unsafe { DestroyIcon(state.icon) };
+        if let Some(state) = state {
+            if state.stopped_owns_icon {
+                unsafe { DestroyIcon(state.stopped_icon) };
+            }
+            if state.running_owns_icon {
+                unsafe { DestroyIcon(state.running_icon) };
+            }
         }
     }
 
@@ -381,18 +598,25 @@ mod imp {
             WM_TRAY => {
                 let event = (lparam as u32) & 0xffff;
                 match event {
-                    WM_LBUTTONUP | WM_LBUTTONDBLCLK => send_event(TrayEvent::Show),
+                    WM_LBUTTONUP => {
+                        if !SUPPRESS_CLICK.with(|flag| flag.replace(false)) {
+                            send_event(TrayEvent::ToggleWindow);
+                        }
+                    }
+                    WM_LBUTTONDBLCLK => SUPPRESS_CLICK.with(|flag| flag.set(true)),
                     WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
                     _ => {}
                 }
                 0
             }
             WM_COMMAND => {
-                match (wparam & 0xffff) as u32 {
-                    MENU_SHOW => send_event(TrayEvent::Show),
-                    MENU_QUIT => send_event(TrayEvent::Quit),
-                    _ => {}
+                if let Some(event) = TrayEvent::from_menu_id((wparam & 0xffff) as u16) {
+                    send_event(event);
                 }
+                0
+            }
+            WM_TRAY_REFRESH => {
+                refresh_icon(hwnd);
                 0
             }
             WM_TRAY_SHUTDOWN => {
@@ -430,7 +654,12 @@ mod imp {
     }
 
     fn add_icon(hwnd: HWND) -> bool {
-        let Some(icon) = STATE.with(|cell| cell.borrow().as_ref().map(|state| state.icon)) else {
+        let current = super::state();
+        let Some(icon) = STATE.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .map(|state| state.icon(current.kernel_running))
+        }) else {
             return false;
         };
         if icon.is_null() {
@@ -440,8 +669,27 @@ mod imp {
         nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         nid.uCallbackMessage = WM_TRAY;
         nid.hIcon = icon;
-        fill_wide(&mut nid.szTip, "myhomo");
+        fill_wide(&mut nid.szTip, &super::tooltip(&current));
         unsafe { Shell_NotifyIconW(NIM_ADD, &nid) != 0 }
+    }
+
+    fn refresh_icon(hwnd: HWND) {
+        let current = super::state();
+        let Some(icon) = STATE.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .map(|state| state.icon(current.kernel_running))
+        }) else {
+            return;
+        };
+        if icon.is_null() {
+            return;
+        }
+        let mut nid = notify_data(hwnd);
+        nid.uFlags = NIF_ICON | NIF_TIP;
+        nid.hIcon = icon;
+        fill_wide(&mut nid.szTip, &super::tooltip(&current));
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) };
     }
 
     fn remove_icon(hwnd: HWND) {
@@ -454,13 +702,10 @@ mod imp {
         if menu.is_null() {
             return;
         }
-        let show_label = wide("显示主窗口");
-        let quit_label = wide("退出");
+        let items = super::menu_items(&super::state());
         unsafe {
-            AppendMenuW(menu, MF_STRING, MENU_SHOW as usize, show_label.as_ptr());
-            AppendMenuW(menu, MF_SEPARATOR, 0, null());
-            AppendMenuW(menu, MF_STRING, MENU_QUIT as usize, quit_label.as_ptr());
-            SetMenuDefaultItem(menu, MENU_SHOW, 0);
+            build_menu(menu, &items);
+            SetMenuDefaultItem(menu, TrayEvent::Show.menu_id() as u32, 0);
         }
         let mut cursor = POINT { x: 0, y: 0 };
         unsafe {
@@ -483,6 +728,42 @@ mod imp {
         }
     }
 
+    fn build_menu(menu: HMENU, items: &[TrayMenuItem]) {
+        for item in items {
+            match item {
+                TrayMenuItem::Action {
+                    event,
+                    label,
+                    checked,
+                    enabled,
+                } => {
+                    let mut flags = MF_STRING;
+                    if *checked {
+                        flags |= MF_CHECKED;
+                    }
+                    if !*enabled {
+                        flags |= MF_GRAYED;
+                    }
+                    let text = wide(label);
+                    unsafe { AppendMenuW(menu, flags, event.menu_id() as usize, text.as_ptr()) };
+                }
+                TrayMenuItem::Submenu { label, items } => {
+                    let submenu = unsafe { CreatePopupMenu() };
+                    if submenu.is_null() {
+                        continue;
+                    }
+                    build_menu(submenu, items);
+                    let text = wide(label);
+                    // MF_POPUP 条目由父菜单负责销毁。
+                    unsafe { AppendMenuW(menu, MF_POPUP, submenu as usize, text.as_ptr()) };
+                }
+                TrayMenuItem::Separator => {
+                    unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) };
+                }
+            }
+        }
+    }
+
     fn fill_wide(destination: &mut [u16], text: &str) {
         destination.fill(0);
         for (slot, unit) in destination.iter_mut().zip(text.encode_utf16()) {
@@ -491,15 +772,15 @@ mod imp {
     }
 
     /// 生成 32×32 的品牌托盘图标；失败时退回系统应用图标。
-    fn create_icon() -> (HICON, bool) {
-        if let Some(icon) = brand_icon() {
+    fn create_icon(running: bool) -> (HICON, bool) {
+        if let Some(icon) = brand_icon(running) {
             return (icon, true);
         }
         let fallback = unsafe { LoadIconW(null_mut(), IDI_APPLICATION) };
         (fallback, false)
     }
 
-    fn brand_icon() -> Option<HICON> {
+    fn brand_icon(running: bool) -> Option<HICON> {
         const SIZE: i32 = super::icon::SIZE as i32;
         let mut bmi = BITMAPINFO::default();
         bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
@@ -517,7 +798,7 @@ mod imp {
         }
         let pixels =
             unsafe { slice::from_raw_parts_mut(bits as *mut u8, (SIZE * SIZE * 4) as usize) };
-        paint_icon(pixels);
+        paint_icon(pixels, running);
         let mask = unsafe { CreateBitmap(SIZE, SIZE, 1, 1, null()) };
         if mask.is_null() {
             unsafe { DeleteObject(color) };
@@ -538,8 +819,8 @@ mod imp {
         (!icon.is_null()).then_some(icon)
     }
 
-    fn paint_icon(pixels: &mut [u8]) {
-        for (pixel, icon) in pixels.chunks_exact_mut(4).zip(super::icon::rasterize()) {
+    fn paint_icon(pixels: &mut [u8], running: bool) {
+        for (pixel, icon) in pixels.chunks_exact_mut(4).zip(super::icon::rasterize(running)) {
             pixel[0] = (icon.blue * icon.alpha).round() as u8;
             pixel[1] = (icon.green * icon.alpha).round() as u8;
             pixel[2] = (icon.red * icon.alpha).round() as u8;
@@ -550,7 +831,7 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::{hide_window, show_window, shutdown, start, toggle_window};
+pub use imp::{hide_window, show_window, shutdown, start};
 
 #[cfg(windows)]
 pub fn can_hide_to_tray() -> bool {
@@ -569,7 +850,7 @@ mod linux_imp {
 
     use gpui_kit::Window;
     use ksni::blocking::{Handle, TrayMethods};
-    use ksni::menu::{MenuItem, StandardItem};
+    use ksni::menu::{CheckmarkItem, MenuItem, StandardItem, SubMenu};
 
     use super::TrayEvent;
 
@@ -591,35 +872,77 @@ mod linux_imp {
         }
 
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-            vec![brand_icon()]
+            vec![brand_icon(super::state().kernel_running)]
+        }
+
+        fn tool_tip(&self) -> ksni::ToolTip {
+            ksni::ToolTip {
+                title: super::tooltip(&super::state()),
+                ..Default::default()
+            }
         }
 
         fn activate(&mut self, _x: i32, _y: i32) {
-            let _ = self.events.try_send(TrayEvent::Show);
+            let _ = self.events.try_send(TrayEvent::ToggleWindow);
         }
 
         fn menu(&self) -> Vec<MenuItem<Self>> {
-            vec![
-                StandardItem {
-                    label: "显示主窗口".into(),
-                    activate: Box::new(|tray: &mut Self| {
-                        let _ = tray.events.try_send(TrayEvent::Show);
-                    }),
+            convert_menu(super::menu_items(&super::state()))
+        }
+    }
+
+    fn convert_menu(items: Vec<super::TrayMenuItem>) -> Vec<MenuItem<MyTray>> {
+        items
+            .into_iter()
+            .map(|item| match item {
+                super::TrayMenuItem::Action {
+                    event,
+                    label,
+                    checked,
+                    enabled,
+                } => {
+                    let activate: Box<dyn Fn(&mut MyTray) + Send> =
+                        Box::new(move |tray: &mut MyTray| {
+                            let _ = tray.events.try_send(event);
+                        });
+                    if is_checkable(event) {
+                        CheckmarkItem {
+                            label,
+                            enabled,
+                            checked,
+                            activate,
+                            ..Default::default()
+                        }
+                        .into()
+                    } else {
+                        StandardItem {
+                            label,
+                            enabled,
+                            activate,
+                            ..Default::default()
+                        }
+                        .into()
+                    }
+                }
+                super::TrayMenuItem::Submenu { label, items } => SubMenu {
+                    label,
+                    enabled: true,
+                    submenu: convert_menu(items),
                     ..Default::default()
                 }
                 .into(),
-                MenuItem::Separator,
-                StandardItem {
-                    label: "退出".into(),
-                    activate: Box::new(|tray: &mut Self| {
-                        let _ = tray.events.try_send(TrayEvent::Quit);
-                    }),
-                    ..Default::default()
-                }
-                .into(),
-            ]
-        }
-        }
+                super::TrayMenuItem::Separator => MenuItem::Separator,
+            })
+            .collect()
+    }
+
+    /// 只有开关与模式项在 Linux 菜单里显示勾选框；命令项保持普通菜单项。
+    fn is_checkable(event: TrayEvent) -> bool {
+        matches!(
+            event,
+            TrayEvent::SetMode(_) | TrayEvent::ToggleSystemProxy | TrayEvent::ToggleTun
+        )
+    }
 
     static TRAY: LazyLock<Mutex<Option<Handle<MyTray>>>> = LazyLock::new(|| Mutex::new(None));
     static HIDDEN: AtomicBool = AtomicBool::new(false);
@@ -670,14 +993,6 @@ mod linux_imp {
         window.activate_window();
     }
 
-    pub fn toggle_window(window: &Window) {
-        if HIDDEN.load(Ordering::SeqCst) || !window.is_visible() {
-            show_window(window);
-        } else {
-            hide_window(window);
-        }
-    }
-
     pub fn shutdown() {
         let handle = TRAY.lock().ok().and_then(|mut slot| slot.take());
         if let Some(handle) = handle {
@@ -685,10 +1000,19 @@ mod linux_imp {
         }
     }
 
-    fn brand_icon() -> ksni::Icon {
+    /// 状态变化后让 ksni 重发图标、悬停提示与菜单属性。
+    pub fn refresh() {
+        if let Ok(slot) = TRAY.lock() {
+            if let Some(handle) = slot.as_ref() {
+                let _ = handle.update(|_| ());
+            }
+        }
+    }
+
+    fn brand_icon(running: bool) -> ksni::Icon {
         const SIZE: i32 = super::icon::SIZE as i32;
         let mut data = vec![0u8; (SIZE * SIZE * 4) as usize];
-        for (pixel, icon) in data.chunks_exact_mut(4).zip(super::icon::rasterize()) {
+        for (pixel, icon) in data.chunks_exact_mut(4).zip(super::icon::rasterize(running)) {
             pixel[0] = (icon.alpha * 255.0).round() as u8;
             pixel[1] = icon.red.round() as u8;
             pixel[2] = icon.green.round() as u8;
@@ -704,7 +1028,7 @@ mod linux_imp {
 
 #[cfg(target_os = "linux")]
 pub use linux_imp::{
-    can_hide_to_tray, hide_blocked_hint, hide_window, show_window, shutdown, start, toggle_window,
+    can_hide_to_tray, hide_blocked_hint, hide_window, show_window, shutdown, start,
 };
 
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -712,9 +1036,6 @@ pub fn hide_window(_window: &Window) {}
 
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn show_window(_window: &Window) {}
-
-#[cfg(not(any(windows, target_os = "linux")))]
-pub fn toggle_window(_window: &Window) {}
 
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn start() -> async_channel::Receiver<TrayEvent> {
@@ -733,4 +1054,249 @@ pub fn can_hide_to_tray() -> bool {
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn hide_blocked_hint() -> Option<&'static str> {
     Some("当前平台不支持关闭到托盘")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn find_action<'a>(items: &'a [TrayMenuItem], label: &str) -> &'a TrayMenuItem {
+        items
+            .iter()
+            .find(|item| matches!(item, TrayMenuItem::Action { label: l, .. } if l == label))
+            .unwrap_or_else(|| panic!("缺少菜单项：{label}"))
+    }
+
+    fn mode_items(items: &[TrayMenuItem]) -> &[TrayMenuItem] {
+        items
+            .iter()
+            .find_map(|item| match item {
+                TrayMenuItem::Submenu { label, items } if label == "出站模式" => {
+                    Some(items.as_slice())
+                }
+                _ => None,
+            })
+            .expect("缺少出站模式子菜单")
+    }
+
+    #[test]
+    fn stopped_menu_disables_kernel_only_actions() {
+        let state = TrayState::default();
+        let items = menu_items(&state);
+        assert_eq!(
+            find_action(&items, "启动内核"),
+            &TrayMenuItem::Action {
+                event: TrayEvent::ToggleKernel,
+                label: "启动内核".into(),
+                checked: false,
+                enabled: true,
+            }
+        );
+        assert_eq!(
+            find_action(&items, "重启内核"),
+            &TrayMenuItem::Action {
+                event: TrayEvent::RestartKernel,
+                label: "重启内核".into(),
+                checked: false,
+                enabled: false,
+            }
+        );
+        for (id, label, _) in crate::app::MODES {
+            assert_eq!(
+                find_action(mode_items(&items), label),
+                &TrayMenuItem::Action {
+                    event: TrayEvent::SetMode(id),
+                    label: label.into(),
+                    checked: id == "rule",
+                    enabled: false,
+                }
+            );
+        }
+        assert_eq!(
+            find_action(&items, "系统代理"),
+            &TrayMenuItem::Action {
+                event: TrayEvent::ToggleSystemProxy,
+                label: "系统代理".into(),
+                checked: false,
+                enabled: false,
+            }
+        );
+        assert_eq!(
+            find_action(&items, "TUN 模式"),
+            &TrayMenuItem::Action {
+                event: TrayEvent::ToggleTun,
+                label: "TUN 模式".into(),
+                checked: false,
+                enabled: false,
+            }
+        );
+        assert_eq!(
+            find_action(&items, "隐藏到托盘"),
+            &TrayMenuItem::Action {
+                event: TrayEvent::Hide,
+                label: "隐藏到托盘".into(),
+                checked: false,
+                enabled: true,
+            }
+        );
+        assert_eq!(
+            find_action(&items, "显示主窗口"),
+            &TrayMenuItem::Action {
+                event: TrayEvent::Show,
+                label: "显示主窗口".into(),
+                checked: false,
+                enabled: true,
+            }
+        );
+    }
+
+    #[test]
+    fn starting_menu_shows_progress_and_blocks_kernel_controls() {
+        let state = TrayState {
+            kernel_starting: true,
+            window_hidden: true,
+            ..Default::default()
+        };
+        let items = menu_items(&state);
+        assert_eq!(
+            find_action(&items, "正在启动内核…"),
+            &TrayMenuItem::Action {
+                event: TrayEvent::ToggleKernel,
+                label: "正在启动内核…".into(),
+                checked: false,
+                enabled: false,
+            }
+        );
+        assert_eq!(
+            find_action(&items, "重启内核"),
+            &TrayMenuItem::Action {
+                event: TrayEvent::RestartKernel,
+                label: "重启内核".into(),
+                checked: false,
+                enabled: false,
+            }
+        );
+        assert_eq!(
+            find_action(&items, "隐藏到托盘"),
+            &TrayMenuItem::Action {
+                event: TrayEvent::Hide,
+                label: "隐藏到托盘".into(),
+                checked: false,
+                enabled: false,
+            }
+        );
+        assert_eq!(
+            find_action(&items, "显示主窗口"),
+            &TrayMenuItem::Action {
+                event: TrayEvent::Show,
+                label: "显示主窗口".into(),
+                checked: false,
+                enabled: true,
+            }
+        );
+    }
+
+    #[test]
+    fn running_menu_reflects_mode_and_toggles() {
+        let state = TrayState {
+            kernel_running: true,
+            mode: "global".into(),
+            system_proxy: true,
+            tun: true,
+            ..Default::default()
+        };
+        let items = menu_items(&state);
+        assert_eq!(
+            find_action(&items, "停止内核"),
+            &TrayMenuItem::Action {
+                event: TrayEvent::ToggleKernel,
+                label: "停止内核".into(),
+                checked: false,
+                enabled: true,
+            }
+        );
+        assert_eq!(
+            find_action(&items, "重启内核"),
+            &TrayMenuItem::Action {
+                event: TrayEvent::RestartKernel,
+                label: "重启内核".into(),
+                checked: false,
+                enabled: true,
+            }
+        );
+        for (id, label, _) in crate::app::MODES {
+            assert_eq!(
+                find_action(mode_items(&items), label),
+                &TrayMenuItem::Action {
+                    event: TrayEvent::SetMode(id),
+                    label: label.into(),
+                    checked: id == "global",
+                    enabled: true,
+                }
+            );
+        }
+        assert_eq!(
+            find_action(&items, "系统代理"),
+            &TrayMenuItem::Action {
+                event: TrayEvent::ToggleSystemProxy,
+                label: "系统代理".into(),
+                checked: true,
+                enabled: true,
+            }
+        );
+        assert_eq!(
+            find_action(&items, "TUN 模式"),
+            &TrayMenuItem::Action {
+                event: TrayEvent::ToggleTun,
+                label: "TUN 模式".into(),
+                checked: true,
+                enabled: true,
+            }
+        );
+    }
+
+    #[test]
+    fn tooltip_reports_kernel_phase_and_mode() {
+        let stopped = TrayState::default();
+        assert_eq!(tooltip(&stopped), "myhomo · 内核未运行");
+
+        let starting = TrayState {
+            kernel_starting: true,
+            kernel_running: true,
+            ..stopped.clone()
+        };
+        assert_eq!(tooltip(&starting), "myhomo · 正在启动内核");
+
+        let running = TrayState {
+            kernel_running: true,
+            mode: "direct".into(),
+            ..stopped
+        };
+        assert_eq!(tooltip(&running), "myhomo · 内核运行中 · 直连模式");
+    }
+
+    #[test]
+    fn icon_palette_distinguishes_running_from_stopped() {
+        let stopped = icon::rasterize(false);
+        let running = icon::rasterize(true);
+        let mut visible = 0usize;
+        let mut changed = 0usize;
+        for (stopped, running) in stopped.iter().zip(running.iter()) {
+            if stopped.alpha <= 0.0 && running.alpha <= 0.0 {
+                continue;
+            }
+            visible += 1;
+            if (stopped.red - running.red).abs() > 1.0
+                || (stopped.green - running.green).abs() > 1.0
+                || (stopped.blue - running.blue).abs() > 1.0
+            {
+                changed += 1;
+            }
+        }
+        assert!(visible > 0, "图标应有可见像素");
+        assert!(
+            changed * 2 > visible,
+            "运行与停止态图标配色应明显不同（{changed}/{visible}）"
+        );
+    }
 }

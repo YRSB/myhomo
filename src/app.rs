@@ -6333,6 +6333,20 @@ fn close_request(view: &WeakEntity<Myhomo>, window: &mut Window, cx: &mut App) -
     }
 }
 
+/// Linux 自绘最小化按钮的最小化处理：托盘可用且用户开启“关闭到托盘”时隐藏到托盘，
+/// 否则交给窗口执行默认最小化。
+fn minimize_request(view: &WeakEntity<Myhomo>, window: &mut Window, cx: &mut App) -> bool {
+    view.update(cx, |this, cx| {
+        if this.settings.close_to_tray && crate::backend::tray::can_hide_to_tray() {
+            this.hide_window_to_tray(window, cx);
+            false
+        } else {
+            true
+        }
+    })
+    .unwrap_or(true)
+}
+
 impl Render for Myhomo {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let hidden = !window.is_visible() || crate::backend::window::is_minimized(window);
@@ -6413,6 +6427,7 @@ impl Render for Myhomo {
         let sheet_open = sheet.is_some();
         let over_dialog = dialog.is_some();
         let close_view = cx.weak_entity();
+        let minimize_view = cx.weak_entity();
         let titlebar = if sheet_open {
             div()
                 .flex()
@@ -6432,6 +6447,7 @@ impl Render for Myhomo {
         } else {
             TitleBar::new("app-titlebar", px(TITLE_BAR_HEIGHT), caption_labels())
                 .on_close(move |window, cx| close_request(&close_view, window, cx))
+                .on_minimize(move |window, cx| minimize_request(&minimize_view, window, cx))
                 .rounded_tl(radii.top_left)
                 .rounded_tr(radii.top_right)
                 .bg(color(ColorRole::SURFACE_CONTAINER))

@@ -228,6 +228,7 @@ fn trailing_for(caption_width: f32) -> f32 {
 }
 
 pub(super) type CloseRequest = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
+pub(super) type MinimizeRequest = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 
 /// The caption buttons over the trailing end of a title bar, above any
 /// dialog, or nothing where the system draws them. Render it once per
@@ -242,6 +243,7 @@ pub struct CaptionButtons {
     labels: CaptionLabels,
     caption: Option<Caption>,
     on_close: Option<CloseRequest>,
+    on_minimize: Option<MinimizeRequest>,
     preview: Option<ElementId>,
 }
 
@@ -253,6 +255,7 @@ impl CaptionButtons {
             labels,
             caption: None,
             on_close: None,
+            on_minimize: None,
             preview: None,
         }
     }
@@ -284,6 +287,15 @@ impl CaptionButtons {
     /// the system, which the application observes as a window close.
     pub fn on_close(mut self, request: impl Fn(&mut Window, &mut App) -> bool + 'static) -> Self {
         self.on_close = Some(Rc::new(request));
+        self
+    }
+
+    /// Asked before the Linux minimize button minimizes the window; return
+    /// `false` to handle it another way (e.g. hide it to the tray). Windows
+    /// routes minimize through the system, which the application observes as
+    /// a window minimize.
+    pub fn on_minimize(mut self, request: impl Fn(&mut Window, &mut App) -> bool + 'static) -> Self {
+        self.on_minimize = Some(Rc::new(request));
         self
     }
 
@@ -343,7 +355,13 @@ impl RenderOnce for CaptionButtons {
                     .pr(px(LINUX_END))
                     .gap(px(LINUX_GAP))
                     .children(buttons.into_iter().map(|button| {
-                        linux_button(button, &self.labels, live, self.on_close.clone())
+                        linux_button(
+                            button,
+                            &self.labels,
+                            live,
+                            self.on_close.clone(),
+                            self.on_minimize.clone(),
+                        )
                     }))
             }
         };
@@ -579,6 +597,7 @@ fn linux_button(
     labels: &CaptionLabels,
     live: bool,
     on_close: Option<CloseRequest>,
+    on_minimize: Option<MinimizeRequest>,
 ) -> gpui::Stateful<gpui::Div> {
     let group = button.id();
     let shape: ColorRole = SURFACE_CONTAINER_HIGHEST;
@@ -626,7 +645,11 @@ fn linux_button(
                 return;
             }
             match button {
-                CaptionButton::Minimize => window.minimize_window(),
+                CaptionButton::Minimize => {
+                    if on_minimize.as_ref().is_none_or(|request| request(window, cx)) {
+                        window.minimize_window();
+                    }
+                }
                 CaptionButton::Maximize | CaptionButton::Restore => window.zoom_window(),
                 CaptionButton::Close => {
                     if on_close.as_ref().is_none_or(|request| request(window, cx)) {

@@ -1,0 +1,51 @@
+# pacman 升级会用新文件覆盖内核，新文件没有 security.capability 扩展属性，
+# 因此升级前记录内核是否已获授权，升级后只为已授权的安装恢复 TUN 所需文件能力。
+
+marker=/run/myhomo-tun-authorized
+
+pre_install() {
+    rm -f "$marker"
+}
+
+post_install() {
+    rm -f "$marker"
+}
+
+pre_upgrade() {
+    authorized=0
+    if command -v getcap >/dev/null 2>&1; then
+        for file in /opt/myhomo/bin/concord-*; do
+            [ -f "$file" ] || continue
+            if getcap "$file" 2>/dev/null | grep -q 'cap_net_admin'; then
+                authorized=1
+                break
+            fi
+        done
+    fi
+    if [ "$authorized" -eq 1 ]; then
+        touch "$marker" || true
+    else
+        rm -f "$marker"
+    fi
+}
+
+post_upgrade() {
+    [ -f "$marker" ] || return 0
+    if ! command -v setcap >/dev/null 2>&1; then
+        echo "myhomo: 未找到 setcap（libcap），升级后 TUN 授权未恢复，请在应用内重新授权。" >&2
+        rm -f "$marker"
+        return 0
+    fi
+    found=0
+    for file in /opt/myhomo/bin/concord-*; do
+        [ -f "$file" ] || continue
+        found=1
+        if ! setcap cap_net_admin,cap_net_raw+ep "$file" 2>/dev/null; then
+            echo "myhomo: 无法恢复 $file 的 TUN 文件能力，升级后可能需要在应用内重新授权（如使用 pkexec）。" >&2
+        fi
+    done
+    if [ "$found" -eq 0 ]; then
+        echo "myhomo: 未找到 /opt/myhomo/bin/concord-*，无法恢复 TUN 文件能力，请在应用内重新授权。" >&2
+    fi
+    rm -f "$marker"
+}

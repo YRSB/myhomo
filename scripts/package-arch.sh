@@ -25,6 +25,7 @@ kernel="$root/resources/bin/concord"
 template="$root/packaging/arch/PKGBUILD"
 
 for path in "$binary" "$kernel" "$template" \
+    "$root/packaging/arch/myhomo.install" \
     "$root/packaging/arch/myhomo.desktop" \
     "$root/packaging/arch/myhomo.svg"; do
     if [[ ! -f "$path" ]]; then
@@ -61,6 +62,7 @@ sed \
     "$template" > "$work/PKGBUILD"
 cp "$binary" "$work/myhomo"
 cp "$kernel" "$work/concord"
+cp "$root/packaging/arch/myhomo.install" "$work/myhomo.install"
 cp "$root/packaging/arch/myhomo.desktop" "$work/myhomo.desktop"
 cp "$root/packaging/arch/myhomo.svg" "$work/myhomo.svg"
 

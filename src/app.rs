@@ -1512,7 +1512,7 @@ impl Myhomo {
         cx: &mut Context<Self>,
         save_now: bool,
     ) {
-        let hidden = !window.is_visible() || crate::backend::window::is_minimized(window);
+        let hidden = window_is_hidden(window);
         if hidden != self.window_hidden {
             self.window_hidden = hidden;
             self.core.set_fetch_suppressed(hidden);
@@ -1661,10 +1661,7 @@ impl Myhomo {
     }
 
     fn toggle_window_from_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.window_hidden
-            || !window.is_visible()
-            || crate::backend::window::is_minimized(window)
-        {
+        if self.window_hidden || window_is_hidden(window) {
             self.show_window_from_tray(window, cx);
         } else {
             self.hide_window_to_tray(window, cx);
@@ -6291,6 +6288,13 @@ fn auth_prompt_label() -> &'static str {
     }
 }
 
+/// 窗口是否对用户隐藏：不可见、最小化，或在 Linux 上主动隐藏到托盘。
+fn window_is_hidden(window: &Window) -> bool {
+    !window.is_visible()
+        || crate::backend::window::is_minimized(window)
+        || crate::backend::tray::is_hidden_to_tray()
+}
+
 /// 客户端装饰框架下，页面内容可用高度：扣除 WindowBorder 的阴影内边距与 1px 边框。
 fn window_content_height(window: &Window) -> f32 {
     let paddings = gpui_kit::component::window_paddings(window);
@@ -6349,7 +6353,7 @@ fn minimize_request(view: &WeakEntity<Myhomo>, window: &mut Window, cx: &mut App
 
 impl Render for Myhomo {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let hidden = !window.is_visible() || crate::backend::window::is_minimized(window);
+        let hidden = window_is_hidden(window);
         if hidden != self.window_hidden {
             self.window_hidden = hidden;
             self.core.set_fetch_suppressed(hidden);

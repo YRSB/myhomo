@@ -6,8 +6,10 @@ pkgdesc="Concord desktop console built with GPUI and Material 3"
 arch=('x86_64')
 url="https://github.com/YRSB/myhomo"
 license=('custom')
+install=myhomo.install
 depends=(
   'glibc'
+  'libcap'
   'libgcc'
   'libstdc++'
   'openssl'

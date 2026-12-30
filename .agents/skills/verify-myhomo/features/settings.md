@@ -166,6 +166,30 @@ Preconditions:
   via `capture`. Click `winapp ui click "停止" --on sandbox -a $AppPid`; wait for
   `内核已停止` and confirm the child process is gone in the guest.
 
+### Linux drive (appearance mode)
+
+Preconditions: a Linux run launched and passed `doctor` per `features/README.md`
+(`RUN_DIR` held by `RUN`), and `H=.agents/skills/verify-myhomo/scripts/verify-myhomo-linux.py`.
+The seed has `follow_system=false`, `dark=false`, and the nav rail collapsed.
+
+- Open Settings and 外观与编辑: `$H drive -RunDir "$RUN" -Selector "展开导航栏"`,
+  then `$H drive -RunDir "$RUN" -Selector "设置" -Role "page tab"`, then
+  `$H wait-for -RunDir "$RUN" -Selector "外观与编辑" -Role button`, then
+  `$H drive -RunDir "$RUN" -Selector "外观与编辑" -Role button`. The AT-SPI
+  tree then exposes `外观` with radio buttons `跟随系统`, `浅色` (selected),
+  `深色`, plus `纯黑模式`, `Baseline`, `自动换行`, and the `编辑器字号` group.
+- Choose 深色: capture the isolated settings first with
+  `$H capture -RunDir "$RUN" -File settings.json -Out settings-before.json`,
+  snapshot the tree with `$H inspect -RunDir "$RUN" -Out settings-before.a11y.json`,
+  then `$H drive -RunDir "$RUN" -Selector "深色" -Role "radio button"`. Capture
+  `settings-after.json` once `"dark": true` and `"follow_system": false`
+  appear; take `$H screenshot -RunDir "$RUN" -Out settings-dark.png` showing
+  the dark theme with 深色 selected, save the tree as
+  `settings-dark.a11y.json`, then `$H seal -RunDir "$RUN"`. Do not assert on
+  window geometry fields, which the app rewrites itself.
+- The selected radio (`浅色` in the seed) exposes no `click` action in AT-SPI;
+  pick an unselected value when proving a switch.
+
 ## Gotchas
 
 - `winapp ui invoke` fails on the Settings sidebar rows (`内核`, `系统集成`,

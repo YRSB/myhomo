@@ -6,8 +6,9 @@ feature file as the recipe.
 
 ## Baseline preconditions
 
-- Launch inside Windows Sandbox with
-  `.agents/skills/verify-myhomo/scripts/verify-myhomo.ps1 launch`.
+- For a Windows run, launch inside Windows Sandbox with
+  `.agents/skills/verify-myhomo/scripts/verify-myhomo.ps1 launch`. For a
+  Linux run, see "Linux harness" below.
 - Every run gets its own host `target-aux/verify-runs/<run>/` with `artifacts/`
   and a seed; the app uses the Sandbox guest `%APPDATA%\myhomo`, which `launch`
   replaces from the seed and `stop` clears. Never drive the host's installed
@@ -86,6 +87,43 @@ feature file as the recipe.
   each sequence with `winapp ui yield --on sandbox`.
 - Restore any mutated setting through the UI or use a fresh run. Do not remove
   proof artifacts during cleanup.
+
+## Linux harness
+
+Linux runs use `.agents/skills/verify-myhomo/scripts/verify-myhomo-linux.py`
+instead of the PowerShell helper. The Windows conventions above and the
+feature recipes still document the user paths and proof standards; substitute
+the Linux commands when the host is Linux.
+
+- Launch with `verify-myhomo-linux.py launch` (add `-SkipBuild` when
+  `target/debug/myhomo` is fresh). It seeds `<runDir>/xdg/config/myhomo/`, runs
+  the app in an isolated user+network namespace on the active X11/XWayland
+  display, and prints `RUN_DIR`, `PID`, `ARTIFACTS`, and `DATA_DIR`.
+- Run `verify-myhomo-linux.py doctor -RunDir <runDir>` and require
+  `DOCTOR OK` plus `capabilities.json` with `a11yTree=true`, `screenshot=true`,
+  and `actions=true`; `inputMode` is `atspi-actions` (AT-SPI node actions, not
+  OS pointer input).
+- `drive -RunDir <runDir> -Selector <name> [-Role <role>]` resolves the exact
+  accessible name (optionally filtered by AT-SPI role), refuses zero or
+  multiple matches with candidates, invokes the `click` action, and prints
+  `DRIVE_RESULT=...`. `-ExpectText` / `-ExpectRole` wait after acting.
+- `wait-for -RunDir <runDir> -Selector <text> [-Role <role>]` waits for a node
+  after navigation. `inspect -RunDir <runDir> -Out <name>.a11y.json` saves the
+  tree; `capture -RunDir <runDir> -File <name> -Out <artifact>` copies from the
+  isolated data dir; `screenshot -RunDir <runDir> -Out <name>.png` captures the
+  X11 window; `seal -RunDir <runDir>` requires `*.png`, `*.a11y.json`, and a
+  non-tree capture `*.json` in `artifacts/`.
+- AT-SPI names for the appearance path are `展开导航栏` (button), `设置` (role
+  `page tab`), `外观与编辑` (button), `深色`/`浅色`/`跟随系统` (role
+  `radio button`), `纯黑模式`/`自动换行` (role `toggle button`). An
+  already-selected radio can have no `click` action; drive reports that.
+- `stop -RunDir <runDir>` stops only the recorded pid, removes the isolated
+  `xdg/` scratch, restores the session AT-SPI flag if launch enabled it, and
+  keeps `artifacts/`, `seed/`, `run.json`, `capabilities.json`, and
+  `proof.json`.
+- libatspi's `AddAccessible with unknown signature` stderr warnings are
+  expected noise from accesskit. Text entry and fixture-server subcommands are
+  not implemented for Linux yet; do not claim those paths verified.
 
 ## Proof and skip reporting
 

@@ -1,22 +1,30 @@
 ---
 name: verify-myhomo
-description: "Launch myhomo (GPUI Windows desktop app) in Windows Sandbox with winapp, drive it like a user through winapp UI Automation with --on sandbox, prove mapped features with UI plus on-disk evidence pulled to the host, and clean up. Use when asked to verify a change in this repo, prove UI behavior, run /verify-myhomo, or exercise a feature from features/."
+description: "Launch myhomo (GPUI desktop app) for verification on Windows (in Windows Sandbox with winapp UI Automation) or Linux (in the active X11/XWayland session through AT-SPI), prove mapped features with UI plus on-disk evidence, and clean up. Use when asked to verify a change in this repo, prove UI behavior, run /verify-myhomo, or exercise a feature from features/."
 ---
 
 # Verify myhomo
 
-This skill builds `myhomo.exe` on the host, deploys it into Windows Sandbox
-through `winapp run --on sandbox`, drives the guest app from the host with
-`winapp ui --on sandbox -a <guest pid>`, and keeps proof artifacts under the
-host's `target-aux/verify-runs/<run>/artifacts/`. It never drives the user's
-installed copy in `C:\Program Files\myhomo` and never uses the host's real
-`%APPDATA%\myhomo`.
+This skill has two platform harnesses for the same GPUI desktop window. The
+sections up to "Helper scripts" describe the Windows Sandbox harness; its
+helpers live in `scripts/verify-myhomo.ps1` and `scripts/verify-myhomo-guest.ps1`.
+Pick the harness for the host OS:
 
-The primary surface is the GPUI desktop window. The repo also builds a Linux
-binary, but this harness is Windows-only (verified with PowerShell 7.7,
-`winapp` 0.9.0, Rust 1.100.1). The repo's existing unit tests live in
-`src/**/mod tests` and run with `cargo test --locked`; they are not a substitute
-for driving the UI.
+- **Windows**: builds `myhomo.exe` on the host, deploys it into Windows Sandbox
+  through `winapp run --on sandbox`, drives the guest app from the host with
+  `winapp ui --on sandbox -a <guest pid>`, and keeps proof artifacts under the
+  host's `target-aux/verify-runs/<run>/artifacts/`. It never drives the user's
+  installed copy in `C:\Program Files\myhomo` and never uses the host's real
+  `%APPDATA%\myhomo`. Verified with PowerShell 7.7, `winapp` 0.9.0, Rust 1.100.1.
+- **Linux**: builds `target/debug/myhomo`, launches it in the active
+  X11/XWayland session with isolated XDG data and a private network namespace,
+  drives it through the session AT-SPI accessibility tree, captures a cropped
+  window screenshot, and keeps proof artifacts under the same
+  `target-aux/verify-runs/<run>/artifacts/` layout. See "Linux harness" below.
+
+The primary surface on both platforms is the GPUI desktop window. The repo's
+existing unit tests live in `src/**/mod tests` and run with `cargo test --locked`;
+they are not a substitute for driving the UI.
 
 ## Sandbox rules and prerequisites
 
@@ -350,6 +358,161 @@ the Sandbox and invoked through `winapp target exec sandbox -- powershell.exe`
 (the guest has Windows PowerShell 5, not `pwsh`). It implements guest-side
 seed/reset, capture copy-out, process status, graceful stop, and cleanup.
 
+## Linux harness
+
+The Linux helper is
+`.agents/skills/verify-myhomo/scripts/verify-myhomo-linux.py`. It mirrors the
+Windows helper's lifecycle: `preflight`, `launch`, `doctor`, `drive`, `capture`,
+`seal`, `stop`, plus Linux-specific `inspect`, `wait-for`, and `screenshot`.
+It leaves the Windows scripts untouched.
+
+### Linux prerequisites and isolation
+
+- Linux with an X11/XWayland display (`DISPLAY` set) in a desktop session whose
+  `org.a11y.Bus` is reachable. Verified on KDE Plasma Wayland + XWayland with
+  Rust 1.100.1, Python 3 with `gi` Atspi, `gdbus`, `xprop`, `spectacle`,
+  ImageMagick (`magick`/`convert`), and unprivileged `unshare`.
+- Run `verify-myhomo-linux.py preflight` first (read-only; exit 0 = ready,
+  1 = missing prerequisite).
+- There is no OS sandbox. The app window appears on the current desktop and the
+  tray registers briefly. The harness isolates state by pointing
+  `XDG_CONFIG_HOME`/`XDG_CACHE_HOME`/`XDG_DATA_HOME` at `<runDir>/xdg/`, and
+  isolates the abstract single-instance socket with
+  `unshare --map-user=<uid> --map-group=<gid> -n` so a running user `myhomo` is
+  neither contacted nor blocked. It never touches `~/.config/myhomo` or the
+  user's installed copy.
+- `launch` flips `org.a11y.Status IsEnabled` to true when the session has it
+  off, records `a11yWasEnabled`/`a11yEnabledByLaunch` in `run.json`, and `stop`
+  restores it. Do not leave the session setting changed.
+
+### Linux launch
+
+Run from the repository root:
+
+```bash
+.agents/skills/verify-myhomo/scripts/verify-myhomo-linux.py launch
+```
+
+Options: `-RunDir <path>`, `-Exe <path>`, `-SkipBuild`. Without `-Exe` or
+`-SkipBuild` it runs `cargo build --locked --bin myhomo`. It seeds
+`<runDir>/xdg/config/myhomo/settings.json` with the same baseline as Windows
+(`auto_start=false`, no update checks, no tray-on-close, no hotkeys, no system
+proxy/TUN, private ports `38910`/`38911`, `rail_expanded=false`), launches the
+binary in the isolated namespace, waits up to 20s for its AT-SPI application
+entry, and prints:
+
+```text
+RUN_DIR=<runDir>
+PID=<pid>
+ARTIFACTS=<runDir>/artifacts
+DATA_DIR=<runDir>/xdg/config/myhomo
+A11Y_APP_PID=<pid>
+UI_TARGET=atspi:pid
+```
+
+`run.json` records `platform=linux`, `pid`, `pidStartTime`, `exeSha256`,
+`gitHead`, `xdgRoot`, `dataDir`, the a11y flags, and the artifact paths.
+Startup output goes to `<runDir>/app.log`.
+
+### Linux doctor
+
+```bash
+.agents/skills/verify-myhomo/scripts/verify-myhomo-linux.py doctor -RunDir <runDir>
+```
+
+Checks `run.json`, the isolated XDG paths stay inside the run dir, the
+executable hash, the recorded pid is alive with the same start time and
+cmdline, `settings.json` has the seeded ports and not host defaults
+`7890`/`19090`, the AT-SPI tree exposes an application/frame for the pid and
+at least one `click` action, and a real screenshot probe writes
+`artifacts/doctor-probe.png`. It writes `<runDir>/capabilities.json` with
+`inputMode="atspi-actions"`, `a11yTree`, `screenshot`, `actions`,
+`actionableNodes`, `nodeCount`, `frames`, and `windowRect`. Exits nonzero with
+`FAIL:` lines when stale or broken; `DOCTOR OK` means worth driving. Actions are
+AT-SPI `click` actions on accessibility nodes (GPUI synthesizes the press at the
+node's bounds), not OS-level pointer input.
+
+### Linux drive
+
+```bash
+python3 .agents/skills/verify-myhomo/scripts/verify-myhomo-linux.py drive \
+  -RunDir <runDir> -Selector "深色" -Role "radio button"
+```
+
+- `-Selector` matches the exact AT-SPI accessible name; `-Role` filters
+  `get_role_name()` (`button`, `page tab`, `radio button`, `toggle button`,
+  `landmark`, ...). Zero matches or multiple matches exit nonzero and list
+  candidates instead of guessing.
+- `drive` resolves against a fresh tree, invokes the node's `click` action,
+  records `DRIVE_RESULT={...}`, and with `-ExpectText <text>` polls for the
+  expected node (`-ExpectRole` narrows it). `-ResolveOnly` resolves without
+  acting; `-Action <name>` selects a specific action.
+- `wait-for -RunDir <runDir> -Selector <text> [-Role <role>] [-TimeoutMs 5000]`
+  waits for a node after navigation or pane switches; GPUI redraws
+  asynchronously.
+- `inspect -RunDir <runDir> [-Out <name>.a11y.json]` prints or saves the tree
+  JSON (role, name, actions, states, extents). Window extents are local to the
+  window; the helper takes screen geometry from X11, not AT-SPI, for
+  screenshots.
+- Typical appearance path: `drive -Selector "展开导航栏"`, then
+  `drive -Selector "设置" -Role "page tab"`, then
+  `wait-for -Selector "外观与编辑" -Role button`, then
+  `drive -Selector "外观与编辑" -Role button`, then
+  `drive -Selector "深色" -Role "radio button"`.
+- libatspi prints `AddAccessible with unknown signature` / `RemoveAccessible`
+  warnings to stderr when accesskit updates the tree; treat them as expected
+  noise, not driver failure.
+- An already-selected radio may expose no `click` action; `drive` reports that
+  instead of acting. Start from the seeded light theme when proving a switch to
+  深色, or choose a different radio.
+- Text entry is not implemented in the Linux driver yet; buttons, page tabs,
+  switches, and radios driven through `click` actions are supported.
+
+### Linux evidence
+
+Artifacts live under `<runDir>/artifacts/` and survive cleanup:
+
+```bash
+H=.agents/skills/verify-myhomo/scripts/verify-myhomo-linux.py
+$H capture -RunDir <runDir> -File settings.json -Out settings-before.json
+$H drive -RunDir <runDir> -Selector "深色" -Role "radio button"
+$H capture -RunDir <runDir> -File settings.json -Out settings-after.json
+$H inspect -RunDir <runDir> -Out settings-dark.a11y.json
+$H screenshot -RunDir <runDir> -Out settings-dark.png
+$H seal -RunDir <runDir>
+```
+
+- `capture` copies from the isolated data dir (`<runDir>/xdg/config/myhomo`)
+  into `artifacts/`; both `-File` and `-Out` must stay relative and inside.
+- `screenshot` captures the full desktop with `spectacle -b -n -f -o ...` and
+  crops to the largest X11 window whose `_NET_WM_PID` is the recorded pid (the
+  X11 rect includes the 20px client-side shadow). Keep the window unobscured;
+  multi-monitor ordering is unverified.
+- `seal` writes `<runDir>/proof.json` and requires at least one `*.png`, one
+  `*.a11y.json`, and one other captured `*.json` under `artifacts/`; it exits
+  nonzero naming what is missing. `stop` records `proofComplete`/`proofMissing`
+  in `run.json`. Proof standards match the Windows section: exercise the user
+  path, capture the action and resulting state, diff only journey-owned
+  fields, and never report a skipped path as verified.
+
+### Linux cleanup
+
+```bash
+.agents/skills/verify-myhomo/scripts/verify-myhomo-linux.py stop -RunDir <runDir>
+```
+
+- Stops only the recorded pid verified by start time (`SIGTERM`, then
+  `SIGKILL` after 6s if needed) and only recorded `concord*` children.
+- Removes the run's isolated `<runDir>/xdg/` scratch tree; never removes
+  `artifacts/`, `seed/`, `run.json`, `capabilities.json`, `proof.json`, or
+  `app.log`.
+- Restores `org.a11y.Status IsEnabled` when launch flipped it.
+- Records `stoppedAt`, `stopMethod`, `killedLeftoverChildren`, `childWarnings`,
+  `scratchRemoved`, `a11yRestored`, `proofComplete`, and `proofMissing` in
+  `run.json`, then prints `STOP_RESULT={...}`.
+- After cleanup verify the recorded pid is gone, `artifacts/` still holds the
+  proof files, and `doctor` on the stopped run now fails with the pid check.
+
 ## Feature map
 
 The maintained verification map is `features/README.md`:
@@ -366,10 +529,12 @@ The maintained verification map is `features/README.md`:
 
 ## Limits
 
-- This harness requires Windows Sandbox on the host and drives only the
-  Sandbox app. On Linux the app supports X11/Wayland, but the repo has no
-  automation harness and this skill has no Linux driver yet; report Linux UI
-  verification as blocked rather than improvising.
+- The Windows harness requires Windows Sandbox on the host and drives only the
+  Sandbox app. The Linux harness drives the local X11/XWayland session through
+  AT-SPI without an OS sandbox (visible window, isolated XDG data and network
+  namespace); it has no fixture-server subcommand yet, so loopback-fixture
+  journeys are unverified on Linux. Report an unreachable path rather than
+  improvising.
 - The Sandbox is one shared environment: one user, desktop, appdata, and
   network share. Parallel myhomo verification runs are unsupported. The guest
   `%APPDATA%\myhomo` is scratch; another running `myhomo` blocks launch.

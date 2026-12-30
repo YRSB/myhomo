@@ -139,6 +139,10 @@ pub struct WaylandWindowState {
     /// True after `activate()` asks an unmapped surface to map again. A buffer may only
     /// be attached after the compositor's configure event.
     awaiting_remap: bool,
+    /// True when a configure arrived and was acknowledged while hidden to tray. That
+    /// configure is still valid for the next map, so `activate()` can present immediately
+    /// instead of waiting for a configure the compositor will not send.
+    configured_while_hidden: bool,
     tiling: Tiling,
     window_bounds: Bounds<Pixels>,
     client: WaylandClientStatePtr,
@@ -645,6 +649,7 @@ impl WaylandWindowState {
             visibility: WindowVisibility::Visible,
             hidden: false,
             awaiting_remap: false,
+            configured_while_hidden: false,
             tiling: Tiling::default(),
             window_bounds: bounds,
             in_progress_configure: None,
@@ -1193,6 +1198,9 @@ impl WaylandWindowStatePtr {
             if state.awaiting_remap {
                 state.awaiting_remap = false;
                 state.hidden = false;
+                state.configured_while_hidden = false;
+            } else if state.hidden {
+                state.configured_while_hidden = true;
             }
             state.surface_state.ack_configure(serial);
 
@@ -1927,31 +1935,48 @@ impl PlatformWindow for WaylandWindow {
 
     fn activate(&self) {
         let mut state = self.borrow_mut();
+        let mut remap_ready = false;
         if state.hidden && !state.awaiting_remap {
-            // Unmapping resets xdg_surface into an unconfigured state; commit with no
-            // buffer to request configure, then render the next frame from the configure
-            // handler. Attaching a buffer before that configure is a protocol error.
-            state.awaiting_remap = true;
-            state.surface.commit();
-        }
-        let state = &*state;
-        if let (Some(activation), Some(app_id)) = (&state.globals.activation, state.app_id.clone())
-        {
-            let token = activation.get_activation_token(
-                &state.globals.qh,
-                PendingActivation::Window(state.surface.id()),
-            );
-            token.set_app_id(app_id);
-            // Without a recent press the compositor won't grant focus, but still request a
-            // token: KWin and Mutter mark the window as demanding attention and end their
-            // launch feedback once the token is passed to `activate`.
-            if let Some(context) = state.client.activation_context() {
-                token.set_serial(context.serial.as_raw(), &state.globals.seat);
-                token.set_surface(&context.requesting_surface);
+            if state.configured_while_hidden {
+                // The configure acknowledged while hidden is still usable; present a
+                // frame right away. Committing again would wait for a configure that the
+                // compositor does not send for an already-configured unmapped surface.
+                state.hidden = false;
+                state.configured_while_hidden = false;
+                remap_ready = true;
             } else {
-                token.set_surface(&state.surface);
+                // Unmapping resets xdg_surface into an unconfigured state; commit with no
+                // buffer to request configure, then render the next frame from the configure
+                // handler. Attaching a buffer before that configure is a protocol error.
+                state.awaiting_remap = true;
+                state.surface.commit();
             }
-            token.commit();
+        }
+        {
+            let state = &*state;
+            if let (Some(activation), Some(app_id)) =
+                (&state.globals.activation, state.app_id.clone())
+            {
+                let token = activation.get_activation_token(
+                    &state.globals.qh,
+                    PendingActivation::Window(state.surface.id()),
+                );
+                token.set_app_id(app_id);
+                // Without a recent press the compositor won't grant focus, but still request a
+                // token: KWin and Mutter mark the window as demanding attention and end their
+                // launch feedback once the token is passed to `activate`.
+                if let Some(context) = state.client.activation_context() {
+                    token.set_serial(context.serial.as_raw(), &state.globals.seat);
+                    token.set_surface(&context.requesting_surface);
+                } else {
+                    token.set_surface(&state.surface);
+                }
+                token.commit();
+            }
+        }
+        drop(state);
+        if remap_ready {
+            self.0.request_redraw();
         }
     }
 
@@ -2010,6 +2035,11 @@ impl PlatformWindow for WaylandWindow {
     fn minimize(&self) {
         let mut state = self.borrow_mut();
         if state.hidden {
+            // Drop a restore that was requested but has not been configured yet; the
+            // configure that commit triggers will stay hidden for the next `activate()`.
+            if crate::take_tray_hide_request() {
+                state.awaiting_remap = false;
+            }
             return;
         }
         if crate::take_tray_hide_request() {
@@ -2020,6 +2050,7 @@ impl PlatformWindow for WaylandWindow {
             // impossible to restore from a tray click. Unmap the surface instead: attach
             // no buffer and commit. `activate()` remaps it with the next configure cycle.
             state.hidden = true;
+            state.configured_while_hidden = false;
             state.redraw_requested = false;
             state.surface.attach(None, 0, 0);
             state.surface.commit();

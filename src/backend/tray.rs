@@ -1084,6 +1084,10 @@ mod linux_imp {
         window.activate_window();
     }
 
+    pub fn is_hidden() -> bool {
+        HIDDEN.load(Ordering::SeqCst)
+    }
+
     pub fn shutdown() {
         let handle = TRAY.lock().ok().and_then(|mut slot| slot.take());
         if let Some(handle) = handle {
@@ -1119,8 +1123,15 @@ mod linux_imp {
 
 #[cfg(target_os = "linux")]
 pub use linux_imp::{
-    can_hide_to_tray, hide_blocked_hint, hide_window, show_window, shutdown, start,
+    can_hide_to_tray, hide_blocked_hint, hide_window, is_hidden as is_hidden_to_tray, shutdown,
+    show_window, start,
 };
+
+/// 窗口是否由应用主动隐藏到托盘；Windows 与其他平台用窗口可见性或最小化状态判断。
+#[cfg(not(target_os = "linux"))]
+pub fn is_hidden_to_tray() -> bool {
+    false
+}
 
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn hide_window(_window: &Window) {}

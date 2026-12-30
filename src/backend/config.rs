@@ -242,8 +242,7 @@ string_enum!(InterfaceNameMode {
     Custom => "custom",
 } default Follow);
 
-// Linux 显示后端选择。`Auto` 保留原有启发式：有 X11 显示时优先 X11，
-// 否则尝试 Wayland。
+// Linux 显示后端选择。`Auto` 跟随当前会话类型；会话类型缺失时按显示变量回退。
 string_enum!(LinuxDisplayBackend {
     Auto => "auto",
     X11 => "x11",

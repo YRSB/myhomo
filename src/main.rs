@@ -33,21 +33,27 @@ fn has_display_value(value: &Option<std::ffi::OsString>) -> bool {
 }
 
 /// 解析启动时使用的显示后端，并只把选中的显示变量交给 GPUI。
-/// `MYHOMO_BACKEND` 环境变量覆盖设置项；`Auto` 保留旧启发式：有 X11 显示时
-/// 优先 X11，否则尝试 Wayland。
+/// `MYHOMO_BACKEND` 环境变量覆盖设置项；`Auto` 优先跟随 `XDG_SESSION_TYPE`：
+/// Wayland 会话优先 Wayland，X11 会话优先 X11；会话类型缺失或目标显示不可用时
+/// 回退旧启发式（有 DISPLAY 优先 X11，否则 Wayland）。
 #[cfg(target_os = "linux")]
 fn resolve_linux_backend(
     setting: LinuxDisplayBackend,
     env_override: Option<LinuxDisplayBackend>,
+    session_type: Option<&str>,
     mut environment: gpui_kit::GraphicalEnvironment,
 ) -> Result<(LinuxDisplayBackend, gpui_kit::GraphicalEnvironment), String> {
     let preference = env_override.unwrap_or(setting);
     let backend = match preference {
         LinuxDisplayBackend::Auto => {
-            if has_display_value(&environment.x11_display) {
-                LinuxDisplayBackend::X11
-            } else {
-                LinuxDisplayBackend::Wayland
+            let x11 = has_display_value(&environment.x11_display);
+            let wayland = has_display_value(&environment.wayland_display);
+            let session = session_type.map(|value| value.trim().to_ascii_lowercase());
+            match session.as_deref() {
+                Some("wayland") if wayland => LinuxDisplayBackend::Wayland,
+                Some("x11") if x11 => LinuxDisplayBackend::X11,
+                _ if x11 => LinuxDisplayBackend::X11,
+                _ => LinuxDisplayBackend::Wayland,
             }
         }
         LinuxDisplayBackend::X11 => LinuxDisplayBackend::X11,
@@ -376,9 +382,11 @@ fn main() {
     {
         let data_dir = backend::build_info::data_dir();
         let settings = backend::config::load_settings(&data_dir);
+        let session_type = std::env::var("XDG_SESSION_TYPE").ok();
         let resolved = resolve_linux_backend(
             settings.linux_display_backend,
             env_linux_backend_override(),
+            session_type.as_deref(),
             gpui_kit::GraphicalEnvironment::detect(),
         );
         let (backend, environment) = match resolved {
@@ -422,50 +430,131 @@ mod tests {
         }
     }
 
+    fn resolve(
+        setting: LinuxDisplayBackend,
+        env_override: Option<LinuxDisplayBackend>,
+        session_type: Option<&str>,
+        x11: Option<&str>,
+        wayland: Option<&str>,
+    ) -> Result<(LinuxDisplayBackend, gpui_kit::GraphicalEnvironment), String> {
+        resolve_linux_backend(
+            setting,
+            env_override,
+            session_type,
+            environment(x11, wayland),
+        )
+    }
+
     #[test]
-    fn auto_prefers_x11_when_display_is_present() {
-        let (backend, environment) = resolve_linux_backend(
+    fn auto_without_session_prefers_x11_when_display_is_present() {
+        let (backend, resolved_env) = resolve(
             LinuxDisplayBackend::Auto,
             None,
-            environment(Some(":0"), Some("wayland-1")),
+            None,
+            Some(":0"),
+            Some("wayland-1"),
         )
         .unwrap();
         assert_eq!(backend, LinuxDisplayBackend::X11);
-        assert_eq!(environment.x11_display.as_deref(), Some(std::ffi::OsStr::new(":0")));
-        assert!(environment.wayland_display.is_none());
+        assert_eq!(
+            resolved_env.x11_display.as_deref(),
+            Some(std::ffi::OsStr::new(":0"))
+        );
+        assert!(resolved_env.wayland_display.is_none());
+    }
+
+    #[test]
+    fn auto_prefers_wayland_in_wayland_session() {
+        let (backend, resolved_env) = resolve(
+            LinuxDisplayBackend::Auto,
+            None,
+            Some(" Wayland "),
+            Some(":0"),
+            Some("wayland-1"),
+        )
+        .unwrap();
+        assert_eq!(backend, LinuxDisplayBackend::Wayland);
+        assert!(resolved_env.x11_display.is_none());
+        assert_eq!(
+            resolved_env.wayland_display.as_deref(),
+            Some(std::ffi::OsStr::new("wayland-1"))
+        );
+    }
+
+    #[test]
+    fn auto_prefers_x11_in_x11_session() {
+        let (backend, resolved_env) = resolve(
+            LinuxDisplayBackend::Auto,
+            None,
+            Some("x11"),
+            Some(":0"),
+            Some("wayland-1"),
+        )
+        .unwrap();
+        assert_eq!(backend, LinuxDisplayBackend::X11);
+        assert!(resolved_env.wayland_display.is_none());
+    }
+
+    #[test]
+    fn auto_falls_back_when_session_backend_display_is_missing() {
+        let (backend, _) = resolve(
+            LinuxDisplayBackend::Auto,
+            None,
+            Some("wayland"),
+            Some(":0"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(backend, LinuxDisplayBackend::X11);
+
+        let (backend, _) = resolve(
+            LinuxDisplayBackend::Auto,
+            None,
+            Some("x11"),
+            None,
+            Some("wayland-1"),
+        )
+        .unwrap();
+        assert_eq!(backend, LinuxDisplayBackend::Wayland);
     }
 
     #[test]
     fn auto_uses_wayland_when_x11_is_absent() {
-        let (backend, environment) = resolve_linux_backend(
+        let (backend, resolved_env) = resolve(
             LinuxDisplayBackend::Auto,
             None,
-            environment(None, Some("wayland-1")),
+            None,
+            None,
+            Some("wayland-1"),
         )
         .unwrap();
         assert_eq!(backend, LinuxDisplayBackend::Wayland);
-        assert!(environment.x11_display.is_none());
+        assert!(resolved_env.x11_display.is_none());
         assert_eq!(
-            environment.wayland_display.as_deref(),
+            resolved_env.wayland_display.as_deref(),
             Some(std::ffi::OsStr::new("wayland-1"))
         );
     }
 
     #[test]
     fn explicit_selection_clears_the_other_display_variable() {
-        let (backend, resolved_env) = resolve_linux_backend(
+        let (backend, resolved_env) = resolve(
             LinuxDisplayBackend::Wayland,
             None,
-            environment(Some(":0"), Some("wayland-1")),
+            None,
+            Some(":0"),
+            Some("wayland-1"),
         )
         .unwrap();
         assert_eq!(backend, LinuxDisplayBackend::Wayland);
         assert!(resolved_env.x11_display.is_none());
 
-        let (backend, resolved_env) = resolve_linux_backend(
+        let (backend, resolved_env) = resolve(
             LinuxDisplayBackend::X11,
             None,
-            environment(Some(":0"), Some("wayland-1")),
+            None,
+            Some(":0"),
+            Some("wayland-1"),
         )
         .unwrap();
         assert_eq!(backend, LinuxDisplayBackend::X11);
@@ -474,18 +563,35 @@ mod tests {
 
     #[test]
     fn environment_variable_overrides_setting() {
-        let (backend, _) = resolve_linux_backend(
+        let (backend, _) = resolve(
             LinuxDisplayBackend::Wayland,
             Some(LinuxDisplayBackend::X11),
-            environment(Some(":0"), Some("wayland-1")),
+            Some("wayland"),
+            Some(":0"),
+            Some("wayland-1"),
         )
         .unwrap();
         assert_eq!(backend, LinuxDisplayBackend::X11);
 
-        let (backend, _) = resolve_linux_backend(
+        let (backend, _) = resolve(
             LinuxDisplayBackend::X11,
             Some(LinuxDisplayBackend::Wayland),
-            environment(Some(":0"), Some("wayland-1")),
+            Some("x11"),
+            Some(":0"),
+            Some("wayland-1"),
+        )
+        .unwrap();
+        assert_eq!(backend, LinuxDisplayBackend::Wayland);
+    }
+
+    #[test]
+    fn environment_auto_override_follows_session() {
+        let (backend, _) = resolve(
+            LinuxDisplayBackend::X11,
+            Some(LinuxDisplayBackend::Auto),
+            Some("wayland"),
+            Some(":0"),
+            Some("wayland-1"),
         )
         .unwrap();
         assert_eq!(backend, LinuxDisplayBackend::Wayland);
@@ -493,18 +599,25 @@ mod tests {
 
     #[test]
     fn unavailable_selected_backend_reports_error_instead_of_falling_back() {
-        let error = resolve_linux_backend(
+        let error = resolve(
             LinuxDisplayBackend::Wayland,
             None,
-            environment(Some(":0"), None),
+            Some("wayland"),
+            Some(":0"),
+            None,
         )
         .unwrap_err();
-        assert!(error.contains("Wayland") && error.contains("WAYLAND_DISPLAY"), "{error}");
+        assert!(
+            error.contains("Wayland") && error.contains("WAYLAND_DISPLAY"),
+            "{error}"
+        );
 
-        let error = resolve_linux_backend(
+        let error = resolve(
             LinuxDisplayBackend::X11,
             None,
-            environment(None, Some("wayland-1")),
+            Some("x11"),
+            None,
+            Some("wayland-1"),
         )
         .unwrap_err();
         assert!(error.contains("X11") && error.contains("DISPLAY"), "{error}");
@@ -512,12 +625,17 @@ mod tests {
 
     #[test]
     fn auto_without_any_display_reports_error() {
-        let error = resolve_linux_backend(
+        let error = resolve(
             LinuxDisplayBackend::Auto,
             None,
-            environment(None, None),
+            Some("wayland"),
+            None,
+            None,
         )
         .unwrap_err();
-        assert!(error.contains("DISPLAY") && error.contains("WAYLAND_DISPLAY"), "{error}");
+        assert!(
+            error.contains("DISPLAY") && error.contains("WAYLAND_DISPLAY"),
+            "{error}"
+        );
     }
 }

@@ -1393,7 +1393,7 @@ impl Myhomo {
                     "desktop_windows",
                     "显示后端",
                     Some(
-                        "修改后下次启动生效；MYHOMO_BACKEND 环境变量会覆盖此设置。自动会在有 X11 显示时优先 X11。"
+                        "自动跟随会话。Wayland 不支持恢复窗口位置。下次启动生效，MYHOMO_BACKEND 优先。"
                             .into(),
                     ),
                     Some(backend.into_any_element()),

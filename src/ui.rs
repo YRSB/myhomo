@@ -284,6 +284,27 @@ pub fn pill(label: impl Into<SharedString>, bg: ColorRole, fg: ColorRole) -> Div
         .child(label.into())
 }
 
+const GROUP_EDGE_RADIUS: f32 = 20.;
+const GROUP_INNER_RADIUS: f32 = 6.;
+
+/// The corner radii `(top, bottom)` of row `place` in a [`group`], so a
+/// clickable row's state layer follows its container.
+pub fn group_row_radii(place: (usize, usize)) -> (f32, f32) {
+    let (index, count) = place;
+    (
+        if index == 0 {
+            GROUP_EDGE_RADIUS
+        } else {
+            GROUP_INNER_RADIUS
+        },
+        if index + 1 == count {
+            GROUP_EDGE_RADIUS
+        } else {
+            GROUP_INNER_RADIUS
+        },
+    )
+}
+
 pub fn group(rows: Vec<AnyElement>) -> Div {
     let count = rows.len();
     div()
@@ -291,16 +312,13 @@ pub fn group(rows: Vec<AnyElement>) -> Div {
         .flex_col()
         .gap(rem(2.))
         .children(rows.into_iter().enumerate().map(move |(i, row)| {
-            let first = i == 0;
-            let last = i + 1 == count;
-            let big = rem(20.);
-            let small = rem(6.);
+            let (top, bottom) = group_row_radii((i, count));
             div()
                 .bg(color(card_role()))
-                .rounded_tl(if first { big } else { small })
-                .rounded_tr(if first { big } else { small })
-                .rounded_bl(if last { big } else { small })
-                .rounded_br(if last { big } else { small })
+                .rounded_tl(rem(top))
+                .rounded_tr(rem(top))
+                .rounded_bl(rem(bottom))
+                .rounded_br(rem(bottom))
                 .child(row)
         }))
 }

@@ -23,31 +23,50 @@ live on their own panes.
   exposes the kernel REST API at `127.0.0.1:<controller_port>` with the
   configured secret; off (default) makes the kernel listen on a random loopback
   endpoint and random 32-hex secret kept for myhomo itself.
-- `settings-kernel-delay` edits 测速设置 (test URL and timeout) on the
-  网络与测速 pane.
+- `settings-kernel-delay` edits 测速链接 and 延迟测试超时 on the 网络与测速
+  pane; each is a fully clickable row with no trailing edit icon that opens a
+  single-field dialog (取消/保存).
 - `settings-kernel-startup` toggles 允许局域网连接 and the kernel options
   (日志等级, IPv6, 统一延迟, TCP 并发, 进程匹配模式) on the 内核 pane; the
-  出站接口模式/出站接口名 row with its own 保存 also lives there.
+  出站接口模式 selector and the fully clickable 出站接口名 row (opens a
+  single-field dialog) also live there.
 - `settings-geo-data` manages the GeoIP, GeoSite and MMDB data files on the
   内核 pane: last updated time and file size per file, an edit pencil (opens
   a dialog to set the download address; the address is never shown on the
   row) beside independent per-file 更新 buttons, one global 自动更新 switch
-  row, and an 自动更新间隔 in hours below it (read-only preview with an edit
-  pencil, never a permanently mounted input).
+  row, and a fully clickable 自动更新间隔 row in hours below it (no trailing
+  edit icon; clicking opens a single-field dialog).
 - `settings-startup` toggles 启动应用时自动启动内核, 开机自启动, 静默启动
   and 关闭按钮最小化到托盘 on the 启动与窗口 pane.
 - `settings-network` shows 测速 (测速链接, 延迟测试超时) and 订阅与请求
-  (User-Agent, 校验 TLS 证书) on the 网络与测速 pane.
+  (User-Agent, 校验 TLS 证书) on the 网络与测速 pane. 测速链接, 延迟测试超时
+  and User-Agent are fully clickable rows that each open a single-field
+  dialog (取消/保存); long scalar values truncate on one line and show the
+  full value in a hover tooltip.
 - `settings-traffic` toggles 记录流量统计 and 仅统计代理流量 on the
   流量统计 pane.
 - `settings-hotkeys` shows 启用全局快捷键, the eleven action bindings, the
   capture card and 恢复默认 on the 快捷键 pane.
-- `settings-system` shows 系统代理 with 排除域名/保存, TUN mode with Helper
-  status/更新/卸载, and advanced TUN fields (MTU, UDP 超时, 路由地址,
-  排除路由地址) with their single 保存 on the 系统集成 pane. DNS 劫持 moved
-  to the DNS pane and 出站接口名 to the 内核 pane, each with its own 保存.
-- `settings-dns` shows the DNS overrides, Hosts 覆写 with 保存 Hosts,
-  追加系统 DNS, and DNS 劫持 with its own 保存 on the DNS pane.
+- `settings-system` shows 系统代理 with a fully clickable 排除域名 row
+  (opens a single-field dialog; its tail summarizes multiple entries as
+  `<first> 等 N 项` and the hover tooltip shows the full list), TUN mode with
+  Helper status/更新/卸载, and
+  advanced TUN fields (MTU, UDP 超时, 路由地址, 排除路由地址) with their
+  single 保存 on the 系统集成 pane. DNS 劫持 lives on the DNS pane and
+  出站接口名 on the 内核 pane, each a fully clickable row opening a
+  single-field dialog.
+- `settings-dns` shows the DNS overrides: 8 switch/choice controls stay inline
+  (DNS 模式, Fake-IP 过滤模式, DNS 缓存算法, 使用 Hosts, 使用系统 Hosts,
+  DNS 连接遵守路由规则, 优先 HTTP/3, Fallback GeoIP 过滤), while the 15
+  text/number items (名称服务器, 回退 DNS, 代理节点 DNS, Fake-IP 范围,
+  Fake-IP IPv6 范围, Fake-IP 过滤, 引导 DNS, 域名 DNS 策略, Fake-IP TTL,
+  DNS 缓存上限, IPv6 DNS 超时, Fallback GeoIP 国家代码, Fallback GeoSite,
+  Fallback IP-CIDR, Fallback 域名) are fully clickable rows showing the saved
+  value or list summary (`<first> 等 N 项`, `未设置`) with the full value in
+  a hover tooltip, and opening a single-field dialog (取消/保存). Each row
+  keeps its remove button. The pane also shows a fully clickable Hosts 覆写
+  row (opens a dialog; list summary and full-value tooltip apply too),
+  追加系统 DNS, and a fully clickable DNS 劫持 row (opens a dialog).
 - `settings-about` shows app/kernel versions, 打开数据目录, 检查更新,
   启动时检查更新, 导出备份 and 导入备份.
 
@@ -111,25 +130,29 @@ Preconditions:
 - **Open kernel dialogs.** Click `winapp ui click "内核" --on sandbox -a $AppPid`; verify the
   UIA tree shows `运行状态`, `启动`, `重启`, `端口与密钥`, 外部控制
   (`[off]` in a fresh seed), the clickable rows `混合代理端口`, `外部控制端口`,
-  `控制密钥` and 允许局域网连接, the kernel options and 出站接口模式/出站接口名
-  with 保存. Each of the three rows opens its own single-field dialog: clicking
-  `混合代理端口` shows only the labeled edit `混合代理端口` (seed `38910`),
-  `外部控制端口` shows only `外部控制端口` (`38911`), `控制密钥` shows only
-  `控制密钥` (`verify-secret`); each dialog has `取消` and `保存`. Click
+  `控制密钥`, 允许局域网连接, the kernel options, 出站接口模式 and the
+  clickable `出站接口名` row. Each clickable row has no trailing edit icon and
+  opens its own single-field dialog: clicking `混合代理端口` shows only the
+  labeled edit `混合代理端口` (seed `38910`), `外部控制端口` shows only
+  `外部控制端口` (`38911`), `控制密钥` shows only `控制密钥` (`verify-secret`);
+  each dialog has `取消` and `保存`. Click
   `取消` to close without writing. Toggle the `外部控制` switch and confirm
   `settings.json` flips `external_control` (`true` → `false`); when a kernel is
   running, the snackbar says it takes effect after restarting the kernel. On
-  the `网络与测速` pane, the test settings edit controls show the test URL and
-  timeout milliseconds with the same buttons.
+  the `网络与测速` pane, 测速链接 shows the saved URL and 延迟测试超时 the saved
+  milliseconds; each row opens its own single-field dialog with 取消/保存.
 - **Open the other panes.** `winapp ui click "系统集成" --on sandbox -a $AppPid` shows 系统代理
-  `[off]`, 排除域名 edit, 保存, TUN 模式 `[off]` with Helper status buttons
+  `[off]`, the clickable 排除域名 row, TUN 模式 `[off]` with Helper status buttons
   (`更新`/`卸载` when installed), 严格路由, 拥塞控制, MTU, UDP 超时（秒）,
   路由地址， 排除路由地址 and 保存. `winapp ui click "DNS" --on sandbox -a $AppPid` shows
-  启用 DNS 覆盖 `[off]`, DNS 模式 (`Fake-IP` initially), the nameserver,
-  fallback, proxy nameserver, Fake-IP range/filter edits, 保存 DNS 覆盖,
-  Hosts 覆写 edit with 保存 Hosts, 追加系统 DNS, and DNS 劫持 edit with 保存.
-  `winapp ui click "网络与测速" --on sandbox -a $AppPid` shows 测速链接, 延迟测试超时,
-  User-Agent edit with 保存 and 校验 TLS 证书. `winapp ui click "启动与窗口" --on sandbox -a $AppPid`
+  the DNS overrides added from 添加覆写项: switch/choice controls such as
+  DNS 模式 (`Fake-IP` initially), 使用 Hosts and Fallback GeoIP 过滤 stay
+  inline, while text/number items such as 名称服务器, Fake-IP 范围 and
+  Fallback IP-CIDR render as clickable rows with their saved value and open
+  single-field dialogs with 取消/保存. The pane also shows the clickable
+  Hosts 覆写 row, 追加系统 DNS, and the clickable DNS 劫持 row.
+  `winapp ui click "网络与测速" --on sandbox -a $AppPid` shows the clickable
+  测速链接, 延迟测试超时 and User-Agent rows plus 校验 TLS 证书. `winapp ui click "启动与窗口" --on sandbox -a $AppPid`
   shows 启动应用时自动启动内核 `[off]`, 开机自启动, 静默启动 and
   关闭按钮最小化到托盘 `[off]`. `winapp ui click "流量统计" --on sandbox -a $AppPid` shows
   记录流量统计 and 仅统计代理流量. `winapp ui click "快捷键" --on sandbox -a $AppPid` shows
@@ -141,8 +164,8 @@ Preconditions:
   `尚未下载` or `· <size> · 更新于 <ago>` — never the download address —
   with an `编辑下载地址` pencil immediately left of an `更新` button at the
   row's trailing edge; below the three rows sits one global `自动更新`
-  switch row and, under it, `自动更新间隔` as a read-only `<n> 小时` preview
-  with an edit pencil (no interval input exists until the pencil is clicked).
+  switch row and, under it, `自动更新间隔` as a fully clickable `<n> 小时`
+  row (no interval input exists until the row is clicked).
   Capture `settings.json` before, click `更新` on a row (custom GPUI button:
   `winapp ui click`, guest network required); success is silent (no
   snackbar), so prove it by the row's refreshed `更新于` text plus
@@ -152,7 +175,7 @@ Preconditions:
   its `下载地址` field, click `保存`; captured `settings.json` shows the new
   `geo_data` url. In the dialog, `恢复默认` refills the default jsdelivr
   meta-rules-dat address (persisted only after `保存`). Toggle the global
-  `自动更新` switch and, via `编辑自动更新间隔`, save a new interval;
+  `自动更新` switch and click the `自动更新间隔` row to save a new interval;
   captured `settings.json` shows `geo_data.auto_update` and
   `geo_data.interval_hours` changed, with no per-file `auto_update` keys left.
 - **Start/stop the kernel (only after preconditions).** In the guest, confirm
@@ -200,9 +223,13 @@ The seed has `follow_system=false`, `dark=false`, and the nav rail collapsed.
 - GPUI redraws asynchronously. Run `winapp ui wait-for` for a control that only
   exists on the target pane before the next action; an immediate inspect or
   `invoke` can still hit the previous page.
-- Each port/key dialog carries the label of the edited field (`混合代理端口`,
-  `外部控制端口` or `控制密钥`); re-inspect after opening to get its fresh
-  slug. The secret field is not masked in the UIA value.
+- Each setting dialog carries the label of the edited field (`混合代理端口`,
+  `外部控制端口`, `控制密钥`, `出站接口名`, `自动更新间隔`, `排除域名`,
+  `Hosts 覆写`, `DNS 劫持`, `测速链接`, `延迟测试超时`, `User-Agent` or a
+  DNS override label such as `名称服务器`, `Fake-IP 范围`, `Fake-IP TTL` or
+  `Fallback IP-CIDR`); re-inspect after opening to get its fresh slug.
+  Validation errors stay in the dialog with `取消`/`保存` visible. The secret
+  field is not masked in the UIA value.
 - With `external_control` off (the default), `runtime.yaml` must not contain the
   configured controller port or secret: its `external-controller` is a random
   loopback port and its `secret` is a 32-hex random string, while the

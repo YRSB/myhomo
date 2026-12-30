@@ -34,7 +34,7 @@ live on their own panes.
   (User-Agent, 校验 TLS 证书) on the 网络与测速 pane.
 - `settings-traffic` toggles 记录流量统计 and 仅统计代理流量 on the
   流量统计 pane.
-- `settings-hotkeys` shows 启用全局快捷键, the ten action bindings, the
+- `settings-hotkeys` shows 启用全局快捷键, the eleven action bindings, the
   capture card and 恢复默认 on the 快捷键 pane.
 - `settings-system` shows 系统代理 with 排除域名/保存, TUN mode with Helper
   status/更新/卸载, and advanced TUN fields (MTU, UDP 超时, 路由地址,

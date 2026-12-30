@@ -1279,7 +1279,24 @@ impl Myhomo {
                     hotkeys::HotkeyAction::ToggleTun => {
                         if this
                             .update(cx, |this, cx| {
-                                this.set_tun(!this.settings.tun, cx);
+                                let on = !this.settings.tun;
+                                this.set_tun(on, cx);
+                                this.show_snackbar(if on {
+                                    "已开启 TUN 模式"
+                                } else {
+                                    "已关闭 TUN 模式"
+                                });
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    hotkeys::HotkeyAction::ToggleSystemProxy => {
+                        if this
+                            .update(cx, |this, cx| {
+                                this.set_system_proxy(!this.settings.system_proxy);
                                 cx.notify();
                             })
                             .is_err()
@@ -1546,8 +1563,12 @@ impl Myhomo {
     }
 
     pub(crate) fn show_snackbar(&mut self, message: impl Into<String>) {
+        let message = message.into();
+        if self.window_hidden {
+            crate::backend::tray::notify(&message);
+        }
         self.snackbar_seq = self.snackbar_seq.wrapping_add(1);
-        self.snackbar = Some((message.into(), self.snackbar_seq));
+        self.snackbar = Some((message, self.snackbar_seq));
     }
 
     fn selected_profile(&self) -> Option<Profile> {

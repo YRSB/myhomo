@@ -124,6 +124,11 @@ fn main() {
         std::process::exit(code);
     }
 
+    let silent = std::env::args().any(|arg| arg == "--silent");
+    if !backend::single_instance::acquire(silent) {
+        std::process::exit(0);
+    }
+
     #[cfg(target_os = "linux")]
     let application = {
         let application = gpui_kit::application();

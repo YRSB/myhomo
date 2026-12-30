@@ -49,6 +49,7 @@ pub mod kernel;
 pub mod net;
 pub mod profile;
 pub mod runtime_config;
+pub mod single_instance;
 pub mod sysinfo;
 pub mod system_proxy;
 pub mod touch;

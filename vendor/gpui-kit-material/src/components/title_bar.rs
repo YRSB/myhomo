@@ -6,7 +6,7 @@
 //! [`CaptionButtons`]. The bar moves the window when dragged and zooms it on a
 //! double click, the way each platform's own title bar does. Controls placed
 //! in it take their presses with [`title_bar_control`].
-use super::caption::{Caption, CaptionButtons, CaptionLabels, CloseRequest};
+use super::caption::{Caption, CaptionButtons, CaptionLabels, CloseRequest, MinimizeRequest};
 use gpui::{
     AnyElement, App, Bounds, InteractiveElement as _, IntoElement, MouseButton, ParentElement,
     Pixels, Point, RenderOnce, SharedString, Stateful, StatefulInteractiveElement as _,
@@ -125,6 +125,7 @@ pub struct TitleBar {
     labels: CaptionLabels,
     caption: Option<Caption>,
     on_close: Option<CloseRequest>,
+    on_minimize: Option<MinimizeRequest>,
 }
 
 impl TitleBar {
@@ -140,6 +141,7 @@ impl TitleBar {
             labels,
             caption: None,
             on_close: None,
+            on_minimize: None,
         }
     }
 
@@ -160,6 +162,16 @@ impl TitleBar {
     /// [`CaptionButtons::on_close`].
     pub fn on_close(mut self, request: impl Fn(&mut Window, &mut App) -> bool + 'static) -> Self {
         self.on_close = Some(Rc::new(request));
+        self
+    }
+
+    /// Asked before the Linux minimize button minimizes the window, as
+    /// [`CaptionButtons::on_minimize`].
+    pub fn on_minimize(
+        mut self,
+        request: impl Fn(&mut Window, &mut App) -> bool + 'static,
+    ) -> Self {
+        self.on_minimize = Some(Rc::new(request));
         self
     }
 }
@@ -208,6 +220,9 @@ impl RenderOnce for TitleBar {
         }
         if let Some(request) = self.on_close {
             caption = caption.on_close(move |window, cx| request(window, cx));
+        }
+        if let Some(request) = self.on_minimize {
+            caption = caption.on_minimize(move |window, cx| request(window, cx));
         }
         self.base
             .flex()

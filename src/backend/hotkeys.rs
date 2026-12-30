@@ -13,13 +13,14 @@ pub enum HotkeyAction {
     GlobalMode,
     DirectMode,
     ToggleTun,
+    ToggleSystemProxy,
     TestAll,
     UpdateProfiles,
     Exit,
 }
 
 impl HotkeyAction {
-    pub const ALL: [HotkeyAction; 10] = [
+    pub const ALL: [HotkeyAction; 11] = [
         Self::ToggleWindow,
         Self::ToggleKernel,
         Self::CycleMode,
@@ -27,6 +28,7 @@ impl HotkeyAction {
         Self::GlobalMode,
         Self::DirectMode,
         Self::ToggleTun,
+        Self::ToggleSystemProxy,
         Self::TestAll,
         Self::UpdateProfiles,
         Self::Exit,
@@ -41,6 +43,7 @@ impl HotkeyAction {
             Self::GlobalMode => "切换到全局模式",
             Self::DirectMode => "切换到直连模式",
             Self::ToggleTun => "切换 TUN 模式",
+            Self::ToggleSystemProxy => "切换系统代理",
             Self::TestAll => "全部测速",
             Self::UpdateProfiles => "更新当前订阅",
             Self::Exit => "退出应用",
@@ -56,9 +59,10 @@ impl HotkeyAction {
             Self::GlobalMode => 5,
             Self::DirectMode => 6,
             Self::ToggleTun => 7,
-            Self::TestAll => 8,
-            Self::UpdateProfiles => 9,
-            Self::Exit => 10,
+            Self::ToggleSystemProxy => 8,
+            Self::TestAll => 9,
+            Self::UpdateProfiles => 10,
+            Self::Exit => 11,
         }
     }
 
@@ -168,6 +172,7 @@ pub fn default_bindings() -> Vec<HotkeyBinding> {
             HotkeyAction::GlobalMode,
             HotkeyAction::DirectMode,
             HotkeyAction::ToggleTun,
+            HotkeyAction::ToggleSystemProxy,
             HotkeyAction::UpdateProfiles,
             HotkeyAction::Exit,
         ]

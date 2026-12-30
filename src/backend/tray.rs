@@ -158,6 +158,28 @@ pub fn set_state(next: TrayState) {
     linux_imp::refresh();
 }
 
+/// 窗口隐藏时向用户反馈热键动作结果；Windows 使用托盘气泡通知，其他平台暂不显示。
+pub fn notify(message: &str) {
+    #[cfg(windows)]
+    imp::notify(message);
+    #[cfg(not(windows))]
+    let _ = message;
+}
+
+#[cfg(target_os = "linux")]
+static EVENTS: LazyLock<Mutex<Option<async_channel::Sender<TrayEvent>>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+/// 由单实例 IPC 触发显示主窗口；托盘尚未就绪时忽略。
+#[cfg(target_os = "linux")]
+pub fn request_show_from_ipc() {
+    if let Ok(guard) = EVENTS.lock()
+        && let Some(sender) = guard.as_ref()
+    {
+        let _ = sender.try_send(TrayEvent::Show);
+    }
+}
+
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 mod icon {
     pub(super) const SIZE: usize = 32;
@@ -291,7 +313,7 @@ mod imp {
     use std::ptr::{null, null_mut};
     use std::slice;
     use std::sync::mpsc::{self, Sender};
-    use std::sync::Mutex;
+    use std::sync::{LazyLock, Mutex};
     use std::thread::{self, JoinHandle};
     use std::time::Duration;
 
@@ -306,13 +328,14 @@ mod imp {
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Shell::{
-                NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
-                Shell_NotifyIconW,
+                NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
+                NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
             },
             WindowsAndMessaging::{
                 AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW,
                 DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW,
-                GetCursorPos, GetMessageW, GetWindowPlacement, HMENU, ICONINFO, IDI_APPLICATION,
+                EnumWindows, GetClassNameW, GetCursorPos, GetMessageW, GetWindowPlacement, HMENU,
+                ICONINFO, IDI_APPLICATION,
                 IsIconic, IsWindowVisible, LoadIconW, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
                 MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
                 RegisterWindowMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED,
@@ -331,6 +354,8 @@ mod imp {
     const WM_TRAY: u32 = WM_APP + 1;
     const WM_TRAY_SHUTDOWN: u32 = WM_APP + 2;
     const WM_TRAY_REFRESH: u32 = WM_APP + 3;
+    const WM_TRAY_ACTIVATE: u32 = WM_APP + 4;
+    const WM_TRAY_NOTIFY: u32 = WM_APP + 5;
 
     impl TrayEvent {
         fn menu_id(self) -> u16 {
@@ -396,6 +421,7 @@ mod imp {
     }
 
     static RUNTIME: Mutex<Option<TrayRuntime>> = Mutex::new(None);
+    static NOTIFICATIONS: LazyLock<Mutex<Vec<String>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 
     /// 把主窗口隐藏到托盘；关闭流程使用，不改变窗口的最大化/还原状态。
     pub fn hide_window(window: &Window) {
@@ -427,6 +453,30 @@ mod imp {
         }
     }
 
+    /// 向已有实例的托盘窗口投递激活消息，唤起其主窗口。
+    pub fn activate_existing() -> bool {
+        unsafe extern "system" fn callback(hwnd: HWND, lparam: LPARAM) -> i32 {
+            let found = unsafe { &mut *(lparam as *mut bool) };
+            let mut buffer = [0u16; 64];
+            let length = unsafe { GetClassNameW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) };
+            if length > 0 {
+                let name = String::from_utf16_lossy(&buffer[..length as usize]);
+                if name.starts_with("myhomo-tray-") {
+                    unsafe { PostMessageW(hwnd, WM_TRAY_ACTIVATE, 0, 0) };
+                    *found = true;
+                    return 0;
+                }
+            }
+            1
+        }
+
+        let mut found = false;
+        unsafe {
+            EnumWindows(Some(callback), &mut found as *mut bool as LPARAM);
+        }
+        found
+    }
+
     /// 状态变化后投递刷新消息；托盘线程未启动时忽略。
     pub fn refresh() {
         let hwnd = RUNTIME
@@ -436,6 +486,21 @@ mod imp {
         if let Some(hwnd) = hwnd {
             unsafe { PostMessageW(hwnd as HWND, WM_TRAY_REFRESH, 0, 0) };
         }
+    }
+
+    /// 向托盘图标发送气泡通知；托盘未启动时忽略。
+    pub fn notify(message: &str) {
+        let hwnd = RUNTIME
+            .lock()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(|runtime| runtime.hwnd));
+        let Some(hwnd) = hwnd else {
+            return;
+        };
+        if let Ok(mut queue) = NOTIFICATIONS.lock() {
+            queue.push(message.to_string());
+        }
+        unsafe { PostMessageW(hwnd as HWND, WM_TRAY_NOTIFY, 0, 0) };
     }
 
     /// 启动托盘图标线程，返回接收托盘操作的通道。
@@ -619,6 +684,14 @@ mod imp {
                 refresh_icon(hwnd);
                 0
             }
+            WM_TRAY_ACTIVATE => {
+                send_event(TrayEvent::Show);
+                0
+            }
+            WM_TRAY_NOTIFY => {
+                show_notifications(hwnd);
+                0
+            }
             WM_TRAY_SHUTDOWN => {
                 remove_icon(hwnd);
                 unsafe { DestroyWindow(hwnd) };
@@ -651,6 +724,21 @@ mod imp {
         nid.hWnd = hwnd;
         nid.uID = TRAY_ICON_ID;
         nid
+    }
+
+    fn show_notifications(hwnd: HWND) {
+        let messages = NOTIFICATIONS
+            .lock()
+            .map(|mut queue| std::mem::take(&mut *queue))
+            .unwrap_or_default();
+        for message in messages {
+            let mut nid = notify_data(hwnd);
+            nid.uFlags = NIF_INFO;
+            nid.dwInfoFlags = NIIF_INFO;
+            fill_wide(&mut nid.szInfoTitle, "myhomo");
+            fill_wide(&mut nid.szInfo, &message);
+            unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) };
+        }
     }
 
     fn add_icon(hwnd: HWND) -> bool {
@@ -831,7 +919,7 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::{hide_window, show_window, shutdown, start};
+pub use imp::{activate_existing, hide_window, show_window, shutdown, start};
 
 #[cfg(windows)]
 pub fn can_hide_to_tray() -> bool {
@@ -949,6 +1037,9 @@ mod linux_imp {
 
     pub fn start() -> async_channel::Receiver<TrayEvent> {
         let (sender, receiver) = async_channel::unbounded();
+        if let Ok(mut slot) = super::EVENTS.lock() {
+            *slot = Some(sender.clone());
+        }
         let tray = MyTray { events: sender };
         match tray.spawn() {
             Ok(handle) => {

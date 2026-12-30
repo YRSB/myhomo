@@ -9,7 +9,7 @@ use crate::app::{
 use crate::backend::build_info::{
     EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION, kernel_platform_label,
 };
-use crate::backend::config::{DnsOverrideKey, EDITOR_FONT_SIZES};
+use crate::backend::config::{DnsOverrideKey, EDITOR_FONT_SIZES, LinuxDisplayBackend};
 use crate::backend::geo::{GeoFileStatus, GeoKind};
 use crate::backend::helper;
 use crate::backend::hotkeys;
@@ -1304,7 +1304,8 @@ impl Myhomo {
     }
 
     fn pane_startup(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let startup_rows = vec![
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let mut startup_rows = vec![
             setting_row(
                 "power",
                 "启动应用时自动启动内核",
@@ -1369,6 +1370,36 @@ impl Myhomo {
                 ),
             ),
         ];
+        #[cfg(target_os = "linux")]
+        {
+            let backend = ConnectedButtonGroup::new("linux-display-backend", "显示后端")
+                .options(
+                    LinuxDisplayBackend::ALL
+                        .iter()
+                        .copied()
+                        .map(|backend| (backend.as_str(), backend.label())),
+                )
+                .selected(self.settings.linux_display_backend.as_str())
+                .on_change(cx.listener(|this, value: &SharedString, _, cx| {
+                    if let Some(backend) = LinuxDisplayBackend::parse(value.as_ref()) {
+                        this.settings.linux_display_backend = backend;
+                        this.persist_settings();
+                    }
+                    cx.notify();
+                }));
+            startup_rows.insert(
+                0,
+                setting_row(
+                    "desktop_windows",
+                    "显示后端",
+                    Some(
+                        "修改后下次启动生效；MYHOMO_BACKEND 环境变量会覆盖此设置。自动会在有 X11 显示时优先 X11。"
+                            .into(),
+                    ),
+                    Some(backend.into_any_element()),
+                ),
+            );
+        }
         vec![section("启动行为").child(group(startup_rows)).into_any_element()]
     }
 

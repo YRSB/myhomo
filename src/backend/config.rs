@@ -242,6 +242,35 @@ string_enum!(InterfaceNameMode {
     Custom => "custom",
 } default Follow);
 
+// Linux 显示后端选择。`Auto` 保留原有启发式：有 X11 显示时优先 X11，
+// 否则尝试 Wayland。
+string_enum!(LinuxDisplayBackend {
+    Auto => "auto",
+    X11 => "x11",
+    Wayland => "wayland",
+} default Auto);
+
+impl LinuxDisplayBackend {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::X11, Self::Wayland];
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "x11" => Some(Self::X11),
+            "wayland" => Some(Self::Wayland),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "自动",
+            Self::X11 => "X11",
+            Self::Wayland => "Wayland",
+        }
+    }
+}
+
 string_enum!(TunCongestionController {
     Cubic => "cubic",
     Reno => "reno",
@@ -437,6 +466,9 @@ pub struct Settings {
     /// 开机自启动（Windows 当前用户 Run 项）。
     pub auto_launch: bool,
     pub silent_launch: bool,
+    /// Linux 显示后端；仅在 Linux 上生效，修改后下次启动生效。
+    #[cfg(target_os = "linux")]
+    pub linux_display_backend: LinuxDisplayBackend,
     /// 点击关闭按钮与 Alt+F4 时隐藏到托盘；关闭后从托盘菜单退出。
     pub close_to_tray: bool,
     pub hotkeys_enabled: bool,
@@ -544,6 +576,8 @@ impl Default for Settings {
             auto_start: true,
             auto_launch: false,
             silent_launch: false,
+            #[cfg(target_os = "linux")]
+            linux_display_backend: LinuxDisplayBackend::Auto,
             close_to_tray: true,
             hotkeys_enabled: false,
             hotkey_bindings: default_hotkey_bindings(),
@@ -884,6 +918,45 @@ rules:
     fn old_settings_default_external_control_off() {
         let settings: Settings = serde_json::from_str(r#"{"mixed_port":7891}"#).unwrap();
         assert!(!settings.external_control);
+    }
+
+    #[test]
+    fn old_settings_default_linux_display_backend_to_auto() {
+        #[cfg(target_os = "linux")]
+        {
+            let settings: Settings = serde_json::from_str(r#"{"mixed_port":7891}"#).unwrap();
+            assert_eq!(settings.linux_display_backend, LinuxDisplayBackend::Auto);
+        }
+    }
+
+    #[test]
+    fn linux_display_backend_roundtrips_and_unknown_values_fall_back_to_auto() {
+        let mut settings = Settings::default();
+        #[cfg(target_os = "linux")]
+        {
+            settings.linux_display_backend = LinuxDisplayBackend::Wayland;
+            let text = serde_json::to_string(&settings).unwrap();
+            assert!(text.contains("\"linux_display_backend\":\"wayland\""), "{text}");
+            let loaded: Settings = serde_json::from_str(&text).unwrap();
+            assert_eq!(loaded.linux_display_backend, LinuxDisplayBackend::Wayland);
+
+            let data = std::env::temp_dir().join(format!("myhomo-backend-{}", now_millis()));
+            save_settings(&data, &settings).unwrap();
+            assert_eq!(
+                load_settings(&data).linux_display_backend,
+                LinuxDisplayBackend::Wayland
+            );
+            let _ = fs::remove_dir_all(&data);
+
+            settings.linux_display_backend = LinuxDisplayBackend::X11;
+            let text = serde_json::to_string(&settings).unwrap();
+            let loaded: Settings = serde_json::from_str(&text).unwrap();
+            assert_eq!(loaded.linux_display_backend, LinuxDisplayBackend::X11);
+
+            let unknown: Settings =
+                serde_json::from_str(r#"{"linux_display_backend":"nope"}"#).unwrap();
+            assert_eq!(unknown.linux_display_backend, LinuxDisplayBackend::Auto);
+        }
     }
 
     #[test]

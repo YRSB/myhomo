@@ -43,8 +43,10 @@ fn dns_override_remove_button(key: DnsOverrideKey, cx: &mut Context<Myhomo>) -> 
     .into_any_element()
 }
 
-/// 端口与密钥设置行：整行可点击，点击打开对应字段的编辑对话框。
+/// 端口与密钥设置行：整行可点击，点击打开对应字段的编辑对话框。`place`
+/// 是它在分组中的位置，让 hover 背景沿用分组的圆角。
 fn ports_click_row(
+    place: (usize, usize),
     row_id: &'static str,
     field: PortField,
     icon_name: &'static str,
@@ -53,11 +55,16 @@ fn ports_click_row(
     trailing: AnyElement,
     cx: &mut Context<Myhomo>,
 ) -> AnyElement {
+    let (top, bottom) = group_row_radii(place);
     div()
         .id(row_id)
         .cursor_pointer()
         .role(Role::Button)
         .aria_label(title.to_string())
+        .rounded_tl(rem(top))
+        .rounded_tr(rem(top))
+        .rounded_bl(rem(bottom))
+        .rounded_br(rem(bottom))
         .hover(|style| style.bg(color(ColorRole::SURFACE_CONTAINER_HIGHEST)))
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             this.open_port_dialog(field, window, cx);
@@ -421,6 +428,7 @@ impl Myhomo {
         };
         let ports = group(vec![
             ports_click_row(
+                (0, 4),
                 "mixed-port-row",
                 PortField::Mixed,
                 "swap_horiz",
@@ -448,6 +456,7 @@ impl Myhomo {
                 ),
             ),
             ports_click_row(
+                (2, 4),
                 "controller-port-row",
                 PortField::Controller,
                 "settings_ethernet",
@@ -457,6 +466,7 @@ impl Myhomo {
                 cx,
             ),
             ports_click_row(
+                (3, 4),
                 "controller-secret-row",
                 PortField::Secret,
                 "key",

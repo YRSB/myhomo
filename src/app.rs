@@ -217,12 +217,206 @@ pub(crate) fn unprobeable_kind(kind: &str) -> bool {
     )
 }
 
-/// 端口与密钥设置中可独立编辑的字段。
+/// 设置页中可整行点击、在对话框内单独编辑的字段。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PortField {
-    Mixed,
-    Controller,
+pub(crate) enum SettingField {
+    MixedPort,
+    ControllerPort,
     Secret,
+    InterfaceName,
+    GeoInterval,
+    ProxyBypass,
+    Hosts,
+    DnsHijack,
+    TestUrl,
+    DelayTimeout,
+    UserAgent,
+    DnsOverride(DnsOverrideKey),
+}
+
+impl SettingField {
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Self::MixedPort => "混合代理端口",
+            Self::ControllerPort => "外部控制端口",
+            Self::Secret => "控制密钥",
+            Self::InterfaceName => "出站接口名",
+            Self::GeoInterval => "自动更新间隔",
+            Self::ProxyBypass => "排除域名",
+            Self::Hosts => "Hosts 覆写",
+            Self::DnsHijack => "DNS 劫持",
+            Self::TestUrl => "测速链接",
+            Self::DelayTimeout => "延迟测试超时",
+            Self::UserAgent => "User-Agent",
+            Self::DnsOverride(key) => key.label(),
+        }
+    }
+
+    pub(crate) fn icon_name(self) -> &'static str {
+        match self {
+            Self::MixedPort => "swap_horiz",
+            Self::ControllerPort => "settings_ethernet",
+            Self::Secret => "key",
+            Self::InterfaceName => "tune",
+            Self::GeoInterval => "schedule",
+            Self::ProxyBypass => "block",
+            Self::Hosts | Self::DnsHijack => "dns",
+            Self::TestUrl => "link",
+            Self::DelayTimeout => "timer",
+            Self::UserAgent => "http",
+            Self::DnsOverride(_) => "dns",
+        }
+    }
+
+    fn dialog_supporting(self) -> &'static str {
+        match self {
+            Self::MixedPort => "HTTP / SOCKS 共用；运行中保存立即生效。",
+            Self::ControllerPort => "仅监听 127.0.0.1；重启内核后生效。",
+            Self::Secret => "本机控制接口的 Bearer 密钥；重启内核后生效。",
+            Self::InterfaceName => "出站接口模式选择「自定义」时生效；自定义模式下不能为空。",
+            Self::GeoInterval => "每隔多少小时检查一次到期的地理数据文件；1–720 小时。",
+            Self::ProxyBypass => "分号或逗号分隔；保存后立即应用到已开启的系统代理。",
+            Self::Hosts => "域名=地址，分号或逗号分隔，例如 example.com=1.2.3.4；留空清除覆写。",
+            Self::DnsHijack => "逗号分隔，例如 any:53；保存后在内核运行且开启 TUN 时重载。",
+            Self::TestUrl => "http/https 地址，用于延迟测试与测速。",
+            Self::DelayTimeout => "毫秒，500–60000。",
+            Self::UserAgent => "留空使用 clash.meta；写入内核 global-ua。",
+            Self::DnsOverride(key) => match key {
+                DnsOverrideKey::Nameserver => "逗号分隔，例如 https://doh.pub/dns-query；留空沿用订阅。",
+                DnsOverrideKey::Fallback => "逗号分隔；留空沿用订阅。",
+                DnsOverrideKey::ProxyServerNameserver => "解析代理节点域名，逗号分隔；留空沿用订阅。",
+                DnsOverrideKey::FakeIpRange => "例如 198.18.0.1/16；留空沿用订阅。",
+                DnsOverrideKey::FakeIpRange6 => "例如 fdfe:dcba:9876::1/64；留空沿用订阅。",
+                DnsOverrideKey::FakeIpFilter => "逗号分隔，例如 *.local, localhost；留空沿用订阅。",
+                DnsOverrideKey::DefaultNameserver => "用于解析 DNS 服务器域名，逗号分隔；留空沿用订阅。",
+                DnsOverrideKey::NameserverPolicy => "域名=服务器，分号分隔，例如 example.com=1.1.1.1；留空沿用订阅。",
+                DnsOverrideKey::FakeIpTtl => "0–86400 之间的整数（秒）。",
+                DnsOverrideKey::CacheMaxSize => "1–1000000 之间的整数（条）。",
+                DnsOverrideKey::Ipv6Timeout => "1–60000 之间的整数（毫秒）。",
+                DnsOverrideKey::FallbackFilterGeoipCode => "例如 CN；留空沿用订阅。",
+                DnsOverrideKey::FallbackFilterGeosite => "逗号分隔；留空沿用订阅。",
+                DnsOverrideKey::FallbackFilterIpcidr => "逗号分隔，例如 203.0.113.0/24；留空沿用订阅。",
+                DnsOverrideKey::FallbackFilterDomain => "逗号分隔，例如 +.google.com；留空沿用订阅。",
+                _ => "",
+            },
+        }
+    }
+
+    fn placeholder(self) -> Option<&'static str> {
+        match self {
+            Self::MixedPort | Self::ControllerPort => Some("1–65535"),
+            Self::Secret => Some("控制接口密钥"),
+            Self::InterfaceName => Some("例如 myhomo0"),
+            Self::GeoInterval => Some("24"),
+            Self::ProxyBypass => Some("localhost;127.0.0.1"),
+            Self::Hosts => Some("example.com=1.2.3.4"),
+            Self::DnsHijack => Some("any:53"),
+            Self::TestUrl => Some("https://www.gstatic.com/generate_204"),
+            Self::DelayTimeout => Some("500–60000"),
+            Self::UserAgent => None,
+            Self::DnsOverride(key) => match key {
+                DnsOverrideKey::Nameserver => Some("https://doh.pub/dns-query"),
+                DnsOverrideKey::Fallback => Some("例如 1.1.1.1"),
+                DnsOverrideKey::ProxyServerNameserver => Some("例如 223.5.5.5"),
+                DnsOverrideKey::FakeIpRange => Some("198.18.0.1/16"),
+                DnsOverrideKey::FakeIpRange6 => Some("fdfe:dcba:9876::1/64"),
+                DnsOverrideKey::FakeIpFilter => Some("*.local, localhost"),
+                DnsOverrideKey::DefaultNameserver => Some("223.5.5.5"),
+                DnsOverrideKey::NameserverPolicy => Some("example.com=1.1.1.1"),
+                DnsOverrideKey::FakeIpTtl => Some("1"),
+                DnsOverrideKey::CacheMaxSize => Some("4096"),
+                DnsOverrideKey::Ipv6Timeout => Some("100"),
+                DnsOverrideKey::FallbackFilterGeoipCode => Some("CN"),
+                DnsOverrideKey::FallbackFilterGeosite => Some("cn"),
+                DnsOverrideKey::FallbackFilterIpcidr => Some("203.0.113.0/24"),
+                DnsOverrideKey::FallbackFilterDomain => Some("+.google.com"),
+                _ => None,
+            },
+        }
+    }
+
+    fn input_type(self) -> Option<TextFieldInputType> {
+        match self {
+            Self::MixedPort | Self::ControllerPort | Self::GeoInterval | Self::DelayTimeout => {
+                Some(TextFieldInputType::Number)
+            }
+            Self::DnsOverride(key) => match key {
+                DnsOverrideKey::FakeIpTtl
+                | DnsOverrideKey::CacheMaxSize
+                | DnsOverrideKey::Ipv6Timeout => Some(TextFieldInputType::Number),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn input_id(self) -> &'static str {
+        match self {
+            Self::MixedPort => "mixed-port-dialog",
+            Self::ControllerPort => "controller-port-dialog",
+            Self::Secret => "controller-secret-dialog",
+            Self::InterfaceName => "interface-name-dialog",
+            Self::GeoInterval => "geo-interval-dialog",
+            Self::ProxyBypass => "proxy-bypass-dialog",
+            Self::Hosts => "dns-hosts-dialog",
+            Self::DnsHijack => "tun-hijack-dialog",
+            Self::TestUrl => "test-url-dialog",
+            Self::DelayTimeout => "test-timeout-dialog",
+            Self::UserAgent => "user-agent-dialog",
+            Self::DnsOverride(key) => match key {
+                DnsOverrideKey::Nameserver => "dns-nameserver",
+                DnsOverrideKey::Fallback => "dns-fallback",
+                DnsOverrideKey::ProxyServerNameserver => "dns-proxy-ns",
+                DnsOverrideKey::FakeIpRange => "dns-fake-range",
+                DnsOverrideKey::FakeIpRange6 => "dns-fake-range6",
+                DnsOverrideKey::FakeIpFilter => "dns-fake-filter",
+                DnsOverrideKey::DefaultNameserver => "dns-default-nameserver",
+                DnsOverrideKey::NameserverPolicy => "dns-nameserver-policy",
+                DnsOverrideKey::FakeIpTtl => "dns-fake-ttl",
+                DnsOverrideKey::CacheMaxSize => "dns-cache-max",
+                DnsOverrideKey::Ipv6Timeout => "dns-ipv6-timeout",
+                DnsOverrideKey::FallbackFilterGeoipCode => "dns-geoip-code",
+                DnsOverrideKey::FallbackFilterGeosite => "dns-fallback-geosite",
+                DnsOverrideKey::FallbackFilterIpcidr => "dns-fallback-ipcidr",
+                DnsOverrideKey::FallbackFilterDomain => "dns-fallback-domain",
+                _ => "dns-override-dialog",
+            },
+        }
+    }
+
+    fn context_menu_id(self) -> &'static str {
+        match self {
+            Self::MixedPort => "input-menu-mixed-port",
+            Self::ControllerPort => "input-menu-controller-port",
+            Self::Secret => "input-menu-secret",
+            Self::InterfaceName => "input-menu-interface-name",
+            Self::GeoInterval => "input-menu-geo-interval",
+            Self::ProxyBypass => "input-menu-proxy-bypass",
+            Self::Hosts => "input-menu-dns-hosts",
+            Self::DnsHijack => "input-menu-tun-hijack",
+            Self::TestUrl => "input-menu-test-url",
+            Self::DelayTimeout => "input-menu-test-timeout",
+            Self::UserAgent => "input-menu-user-agent",
+            Self::DnsOverride(key) => match key {
+                DnsOverrideKey::Nameserver => "input-menu-dns-nameserver",
+                DnsOverrideKey::Fallback => "input-menu-dns-fallback",
+                DnsOverrideKey::ProxyServerNameserver => "input-menu-dns-proxy-ns",
+                DnsOverrideKey::FakeIpRange => "input-menu-dns-fake-range",
+                DnsOverrideKey::FakeIpRange6 => "input-menu-dns-fake-range6",
+                DnsOverrideKey::FakeIpFilter => "input-menu-dns-fake-filter",
+                DnsOverrideKey::DefaultNameserver => "input-menu-dns-default-nameserver",
+                DnsOverrideKey::NameserverPolicy => "input-menu-dns-policy",
+                DnsOverrideKey::FakeIpTtl => "input-menu-dns-fake-ttl",
+                DnsOverrideKey::CacheMaxSize => "input-menu-dns-cache-max",
+                DnsOverrideKey::Ipv6Timeout => "input-menu-dns-ipv6-timeout",
+                DnsOverrideKey::FallbackFilterGeoipCode => "input-menu-dns-geoip-code",
+                DnsOverrideKey::FallbackFilterGeosite => "input-menu-dns-geosite",
+                DnsOverrideKey::FallbackFilterIpcidr => "input-menu-dns-ipcidr",
+                DnsOverrideKey::FallbackFilterDomain => "input-menu-dns-domain",
+                _ => "input-menu-dns-override",
+            },
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -432,12 +626,8 @@ pub struct Myhomo {
     pub(crate) secret_input: Entity<InputState>,
     pub(crate) test_url_input: Entity<InputState>,
     pub(crate) test_timeout_input: Entity<InputState>,
-    pub(crate) test_editing: bool,
-    test_focus: bool,
-    pub(crate) test_error: Option<String>,
     pub(crate) log_level_open: bool,
     pub(crate) bypass_input: Entity<InputState>,
-    pub(crate) bypass_error: Option<String>,
     pub(crate) tun_mtu_input: Entity<InputState>,
     pub(crate) tun_udp_timeout_input: Entity<InputState>,
     pub(crate) tun_dns_hijack_input: Entity<InputState>,
@@ -461,9 +651,7 @@ pub struct Myhomo {
     pub(crate) dns_fallback_ipcidr_input: Entity<InputState>,
     pub(crate) dns_fallback_domain_input: Entity<InputState>,
     pub(crate) hosts_input: Entity<InputState>,
-    pub(crate) hosts_error: Option<String>,
     pub(crate) user_agent_input: Entity<InputState>,
-    pub(crate) dns_error: Option<String>,
     /// 是否打开“添加覆写项”侧边选择面板。
     dns_override_add_open: bool,
     /// 订阅自动更新设置对话框：正在编辑的订阅 id、草稿开关与间隔输入框。
@@ -479,13 +667,10 @@ pub struct Myhomo {
     geo_url_dialog: Option<GeoKind>,
     geo_url_error: Option<String>,
     pub(crate) geo_interval_input: Entity<InputState>,
-    pub(crate) geo_error: Option<String>,
     /// 正在下载的地理数据类型（按 GeoKind::index）；每种文件独立下载，互不阻塞。
     pub(crate) geo_updating: [bool; 3],
     /// 本地 GeoSite.dat 各分类的规则条目数（大写分类名为键），主页规则计数用。
     pub(crate) geosite_counts: HashMap<String, u64>,
-    /// 自动更新间隔是否处于编辑态；预览态只读展示，点编辑才出现输入框。
-    pub(crate) geo_interval_editing: bool,
     /// 地理数据更新尝试时间（按 GeoKind::index），失败后 5 分钟内不重试。
     geo_attempts: [u64; 3],
     pub(crate) dns_cache_busy: bool,
@@ -494,10 +679,10 @@ pub struct Myhomo {
     pub(crate) backup_import_busy: bool,
     confirm_restore: Option<BackupFile>,
     log_export_busy: bool,
-    /// 当前打开的端口/密钥编辑对话框对应字段。
-    pub(crate) ports_dialog: Option<PortField>,
-    port_focus: bool,
-    pub(crate) port_error: Option<String>,
+    /// 当前打开的设置字段编辑对话框对应字段。
+    pub(crate) setting_dialog: Option<SettingField>,
+    setting_focus: bool,
+    pub(crate) setting_error: Option<String>,
     /// Whether the import dialog is showing, and whether its field still
     /// needs the focus once the dialog is in the tree.
     import_open: bool,
@@ -810,7 +995,7 @@ impl Myhomo {
         let (task_tx, task_rx) = async_channel::unbounded::<TaskEvent>();
         let geosite_counts = crate::backend::geo::geosite_rule_counts(&core.data_dir);
         core.set_conns_interval_ms(settings.conns_refresh_ms);
-        let mut subs = vec![
+        let subs = vec![
             cx.observe(&rules_query, |_, _, cx| cx.notify()),
             cx.observe(&rule_providers_query, |_, _, cx| cx.notify()),
             cx.observe(&proxies_query, |_, _, cx| cx.notify()),
@@ -896,33 +1081,6 @@ impl Myhomo {
                 }
             }),
         ];
-        for input in [
-            &dns_nameserver_input,
-            &dns_fallback_input,
-            &dns_proxy_ns_input,
-            &dns_fake_ip_range_input,
-            &dns_fake_ip_range6_input,
-            &dns_fake_ip_filter_input,
-            &dns_default_nameserver_input,
-            &dns_nameserver_policy_input,
-            &dns_fake_ip_ttl_input,
-            &dns_cache_max_size_input,
-            &dns_ipv6_timeout_input,
-            &dns_geoip_code_input,
-            &dns_fallback_geosite_input,
-            &dns_fallback_ipcidr_input,
-            &dns_fallback_domain_input,
-        ] {
-            subs.push(cx.subscribe_in(
-                input,
-                window,
-                |this, _, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        this.apply_dns_override(cx);
-                    }
-                },
-            ));
-        }
 
         let touch_hook = crate::backend::touch::attach(window, cx);
         let helper_probe = helper::probe();
@@ -979,12 +1137,8 @@ impl Myhomo {
             secret_input,
             test_url_input,
             test_timeout_input,
-            test_editing: false,
-            test_focus: false,
-            test_error: None,
             log_level_open: false,
             bypass_input,
-            bypass_error: None,
             tun_mtu_input,
             tun_udp_timeout_input,
             tun_dns_hijack_input,
@@ -1008,9 +1162,7 @@ impl Myhomo {
             dns_fallback_ipcidr_input,
             dns_fallback_domain_input,
             hosts_input,
-            hosts_error: None,
             user_agent_input,
-            dns_error: None,
             dns_override_add_open: false,
             auto_update_dialog: None,
             auto_update_enabled: false,
@@ -1021,10 +1173,8 @@ impl Myhomo {
             geo_url_dialog: None,
             geo_url_error: None,
             geo_interval_input,
-            geo_error: None,
             geo_updating: [false; 3],
             geosite_counts,
-            geo_interval_editing: false,
             geo_attempts: [0; 3],
             dns_cache_busy: false,
             fakeip_cache_busy: false,
@@ -1032,9 +1182,9 @@ impl Myhomo {
             backup_import_busy: false,
             confirm_restore: None,
             log_export_busy: false,
-            ports_dialog: None,
-            port_focus: false,
-            port_error: None,
+            setting_dialog: None,
+            setting_focus: false,
+            setting_error: None,
             import_open: false,
             import_focus: false,
             local_open: false,
@@ -2637,85 +2787,168 @@ impl Myhomo {
         ));
     }
 
-    fn reset_port_input(&mut self, field: PortField, window: &mut Window, cx: &mut Context<Self>) {
+    fn setting_input(&self, field: SettingField) -> Entity<InputState> {
         match field {
-            PortField::Mixed => {
-                let value = self.settings.mixed_port.to_string();
-                self.mixed_port_input
-                    .update(cx, |input, cx| input.set_value(value, window, cx));
-            }
-            PortField::Controller => {
-                let value = self.settings.controller_port.to_string();
-                self.controller_port_input
-                    .update(cx, |input, cx| input.set_value(value, window, cx));
-            }
-            PortField::Secret => {
-                let value = self.settings.secret.clone();
-                self.secret_input
-                    .update(cx, |input, cx| input.set_value(value, window, cx));
-            }
+            SettingField::MixedPort => self.mixed_port_input.clone(),
+            SettingField::ControllerPort => self.controller_port_input.clone(),
+            SettingField::Secret => self.secret_input.clone(),
+            SettingField::InterfaceName => self.interface_name_input.clone(),
+            SettingField::GeoInterval => self.geo_interval_input.clone(),
+            SettingField::ProxyBypass => self.bypass_input.clone(),
+            SettingField::Hosts => self.hosts_input.clone(),
+            SettingField::DnsHijack => self.tun_dns_hijack_input.clone(),
+            SettingField::TestUrl => self.test_url_input.clone(),
+            SettingField::DelayTimeout => self.test_timeout_input.clone(),
+            SettingField::UserAgent => self.user_agent_input.clone(),
+            SettingField::DnsOverride(key) => self.dns_override_input(key),
         }
     }
 
-    /// 打开单个端口/密钥字段的对话框：只重置并聚焦该字段的输入框。
-    pub(crate) fn open_port_dialog(
+    fn dns_override_input(&self, key: DnsOverrideKey) -> Entity<InputState> {
+        match key {
+            DnsOverrideKey::Nameserver => self.dns_nameserver_input.clone(),
+            DnsOverrideKey::Fallback => self.dns_fallback_input.clone(),
+            DnsOverrideKey::ProxyServerNameserver => self.dns_proxy_ns_input.clone(),
+            DnsOverrideKey::FakeIpRange => self.dns_fake_ip_range_input.clone(),
+            DnsOverrideKey::FakeIpRange6 => self.dns_fake_ip_range6_input.clone(),
+            DnsOverrideKey::FakeIpFilter => self.dns_fake_ip_filter_input.clone(),
+            DnsOverrideKey::DefaultNameserver => self.dns_default_nameserver_input.clone(),
+            DnsOverrideKey::NameserverPolicy => self.dns_nameserver_policy_input.clone(),
+            DnsOverrideKey::FakeIpTtl => self.dns_fake_ip_ttl_input.clone(),
+            DnsOverrideKey::CacheMaxSize => self.dns_cache_max_size_input.clone(),
+            DnsOverrideKey::Ipv6Timeout => self.dns_ipv6_timeout_input.clone(),
+            DnsOverrideKey::FallbackFilterGeoipCode => self.dns_geoip_code_input.clone(),
+            DnsOverrideKey::FallbackFilterGeosite => self.dns_fallback_geosite_input.clone(),
+            DnsOverrideKey::FallbackFilterIpcidr => self.dns_fallback_ipcidr_input.clone(),
+            DnsOverrideKey::FallbackFilterDomain => self.dns_fallback_domain_input.clone(),
+            _ => unreachable!("DNS 覆写开关与选项直接使用控件修改"),
+        }
+    }
+
+    pub(crate) fn dns_override_value(&self, key: DnsOverrideKey) -> String {
+        match key {
+            DnsOverrideKey::Nameserver => self.settings.dns_nameserver.clone(),
+            DnsOverrideKey::Fallback => self.settings.dns_fallback.clone(),
+            DnsOverrideKey::ProxyServerNameserver => {
+                self.settings.dns_proxy_server_nameserver.clone()
+            }
+            DnsOverrideKey::FakeIpRange => self.settings.dns_fake_ip_range.clone(),
+            DnsOverrideKey::FakeIpRange6 => self.settings.dns_fake_ip_range6.clone(),
+            DnsOverrideKey::FakeIpFilter => self.settings.dns_fake_ip_filter.clone(),
+            DnsOverrideKey::DefaultNameserver => self.settings.dns_default_nameserver.clone(),
+            DnsOverrideKey::NameserverPolicy => self.settings.dns_nameserver_policy.clone(),
+            DnsOverrideKey::FakeIpTtl => self.settings.dns_fake_ip_ttl.to_string(),
+            DnsOverrideKey::CacheMaxSize => self.settings.dns_cache_max_size.to_string(),
+            DnsOverrideKey::Ipv6Timeout => self.settings.dns_ipv6_timeout.to_string(),
+            DnsOverrideKey::FallbackFilterGeoipCode => {
+                self.settings.dns_fallback_filter_geoip_code.clone()
+            }
+            DnsOverrideKey::FallbackFilterGeosite => {
+                self.settings.dns_fallback_filter_geosite.clone()
+            }
+            DnsOverrideKey::FallbackFilterIpcidr => {
+                self.settings.dns_fallback_filter_ipcidr.clone()
+            }
+            DnsOverrideKey::FallbackFilterDomain => {
+                self.settings.dns_fallback_filter_domain.clone()
+            }
+            _ => unreachable!("DNS 覆写开关与选项不显示文本值"),
+        }
+    }
+
+    fn reset_setting_input(
         &mut self,
-        field: PortField,
+        field: SettingField,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.reset_port_input(field, window, cx);
-        self.ports_dialog = Some(field);
-        self.port_focus = true;
-        self.port_error = None;
+        let value = match field {
+            SettingField::MixedPort => self.settings.mixed_port.to_string(),
+            SettingField::ControllerPort => self.settings.controller_port.to_string(),
+            SettingField::Secret => self.settings.secret.clone(),
+            SettingField::InterfaceName => self.settings.interface_name.clone(),
+            SettingField::GeoInterval => self.settings.geo_data.interval_hours.to_string(),
+            SettingField::ProxyBypass => self.settings.system_proxy_bypass.clone(),
+            SettingField::Hosts => self.settings.hosts.clone(),
+            SettingField::DnsHijack => self.settings.tun_dns_hijack.clone(),
+            SettingField::TestUrl => self.settings.test_url.clone(),
+            SettingField::DelayTimeout => self.settings.delay_timeout_ms.to_string(),
+            SettingField::UserAgent => self.settings.user_agent.clone(),
+            SettingField::DnsOverride(key) => self.dns_override_value(key),
+        };
+        let input = self.setting_input(field);
+        input.update(cx, |input, cx| input.set_value(value, window, cx));
+    }
+
+    /// 打开单个设置字段的对话框：只重置并聚焦该字段的输入框。
+    pub(crate) fn open_setting_dialog(
+        &mut self,
+        field: SettingField,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reset_setting_input(field, window, cx);
+        self.setting_dialog = Some(field);
+        self.setting_focus = true;
+        self.setting_error = None;
         cx.notify();
     }
 
-    /// 关闭端口/密钥对话框，丢弃未保存的输入。
-    pub(crate) fn close_port_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(field) = self.ports_dialog.take() {
-            self.reset_port_input(field, window, cx);
+    /// 关闭设置字段对话框，丢弃未保存的输入。
+    pub(crate) fn close_setting_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(field) = self.setting_dialog.take() {
+            self.reset_setting_input(field, window, cx);
         }
-        self.port_error = None;
+        self.setting_error = None;
         cx.notify();
     }
 
-    fn show_port_error(&mut self, message: &str) {
-        self.port_error = Some(message.into());
-        self.show_snackbar(message);
-    }
-
-    pub(crate) fn apply_port(&mut self, cx: &mut Context<Self>) {
-        let Some(field) = self.ports_dialog else {
+    pub(crate) fn apply_setting_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(field) = self.setting_dialog else {
             return;
         };
+        match self.apply_setting_field(field, cx) {
+            Ok(()) => {
+                self.setting_dialog = None;
+                self.setting_error = None;
+            }
+            Err(message) => {
+                self.setting_error = Some(message.clone());
+                self.show_snackbar(message);
+            }
+        }
+        cx.notify();
+    }
+
+    /// 校验并保存对话框字段；失败返回给对话框顶部提示。
+    fn apply_setting_field(
+        &mut self,
+        field: SettingField,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         match field {
-            PortField::Mixed => {
+            SettingField::MixedPort => {
                 let raw = self.mixed_port_input.read(cx).value().as_ref().to_string();
-                let Some(m) = parse_port(&raw) else {
-                    self.show_port_error("端口必须是 1024–65535 之间的数字");
-                    return;
+                let Some(port) = parse_port(&raw) else {
+                    return Err("端口必须是 1024–65535 之间的数字".into());
                 };
-                if m == self.settings.controller_port {
-                    self.show_port_error("混合代理端口与外部控制端口不能相同");
-                    return;
+                if port == self.settings.controller_port {
+                    return Err("混合代理端口与外部控制端口不能相同".into());
                 }
-                let changed = self.settings.mixed_port != m;
-                self.settings.mixed_port = m;
-                self.ports_dialog = None;
-                self.port_error = None;
+                let changed = self.settings.mixed_port != port;
+                self.settings.mixed_port = port;
                 self.persist_settings();
                 if self.kernel_running {
                     let mut proxy_error = None;
                     if changed {
                         self.core.patch_config(
-                            serde_json::json!({ "mixed-port": m }),
+                            serde_json::json!({ "mixed-port": port }),
                             "更新混合端口失败",
                         );
                         if self.settings.system_proxy {
                             if let Err(e) = system_proxy::apply(
                                 true,
-                                m,
+                                port,
                                 &self.settings.system_proxy_bypass,
                             ) {
                                 proxy_error = Some(e);
@@ -2736,104 +2969,223 @@ impl Myhomo {
                 } else {
                     self.show_snackbar("混合代理端口已保存，启动内核后生效");
                 }
+                Ok(())
             }
-            PortField::Controller => {
+            SettingField::ControllerPort => {
                 let raw = self
                     .controller_port_input
                     .read(cx)
                     .value()
                     .as_ref()
                     .to_string();
-                let Some(c) = parse_port(&raw) else {
-                    self.show_port_error("端口必须是 1024–65535 之间的数字");
-                    return;
+                let Some(port) = parse_port(&raw) else {
+                    return Err("端口必须是 1024–65535 之间的数字".into());
                 };
-                if c == self.settings.mixed_port {
-                    self.show_port_error("混合代理端口与外部控制端口不能相同");
-                    return;
+                if port == self.settings.mixed_port {
+                    return Err("混合代理端口与外部控制端口不能相同".into());
                 }
-                self.settings.controller_port = c;
-                self.ports_dialog = None;
-                self.port_error = None;
+                self.settings.controller_port = port;
                 self.persist_settings();
                 self.show_snackbar(if self.kernel_running {
                     "外部控制端口已保存，重启内核后生效"
                 } else {
                     "外部控制端口已保存，启动内核后生效"
                 });
+                Ok(())
             }
-            PortField::Secret => {
+            SettingField::Secret => {
                 let secret = self.secret_input.read(cx).value().trim().to_string();
                 if secret.is_empty() || secret.chars().any(char::is_whitespace) {
-                    self.show_port_error("控制密钥不能为空且不能包含空白字符");
-                    return;
+                    return Err("控制密钥不能为空且不能包含空白字符".into());
                 }
                 self.settings.secret = secret;
-                self.ports_dialog = None;
-                self.port_error = None;
                 self.persist_settings();
                 self.show_snackbar(if self.kernel_running {
                     "控制密钥已保存，重启内核后生效"
                 } else {
                     "控制密钥已保存，启动内核后生效"
                 });
+                Ok(())
             }
+            SettingField::InterfaceName => {
+                let interface_name = self.interface_name_input.read(cx).value().trim().to_string();
+                if self.settings.interface_name_mode == InterfaceNameMode::Custom
+                    && interface_name.is_empty()
+                {
+                    return Err("自定义出站接口名不能为空".into());
+                }
+                self.settings.interface_name = interface_name;
+                self.reload_tun_setting();
+                self.show_snackbar("出站接口名已保存");
+                Ok(())
+            }
+            SettingField::GeoInterval => {
+                let raw = self.geo_interval_input.read(cx).value().trim().to_string();
+                match raw.parse::<u32>() {
+                    Ok(hours) if (1..=720).contains(&hours) => {
+                        self.settings.geo_data.interval_hours = hours;
+                        self.persist_settings();
+                        self.show_snackbar(format!("地理数据将每 {hours} 小时检查一次更新"));
+                        Ok(())
+                    }
+                    _ => Err("自动更新间隔必须是 1–720 之间的整数（小时）".into()),
+                }
+            }
+            SettingField::ProxyBypass => {
+                let raw = self.bypass_input.read(cx).value().trim().to_string();
+                let items = split_list(&raw);
+                if items.is_empty() {
+                    return Err("排除域名不能为空；可填写默认列表".into());
+                }
+                let normalized = items.join(";");
+                self.settings.system_proxy_bypass = normalized.clone();
+                self.persist_settings();
+                if self.settings.system_proxy {
+                    match system_proxy::apply(true, self.settings.mixed_port, &normalized) {
+                        Ok(()) => self.show_snackbar("系统代理排除域名已保存并应用"),
+                        Err(error) => {
+                            self.show_snackbar(format!("应用系统代理排除域名失败：{error}"))
+                        }
+                    }
+                } else {
+                    self.show_snackbar("系统代理排除域名已保存，开启系统代理时生效");
+                }
+                Ok(())
+            }
+            SettingField::Hosts => {
+                let hosts = self.hosts_input.read(cx).value().trim().to_string();
+                parse_hosts_entries(&hosts)?;
+                self.settings.hosts = hosts;
+                self.reload_kernel_setting();
+                self.show_snackbar("Hosts 覆写已保存");
+                Ok(())
+            }
+            SettingField::DnsHijack => {
+                let raw = self.tun_dns_hijack_input.read(cx).value().trim().to_string();
+                let hijack = split_list(&raw);
+                if hijack.is_empty() {
+                    return Err("DNS 劫持不能为空，例如 any:53".into());
+                }
+                self.settings.tun_dns_hijack = hijack.join(",");
+                self.reload_tun_setting();
+                self.show_snackbar("DNS 劫持已保存");
+                Ok(())
+            }
+            SettingField::TestUrl => {
+                let url = self.test_url_input.read(cx).value().trim().to_string();
+                let valid_url = reqwest::Url::parse(&url)
+                    .ok()
+                    .is_some_and(|url| matches!(url.scheme(), "http" | "https"));
+                if !valid_url {
+                    return Err("请输入有效的 http/https 测速链接".into());
+                }
+                self.settings.test_url = url;
+                self.persist_settings();
+                self.show_snackbar("测速链接已保存");
+                Ok(())
+            }
+            SettingField::DelayTimeout => {
+                let raw = self.test_timeout_input.read(cx).value().trim().to_string();
+                let Some(timeout) = parse_delay_timeout(&raw) else {
+                    return Err("超时必须是 500–60000 之间的整数（毫秒）".into());
+                };
+                self.settings.delay_timeout_ms = timeout;
+                self.persist_settings();
+                self.show_snackbar("延迟测试超时已保存");
+                Ok(())
+            }
+            SettingField::UserAgent => {
+                let user_agent = self.user_agent_input.read(cx).value().trim().to_string();
+                if self.settings.user_agent != user_agent {
+                    self.settings.user_agent = user_agent;
+                    self.reload_kernel_setting();
+                    self.show_snackbar("User-Agent 已保存");
+                }
+                Ok(())
+            }
+            SettingField::DnsOverride(key) => self.apply_dns_override_field(key, cx),
         }
     }
 
-    /// 进入测速设置编辑模式：把输入框重置为已保存的测速链接与超时。
-    pub(crate) fn begin_test_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let url = self.settings.test_url.clone();
-        let timeout = self.settings.delay_timeout_ms.to_string();
-        self.test_url_input
-            .update(cx, |input, cx| input.set_value(url, window, cx));
-        self.test_timeout_input
-            .update(cx, |input, cx| input.set_value(timeout, window, cx));
-        self.test_editing = true;
-        self.test_focus = true;
-        self.test_error = None;
-        cx.notify();
-    }
-
-    pub(crate) fn cancel_test_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let url = self.settings.test_url.clone();
-        let timeout = self.settings.delay_timeout_ms.to_string();
-        self.test_url_input
-            .update(cx, |input, cx| input.set_value(url, window, cx));
-        self.test_timeout_input
-            .update(cx, |input, cx| input.set_value(timeout, window, cx));
-        self.test_editing = false;
-        self.test_error = None;
-        cx.notify();
-    }
-
-    pub(crate) fn apply_test_settings(&mut self, cx: &mut Context<Self>) {
-        let url = self.test_url_input.read(cx).value().trim().to_string();
-        let timeout_raw = self
-            .test_timeout_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
-        let valid_url = reqwest::Url::parse(&url)
-            .ok()
-            .is_some_and(|url| matches!(url.scheme(), "http" | "https"));
-        if !valid_url {
-            self.test_error = Some("请输入有效的 http/https 测速链接".into());
-            self.show_snackbar("请输入有效的 http/https 测速链接");
-            return;
+    /// 校验并保存单个 DNS 覆写文本项；空值沿用订阅原值。
+    fn apply_dns_override_field(
+        &mut self,
+        key: DnsOverrideKey,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let input = self.dns_override_input(key);
+        let raw = input.read(cx).value().trim().to_string();
+        match key {
+            DnsOverrideKey::Nameserver => self.settings.dns_nameserver = raw,
+            DnsOverrideKey::Fallback => self.settings.dns_fallback = raw,
+            DnsOverrideKey::ProxyServerNameserver => {
+                self.settings.dns_proxy_server_nameserver = raw;
+            }
+            DnsOverrideKey::FakeIpRange => {
+                if !raw.is_empty() && !valid_cidr(&raw) {
+                    return Err("Fake-IP 范围不是有效的 CIDR，例如 198.18.0.1/16".into());
+                }
+                self.settings.dns_fake_ip_range = raw;
+            }
+            DnsOverrideKey::FakeIpRange6 => {
+                if !raw.is_empty() && !valid_cidr(&raw) {
+                    return Err(
+                        "Fake-IP IPv6 范围不是有效的 CIDR，例如 fdfe:dcba:9876::1/64".into(),
+                    );
+                }
+                self.settings.dns_fake_ip_range6 = raw;
+            }
+            DnsOverrideKey::FakeIpFilter => self.settings.dns_fake_ip_filter = raw,
+            DnsOverrideKey::DefaultNameserver => self.settings.dns_default_nameserver = raw,
+            DnsOverrideKey::NameserverPolicy => {
+                parse_policy_entries(&raw)
+                    .map_err(|error| format!("nameserver-policy 格式错误：{error}"))?;
+                self.settings.dns_nameserver_policy = raw;
+            }
+            DnsOverrideKey::FakeIpTtl => {
+                let value = raw
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|value| *value <= 86_400)
+                    .ok_or_else(|| "Fake-IP TTL 必须是 0–86400 之间的整数（秒）".to_string())?;
+                self.settings.dns_fake_ip_ttl = value;
+            }
+            DnsOverrideKey::CacheMaxSize => {
+                let value = raw
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|value| (1..=1_000_000).contains(value))
+                    .ok_or_else(|| "DNS 缓存上限必须是 1–1000000 之间的整数".to_string())?;
+                self.settings.dns_cache_max_size = value;
+            }
+            DnsOverrideKey::Ipv6Timeout => {
+                let value = raw
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|value| (1..=60_000).contains(value))
+                    .ok_or_else(|| "IPv6 DNS 超时必须是 1–60000 之间的整数".to_string())?;
+                self.settings.dns_ipv6_timeout = value;
+            }
+            DnsOverrideKey::FallbackFilterGeoipCode => {
+                self.settings.dns_fallback_filter_geoip_code = raw;
+            }
+            DnsOverrideKey::FallbackFilterGeosite => {
+                self.settings.dns_fallback_filter_geosite = raw;
+            }
+            DnsOverrideKey::FallbackFilterIpcidr => {
+                if let Some(bad) = split_list(&raw).iter().find(|item| !valid_cidr(item)) {
+                    return Err(format!("fallback-filter.ipcidr 不是有效的 CIDR：{bad}"));
+                }
+                self.settings.dns_fallback_filter_ipcidr = raw;
+            }
+            DnsOverrideKey::FallbackFilterDomain => {
+                self.settings.dns_fallback_filter_domain = raw;
+            }
+            _ => return Err("该项应直接使用开关或选项修改".into()),
         }
-        let Some(timeout) = parse_delay_timeout(&timeout_raw) else {
-            self.test_error = Some("超时必须是 500–60000 之间的整数（毫秒）".into());
-            self.show_snackbar("超时必须是 500–60000 之间的整数（毫秒）");
-            return;
-        };
-        self.settings.test_url = url;
-        self.settings.delay_timeout_ms = timeout;
-        self.test_editing = false;
-        self.test_error = None;
-        self.persist_settings();
-        self.show_snackbar("测速设置已保存");
+        self.reload_kernel_setting();
+        self.show_snackbar("DNS 覆写已保存");
+        Ok(())
     }
 
     /// 保存并在线 patch 运行中的内核；未运行时下次启动生效。
@@ -3032,30 +3384,6 @@ impl Myhomo {
         cx.notify();
     }
 
-    pub(crate) fn save_proxy_bypass(&mut self, cx: &mut Context<Self>) {
-        let raw = self.bypass_input.read(cx).value().trim().to_string();
-        let items = split_list(&raw);
-        if items.is_empty() {
-            self.bypass_error = Some("排除域名不能为空；可填写默认列表".into());
-            self.show_snackbar("排除域名不能为空");
-            cx.notify();
-            return;
-        }
-        let normalized = items.join(";");
-        self.settings.system_proxy_bypass = normalized.clone();
-        self.bypass_error = None;
-        self.persist_settings();
-        if self.settings.system_proxy {
-            match system_proxy::apply(true, self.settings.mixed_port, &normalized) {
-                Ok(()) => self.show_snackbar("系统代理排除域名已保存并应用"),
-                Err(error) => self.show_snackbar(format!("应用系统代理排除域名失败：{error}")),
-            }
-        } else {
-            self.show_snackbar("系统代理排除域名已保存，开启系统代理时生效");
-        }
-        cx.notify();
-    }
-
     pub(crate) fn set_tun_strict_route(&mut self, on: bool) {
         if self.settings.tun_strict_route == on {
             return;
@@ -3136,35 +3464,6 @@ impl Myhomo {
         cx.notify();
     }
 
-    pub(crate) fn save_dns_hijack(&mut self, cx: &mut Context<Self>) {
-        let hijack_raw = self.tun_dns_hijack_input.read(cx).value().trim().to_string();
-        let hijack = split_list(&hijack_raw);
-        if hijack.is_empty() {
-            self.tun_error = Some("DNS 劫持不能为空，例如 any:53".into());
-            self.show_snackbar("DNS 劫持不能为空，例如 any:53");
-            cx.notify();
-            return;
-        }
-        self.settings.tun_dns_hijack = hijack.join(",");
-        self.tun_error = None;
-        self.reload_tun_setting();
-        cx.notify();
-    }
-
-    pub(crate) fn save_interface_name(&mut self, cx: &mut Context<Self>) {
-        let interface_name = self.interface_name_input.read(cx).value().trim().to_string();
-        if self.settings.interface_name_mode == InterfaceNameMode::Custom && interface_name.is_empty() {
-            self.tun_error = Some("自定义出站接口名不能为空".into());
-            self.show_snackbar("自定义出站接口名不能为空");
-            cx.notify();
-            return;
-        }
-        self.settings.interface_name = interface_name;
-        self.tun_error = None;
-        self.reload_tun_setting();
-        cx.notify();
-    }
-
     pub(crate) fn open_dns_override_add(&mut self, cx: &mut Context<Self>) {
         if self.dns_override_add_open {
             return;
@@ -3185,7 +3484,6 @@ impl Myhomo {
         }
         reset_dns_setting(&mut self.settings, key);
         self.sync_setting_inputs(window, cx);
-        self.dns_error = None;
         self.reload_kernel_setting();
         cx.notify();
     }
@@ -3202,7 +3500,6 @@ impl Myhomo {
         }
         reset_dns_setting(&mut self.settings, key);
         self.sync_setting_inputs(window, cx);
-        self.dns_error = None;
         self.reload_kernel_setting();
         cx.notify();
     }
@@ -3215,36 +3512,12 @@ impl Myhomo {
         self.reload_kernel_setting();
     }
 
-    pub(crate) fn save_hosts(&mut self, cx: &mut Context<Self>) {
-        let hosts = self.hosts_input.read(cx).value().trim().to_string();
-        if let Err(error) = parse_hosts_entries(&hosts) {
-            self.hosts_error = Some(error.clone());
-            self.show_snackbar(error);
-            cx.notify();
-            return;
-        }
-        self.settings.hosts = hosts;
-        self.hosts_error = None;
-        self.reload_kernel_setting();
-        cx.notify();
-    }
-
     pub(crate) fn set_append_system_dns(&mut self, on: bool) {
         if self.settings.append_system_dns == on {
             return;
         }
         self.settings.append_system_dns = on;
         self.reload_kernel_setting();
-    }
-
-    pub(crate) fn save_user_agent(&mut self, cx: &mut Context<Self>) {
-        let user_agent = self.user_agent_input.read(cx).value().trim().to_string();
-        if self.settings.user_agent == user_agent {
-            return;
-        }
-        self.settings.user_agent = user_agent;
-        self.reload_kernel_setting();
-        cx.notify();
     }
 
     pub(crate) fn begin_hotkey_capture(
@@ -3373,114 +3646,6 @@ impl Myhomo {
         cx.notify();
     }
 
-    pub(crate) fn apply_dns_override(&mut self, cx: &mut Context<Self>) {
-        let nameserver = self.dns_nameserver_input.read(cx).value().trim().to_string();
-        let fallback = self.dns_fallback_input.read(cx).value().trim().to_string();
-        let proxy_ns = self.dns_proxy_ns_input.read(cx).value().trim().to_string();
-        let fake_range = self
-            .dns_fake_ip_range_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
-        let fake_filter = self
-            .dns_fake_ip_filter_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
-        let default_nameserver = self
-            .dns_default_nameserver_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
-        let nameserver_policy = self
-            .dns_nameserver_policy_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
-        let fake_range6 = self
-            .dns_fake_ip_range6_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
-        let fake_ttl_raw = self.dns_fake_ip_ttl_input.read(cx).value().trim().to_string();
-        let cache_max_raw = self
-            .dns_cache_max_size_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
-        let ipv6_timeout_raw = self
-            .dns_ipv6_timeout_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
-        let geoip_code = self.dns_geoip_code_input.read(cx).value().trim().to_string();
-        let geosite = self.dns_fallback_geosite_input.read(cx).value().trim().to_string();
-        let ipcidr = self.dns_fallback_ipcidr_input.read(cx).value().trim().to_string();
-        let domain = self.dns_fallback_domain_input.read(cx).value().trim().to_string();
-        let mut failure: Option<String> = None;
-        if !fake_range.is_empty() && !valid_cidr(&fake_range) {
-            failure = Some("Fake-IP 范围不是有效的 CIDR，例如 198.18.0.1/16".into());
-        } else if !fake_range6.is_empty() && !valid_cidr(&fake_range6) {
-            failure = Some("Fake-IP IPv6 范围不是有效的 CIDR，例如 fdfe:dcba:9876::1/64".into());
-        } else if let Err(error) = parse_policy_entries(&nameserver_policy) {
-            failure = Some(format!("nameserver-policy 格式错误：{error}"));
-        } else if !ipcidr.is_empty()
-            && let Some(bad) = split_list(&ipcidr).iter().find(|item| !valid_cidr(item))
-        {
-            failure = Some(format!("fallback-filter.ipcidr 不是有效的 CIDR：{bad}"));
-        }
-        let fake_ttl = fake_ttl_raw
-            .parse::<u32>()
-            .ok()
-            .filter(|value| *value <= 86_400);
-        let cache_max = cache_max_raw
-            .parse::<u32>()
-            .ok()
-            .filter(|value| (1..=1_000_000).contains(value));
-        let ipv6_timeout = ipv6_timeout_raw
-            .parse::<u32>()
-            .ok()
-            .filter(|value| (1..=60_000).contains(value));
-        if failure.is_none() && fake_ttl.is_none() {
-            failure = Some("Fake-IP TTL 必须是 0–86400 之间的整数（秒）".into());
-        } else if failure.is_none() && cache_max.is_none() {
-            failure = Some("DNS 缓存上限必须是 1–1000000 之间的整数".into());
-        } else if failure.is_none() && ipv6_timeout.is_none() {
-            failure = Some("IPv6 DNS 超时必须是 1–60000 之间的整数".into());
-        }
-        if let Some(message) = failure {
-            self.dns_error = Some(message.clone());
-            self.show_snackbar(message);
-            cx.notify();
-            return;
-        }
-        self.settings.dns_nameserver = nameserver;
-        self.settings.dns_fallback = fallback;
-        self.settings.dns_proxy_server_nameserver = proxy_ns;
-        self.settings.dns_fake_ip_range = fake_range;
-        self.settings.dns_fake_ip_filter = fake_filter;
-        self.settings.dns_default_nameserver = default_nameserver;
-        self.settings.dns_nameserver_policy = nameserver_policy;
-        self.settings.dns_fake_ip_range6 = fake_range6;
-        self.settings.dns_fake_ip_ttl = fake_ttl.unwrap_or(1);
-        self.settings.dns_cache_max_size = cache_max.unwrap_or(4096);
-        self.settings.dns_ipv6_timeout = ipv6_timeout.unwrap_or(100);
-        self.settings.dns_fallback_filter_geoip_code = geoip_code;
-        self.settings.dns_fallback_filter_geosite = geosite;
-        self.settings.dns_fallback_filter_ipcidr = ipcidr;
-        self.settings.dns_fallback_filter_domain = domain;
-        self.dns_error = None;
-        self.reload_kernel_setting();
-        cx.notify();
-    }
-
     /// 把各输入框重置为已保存的设置（恢复备份后调用）。
     pub(crate) fn sync_setting_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let values = [
@@ -3601,13 +3766,9 @@ impl Myhomo {
         self.runtime_editor.update(cx, |state, cx| {
             state.set_soft_wrap(self.settings.editor_line_wrap, window, cx)
         });
-        self.ports_dialog = None;
-        self.test_editing = false;
-        self.port_error = None;
-        self.test_error = None;
-        self.bypass_error = None;
+        self.setting_dialog = None;
+        self.setting_error = None;
         self.tun_error = None;
-        self.dns_error = None;
     }
 
     /// 切换外部控制：关闭时内核改用随机内部端点，运行中修改需重启内核生效。
@@ -4049,7 +4210,6 @@ impl Myhomo {
         }
         let previous_system_proxy = self.settings.system_proxy;
         self.settings = backup.settings.clone();
-        self.dns_error = None;
         self.profiles = backup.profiles.clone();
         if self
             .settings
@@ -4415,37 +4575,6 @@ impl Myhomo {
             input.set_value(kind.default_url(), window, cx);
         });
         self.geo_url_error = None;
-        cx.notify();
-    }
-
-    pub(crate) fn begin_geo_interval_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let hours = self.settings.geo_data.interval_hours.to_string();
-        self.geo_interval_input.update(cx, |input, cx| {
-            input.set_value(hours, window, cx);
-        });
-        self.geo_interval_editing = true;
-        self.geo_error = None;
-        cx.notify();
-    }
-
-    pub(crate) fn cancel_geo_interval_edit(&mut self, cx: &mut Context<Self>) {
-        self.geo_interval_editing = false;
-        self.geo_error = None;
-        cx.notify();
-    }
-
-    pub(crate) fn save_geo_interval(&mut self, cx: &mut Context<Self>) {
-        let raw = self.geo_interval_input.read(cx).value().trim().to_string();
-        match raw.parse::<u32>() {
-            Ok(hours) if (1..=720).contains(&hours) => {
-                self.settings.geo_data.interval_hours = hours;
-                self.geo_interval_editing = false;
-                self.geo_error = None;
-                self.persist_settings();
-                self.show_snackbar(format!("地理数据将每 {hours} 小时检查一次更新"));
-            }
-            _ => self.geo_error = Some("自动更新间隔必须是 1–720 之间的整数（小时）".into()),
-        }
         cx.notify();
     }
 
@@ -5694,8 +5823,8 @@ impl Myhomo {
                         this.auto_update_error = None;
                         this.geo_url_dialog = None;
                         this.geo_url_error = None;
-                        this.ports_dialog = None;
-                        this.port_error = None;
+                        this.setting_dialog = None;
+                        this.setting_error = None;
                         this.confirm_restore = None;
                         this.confirm_clear_usage = false;
                         this.usage_selected = None;
@@ -6017,63 +6146,30 @@ impl Myhomo {
                     ),
             )
             .into_any_element()
-        } else if let Some(field) = self.ports_dialog {
-            let (headline, dialog_icon, field_element) = match field {
-                PortField::Mixed => (
-                    "混合代理端口",
-                    "swap_horiz",
-                    input_context_menu(
-                        "input-menu-mixed-port",
-                        self.mixed_port_input.clone(),
-                        TextField::new("mixed-port-dialog", &self.mixed_port_input)
-                            .variant(TextFieldVariant::Outlined)
-                            .density(TextFieldDensity::Compact)
-                            .label("混合代理端口")
-                            .input_type(TextFieldInputType::Number)
-                            .placeholder("1–65535")
-                            .supporting_text("HTTP / SOCKS 共用；运行中保存立即生效。")
-                            .w_full(),
-                    )
-                    .into_any_element(),
-                ),
-                PortField::Controller => (
-                    "外部控制端口",
-                    "settings_ethernet",
-                    input_context_menu(
-                        "input-menu-controller-port",
-                        self.controller_port_input.clone(),
-                        TextField::new("controller-port-dialog", &self.controller_port_input)
-                            .variant(TextFieldVariant::Outlined)
-                            .density(TextFieldDensity::Compact)
-                            .label("外部控制端口")
-                            .input_type(TextFieldInputType::Number)
-                            .placeholder("1–65535")
-                            .supporting_text("仅监听 127.0.0.1；重启内核后生效。")
-                            .w_full(),
-                    )
-                    .into_any_element(),
-                ),
-                PortField::Secret => (
-                    "控制密钥",
-                    "key",
-                    input_context_menu(
-                        "input-menu-secret",
-                        self.secret_input.clone(),
-                        TextField::new("controller-secret-dialog", &self.secret_input)
-                            .variant(TextFieldVariant::Outlined)
-                            .density(TextFieldDensity::Compact)
-                            .label("控制密钥")
-                            .placeholder("控制接口密钥")
-                            .supporting_text("本机控制接口的 Bearer 密钥；重启内核后生效。")
-                            .w_full(),
-                    )
-                    .into_any_element(),
-                ),
-            };
+        } else if let Some(field) = self.setting_dialog {
+            let input = self.setting_input(field);
+            let mut text_field = TextField::new(field.input_id(), &input)
+                .variant(TextFieldVariant::Outlined)
+                .density(TextFieldDensity::Compact)
+                .label(field.title())
+                .supporting_text(field.dialog_supporting())
+                .w_full();
+            if let Some(placeholder) = field.placeholder() {
+                text_field = text_field.placeholder(placeholder);
+            }
+            if let Some(input_type) = field.input_type() {
+                text_field = text_field.input_type(input_type);
+            }
+            let field_element = input_context_menu(
+                field.context_menu_id(),
+                input,
+                text_field,
+            )
+            .into_any_element();
             framed(
-                MaterialDialog::new("ports-dialog")
-                    .icon(icon(dialog_icon, 24., ColorRole::PRIMARY))
-                    .headline(headline)
+                MaterialDialog::new("setting-dialog")
+                    .icon(icon(field.icon_name(), 24., ColorRole::PRIMARY))
+                    .headline(field.title())
                     .width(480.)
                     .content(
                         div()
@@ -6082,9 +6178,9 @@ impl Myhomo {
                             .flex()
                             .flex_col()
                             .gap(rem(12.))
-                            .when_some(self.port_error.clone(), |d, error| {
+                            .when_some(self.setting_error.clone(), |d, error| {
                                 d.child(notice_banner(
-                                    "ports-dialog-error",
+                                    "setting-dialog-error",
                                     NoticeKind::Danger,
                                     error,
                                 ))
@@ -6092,19 +6188,18 @@ impl Myhomo {
                             .child(field_element),
                     )
                     .action(
-                        material_button("ports-cancel", ButtonVariant::Text)
+                        material_button("setting-cancel", ButtonVariant::Text)
                             .label("取消")
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.close_port_dialog(window, cx);
+                                this.close_setting_dialog(window, cx);
                             })),
                     )
                     .action(
-                        material_button("ports-save", ButtonVariant::Filled)
+                        material_button("setting-save", ButtonVariant::Filled)
                             .icon(icon("check", 18., ColorRole::ON_PRIMARY))
                             .label("保存")
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.apply_port(cx);
-                                cx.notify();
+                                this.apply_setting_dialog(cx);
                             })),
                     ),
             )
@@ -6399,23 +6494,14 @@ impl Render for Myhomo {
                 input.update(cx, |state, cx| state.focus(window, cx));
             });
         }
-        if self.port_focus {
-            self.port_focus = false;
-            let input = match self.ports_dialog {
-                Some(PortField::Controller) => self.controller_port_input.clone(),
-                Some(PortField::Secret) => self.secret_input.clone(),
-                _ => self.mixed_port_input.clone(),
-            };
-            window.on_next_frame(move |window, cx| {
-                input.update(cx, |state, cx| state.focus(window, cx));
-            });
-        }
-        if self.test_focus {
-            self.test_focus = false;
-            let input = self.test_url_input.clone();
-            window.on_next_frame(move |window, cx| {
-                input.update(cx, |state, cx| state.focus(window, cx));
-            });
+        if self.setting_focus {
+            self.setting_focus = false;
+            if let Some(field) = self.setting_dialog {
+                let input = self.setting_input(field);
+                window.on_next_frame(move |window, cx| {
+                    input.update(cx, |state, cx| state.focus(window, cx));
+                });
+            }
         }
         let page = self.render_current_page(cx);
         let content_height = window_content_height(window);

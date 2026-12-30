@@ -3,13 +3,16 @@ use gpui_kit_material::prelude::*;
 
 use crate::app::{
     APPEARANCES, DNS_CACHE_ALGORITHMS, DNS_FILTER_MODES, DNS_MODES, INTERFACE_NAME_MODES,
-    LOG_LEVELS, Myhomo, PROCESS_MATCH_MODES, PortField, SettingsPane, TUN_CONGESTION_CONTROLLERS,
-    UpdateState,
+    LOG_LEVELS, Myhomo, PROCESS_MATCH_MODES, SettingField, SettingsPane,
+    TUN_CONGESTION_CONTROLLERS, UpdateState,
 };
 use crate::backend::build_info::{
     EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION, kernel_platform_label,
 };
-use crate::backend::config::{DnsOverrideKey, EDITOR_FONT_SIZES, LinuxDisplayBackend};
+use crate::backend::config::{
+    DnsOverrideKey, EDITOR_FONT_SIZES, LinuxDisplayBackend, parse_hosts_entries,
+    parse_policy_entries, split_list,
+};
 use crate::backend::geo::{GeoFileStatus, GeoKind};
 use crate::backend::helper;
 use crate::backend::hotkeys;
@@ -38,19 +41,18 @@ fn dns_override_remove_button(key: DnsOverrideKey, cx: &mut Context<Myhomo>) -> 
         format!("移除{}", key.label()),
     )
     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+        cx.stop_propagation();
         this.remove_dns_override_key(key, window, cx);
     }))
     .into_any_element()
 }
 
-/// 端口与密钥设置行：整行可点击，点击打开对应字段的编辑对话框。`place`
+/// 可整行点击的设置项：点击打开对应字段的编辑对话框。`place`
 /// 是它在分组中的位置，让 hover 背景沿用分组的圆角。
-fn ports_click_row(
+fn setting_click_row(
     place: (usize, usize),
     row_id: &'static str,
-    field: PortField,
-    icon_name: &'static str,
-    title: &'static str,
+    field: SettingField,
     supporting: String,
     trailing: AnyElement,
     cx: &mut Context<Myhomo>,
@@ -60,22 +62,87 @@ fn ports_click_row(
         .id(row_id)
         .cursor_pointer()
         .role(Role::Button)
-        .aria_label(title.to_string())
+        .aria_label(field.title().to_string())
         .rounded_tl(rem(top))
         .rounded_tr(rem(top))
         .rounded_bl(rem(bottom))
         .rounded_br(rem(bottom))
         .hover(|style| style.bg(color(ColorRole::SURFACE_CONTAINER_HIGHEST)))
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            this.open_port_dialog(field, window, cx);
+            this.open_setting_dialog(field, window, cx);
         }))
         .child(setting_row(
-            icon_name,
-            title,
+            field.icon_name(),
+            field.title(),
             Some(supporting.into()),
             Some(trailing),
         ))
         .into_any_element()
+}
+
+/// 行尾值单行省略的近似阈值：ASCII 按 1 列、非 ASCII 按 2 列估算。
+const SETTING_VALUE_MAX_COLUMNS: usize = 32;
+
+fn setting_value_columns(content: &str) -> usize {
+    content
+        .chars()
+        .map(|c| if c.is_ascii() { 1 } else { 2 })
+        .sum()
+}
+
+/// 可点击设置行尾的只读标量值；过长时单行省略，悬停显示完整值。
+fn setting_value(id: impl Into<ElementId>, content: impl Into<SharedString>) -> AnyElement {
+    let content = content.into();
+    let value = mono(content.clone())
+        .flex_none()
+        .max_w(rem(260.))
+        .overflow_hidden()
+        .text_ellipsis()
+        .text_color(color(ColorRole::ON_SURFACE_VARIANT));
+    if setting_value_columns(&content) > SETTING_VALUE_MAX_COLUMNS {
+        MaterialTooltip::plain(id, content)
+            .trigger(value)
+            .into_any_element()
+    } else {
+        value.into_any_element()
+    }
+}
+
+/// 列表类设置项的行尾摘要：多项显示「首项 等 N 项」，悬停显示完整值，
+/// 保证数量后缀不会被首项的长文本挤掉。
+fn setting_list_summary(
+    id: impl Into<ElementId>,
+    full: impl Into<SharedString>,
+    first: Option<String>,
+    count: usize,
+) -> AnyElement {
+    match count {
+        0 => setting_value(id, "未设置"),
+        1 => setting_value(id, first.unwrap_or_default()),
+        count => {
+            let full = full.into();
+            MaterialTooltip::plain(id, full)
+                .trigger(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(rem(4.))
+                        .flex_none()
+                        .max_w(rem(300.))
+                        .overflow_hidden()
+                        .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                        .child(
+                            mono(first.unwrap_or_default())
+                                .flex_shrink_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis(),
+                        )
+                        .child(mono(format!("等 {count} 项")).flex_none()),
+                )
+                .into_any_element()
+        }
+    }
 }
 
 
@@ -427,12 +494,10 @@ impl Myhomo {
             }
         };
         let ports = group(vec![
-            ports_click_row(
+            setting_click_row(
                 (0, 4),
                 "mixed-port-row",
-                PortField::Mixed,
-                "swap_horiz",
-                "混合代理端口",
+                SettingField::MixedPort,
                 "HTTP / SOCKS".into(),
                 port_value(self.settings.mixed_port.to_string()),
                 cx,
@@ -455,22 +520,18 @@ impl Myhomo {
                         .into_any_element(),
                 ),
             ),
-            ports_click_row(
+            setting_click_row(
                 (2, 4),
                 "controller-port-row",
-                PortField::Controller,
-                "settings_ethernet",
-                "外部控制端口",
+                SettingField::ControllerPort,
                 "仅监听 127.0.0.1".into(),
                 port_value(self.settings.controller_port.to_string()),
                 cx,
             ),
-            ports_click_row(
+            setting_click_row(
                 (3, 4),
                 "controller-secret-row",
-                PortField::Secret,
-                "key",
-                "控制密钥",
+                SettingField::Secret,
                 "本机控制接口的 Bearer 密钥".into(),
                 port_value(secret_text),
                 cx,
@@ -592,16 +653,6 @@ impl Myhomo {
                 Some(process_match.into_any_element()),
             ),
         ]);
-        let interface_name_field = input_context_menu(
-            "input-menu-interface-name",
-            self.interface_name_input.clone(),
-            TextField::new("interface-name", &self.interface_name_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("出站接口名")
-                .supporting_text("出站接口模式选择「自定义」时生效")
-                .w_full(),
-        );
         let interface_mode_select =
             ConnectedButtonGroup::new("interface-mode-select", "出站接口模式")
                 .options(
@@ -619,43 +670,27 @@ impl Myhomo {
                     }
                     cx.notify();
                 }));
-        let mut outbound_section = section("出站接口").child(group(vec![
+        let interface_name_value = if self.settings.interface_name.trim().is_empty() {
+            "未设置".to_string()
+        } else {
+            self.settings.interface_name.clone()
+        };
+        let outbound_section = section("出站接口").child(group(vec![
             setting_row(
                 "settings_ethernet",
                 "出站接口模式",
                 None,
                 Some(interface_mode_select.into_any_element()),
             ),
-            setting_row_stacked(
-                "tune",
-                "出站接口名",
-                None,
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(rem(12.))
-                    .w_full()
-                    .child(interface_name_field)
-                    .child(
-                        div().flex().justify_end().child(
-                            material_button("save-interface-name", ButtonVariant::Filled)
-                                .button_size(ButtonSize::Small)
-                                .icon(icon("save", 18., ColorRole::ON_PRIMARY))
-                                .label("保存")
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.save_interface_name(cx);
-                                })),
-                        ),
-                    ),
+            setting_click_row(
+                (1, 2),
+                "interface-name-row",
+                SettingField::InterfaceName,
+                "出站接口模式选择「自定义」时生效".into(),
+                setting_value("interface-name-row-tip", interface_name_value),
+                cx,
             ),
         ]));
-        if let Some(error) = &self.tun_error {
-            outbound_section = outbound_section.child(notice_banner(
-                "settings-tun-error",
-                NoticeKind::Danger,
-                error.clone(),
-            ));
-        }
         let mut geo_rows: Vec<AnyElement> = GeoKind::ALL
             .iter()
             .map(|kind| self.geo_file_row(*kind, cx))
@@ -674,93 +709,21 @@ impl Myhomo {
                     .into_any_element(),
             ),
         ));
-        let interval_row: AnyElement = if self.geo_interval_editing {
-            let geo_interval_field = input_context_menu(
-                "input-menu-geo-interval",
-                self.geo_interval_input.clone(),
-                TextField::new("geo-interval", &self.geo_interval_input)
-                    .variant(TextFieldVariant::Outlined)
-                    .density(TextFieldDensity::Compact)
-                    .input_type(TextFieldInputType::Number)
-                    .placeholder("24")
-                    .w(rem(90.)),
-            );
-            setting_row_stacked(
-                "schedule",
-                "自动更新间隔",
-                Some("每隔多少小时检查一次到期的地理数据文件".into()),
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(rem(8.))
-                    .child(geo_interval_field)
-                    .child(text(
-                        TypeRole::BodyMedium,
-                        ColorRole::ON_SURFACE_VARIANT,
-                        "小时",
-                    ))
-                    .child(div().flex_1())
-                    .child(
-                        material_button("cancel-geo-interval", ButtonVariant::Text)
-                            .button_size(ButtonSize::Small)
-                            .label("取消")
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.cancel_geo_interval_edit(cx);
-                            })),
-                    )
-                    .child(
-                        material_button("save-geo-interval", ButtonVariant::Filled)
-                            .button_size(ButtonSize::Small)
-                            .icon(icon("check", 18., ColorRole::ON_PRIMARY))
-                            .label("保存")
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.save_geo_interval(cx);
-                            })),
-                    ),
-            )
-        } else {
-            let hours = self.settings.geo_data.interval_hours;
-            setting_row(
-                "schedule",
-                "自动更新间隔",
-                Some(format!("每隔多少小时检查一次到期的地理数据文件").into()),
-                Some(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(rem(4.))
-                        .child(
-                            mono(format!("{hours} 小时"))
-                                .flex_none()
-                                .text_color(color(ColorRole::ON_SURFACE_VARIANT)),
-                        )
-                        .child(
-                            IconButton::new(
-                                "edit-geo-interval",
-                                symbol("edit", false),
-                                "编辑自动更新间隔",
-                            )
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.begin_geo_interval_edit(window, cx);
-                            })),
-                        )
-                        .into_any_element(),
-                ),
-            )
-        };
-        geo_rows.push(interval_row);
-        let mut geo_section = section("地理数据")
+        let hours = self.settings.geo_data.interval_hours;
+        let interval_place = (geo_rows.len(), geo_rows.len() + 1);
+        geo_rows.push(setting_click_row(
+            interval_place,
+            "geo-interval-row",
+            SettingField::GeoInterval,
+            "每隔多少小时检查一次到期的地理数据文件".into(),
+            setting_value("geo-interval-row-tip", format!("{hours} 小时")),
+            cx,
+        ));
+        let geo_section = section("地理数据")
             .child(group(geo_rows))
             .child(footnote(
                 "文件保存在数据目录根部（geoip.dat、GeoSite.dat、geoip.metadb），内核启动时加载；更新成功后若内核运行中会自动重载。",
             ));
-        if let Some(error) = &self.geo_error {
-            geo_section = geo_section.child(notice_banner(
-                "settings-geo-error",
-                NoticeKind::Danger,
-                error.clone(),
-            ));
-        }
         vec![
             status_section.into_any_element(),
             ports_section.into_any_element(),
@@ -773,17 +736,11 @@ impl Myhomo {
 
     fn pane_system(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let port = self.settings.mixed_port;
-        let bypass_field = input_context_menu(
-            "input-menu-proxy-bypass",
-            self.bypass_input.clone(),
-            TextField::new("proxy-bypass", &self.bypass_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("排除域名")
-                .error(self.bypass_error.is_some())
-                .w_full(),
-        );
-        let mut proxy_section = section("系统代理")
+        let bypass_raw = self.settings.system_proxy_bypass.clone();
+        let bypass_items = split_list(&bypass_raw);
+        let bypass_first = bypass_items.first().cloned();
+        let bypass_count = bypass_items.len();
+        let proxy_section = section("系统代理")
             .child(group(vec![
                 setting_row(
                     "public",
@@ -800,35 +757,21 @@ impl Myhomo {
                             .into_any_element(),
                     ),
                 ),
-                setting_row_stacked(
-                    "block",
-                    "排除域名",
-                    None,
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(rem(8.))
-                        .w_full()
-                        .child(div().flex_1().min_w_0().child(bypass_field))
-                        .child(
-                            material_button("save-proxy-bypass", ButtonVariant::Tonal)
-                                .button_size(ButtonSize::Small)
-                                .icon(icon("save", 18., ColorRole::PRIMARY))
-                                .label("保存")
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.save_proxy_bypass(cx);
-                                })),
-                        ),
+                setting_click_row(
+                    (1, 2),
+                    "proxy-bypass-row",
+                    SettingField::ProxyBypass,
+                    "分号分隔，保存后应用到系统代理".into(),
+                    setting_list_summary(
+                        "proxy-bypass-row-tip",
+                        bypass_raw,
+                        bypass_first,
+                        bypass_count,
+                    ),
+                    cx,
                 ),
             ]))
             .child(footnote("仅影响遵循系统代理的应用；退出时自动关闭。"));
-        if let Some(error) = &self.bypass_error {
-            proxy_section = proxy_section.child(notice_banner(
-                "proxy-bypass-error",
-                NoticeKind::Danger,
-                error.clone(),
-            ));
-        }
 
         let helper_ready = self.helper_ready;
         let helper_outdated = self.helper_outdated;
@@ -1141,155 +1084,40 @@ impl Myhomo {
     }
 
     fn pane_network(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let test_section = if self.test_editing {
-            let url_field = input_context_menu(
-                "input-menu-test-url",
-                self.test_url_input.clone(),
-                TextField::new("test-url", &self.test_url_input)
-                    .variant(TextFieldVariant::Outlined)
-                    .density(TextFieldDensity::Compact)
-                    .placeholder("https://www.gstatic.com/generate_204")
-                    .w(rem(260.)),
-            )
-            .into_any_element();
-            let timeout_field = input_context_menu(
-                "input-menu-test-timeout",
-                self.test_timeout_input.clone(),
-                TextField::new("test-timeout", &self.test_timeout_input)
-                    .variant(TextFieldVariant::Outlined)
-                    .density(TextFieldDensity::Compact)
-                    .input_type(TextFieldInputType::Number)
-                    .placeholder("500–60000")
-                    .w(rem(140.)),
-            )
-            .into_any_element();
-            section("测速").child(group(vec![
-                setting_row(
-                    "link",
-                    "测速链接",
-                    None,
-                    Some(url_field),
+        let test_section = section("测速").child(group(vec![
+            setting_click_row(
+                (0, 2),
+                "test-url-row",
+                SettingField::TestUrl,
+                "延迟测试与测速使用的 http/https 地址".into(),
+                setting_value("test-url-row-tip", self.settings.test_url.clone()),
+                cx,
+            ),
+            setting_click_row(
+                (1, 2),
+                "test-timeout-row",
+                SettingField::DelayTimeout,
+                "单位毫秒，范围 500–60000".into(),
+                setting_value(
+                    "test-timeout-row-tip",
+                    format!("{} ms", self.settings.delay_timeout_ms),
                 ),
-                setting_row(
-                    "timer",
-                    "延迟测试超时",
-                    Some("单位毫秒，范围 500–60000".into()),
-                    Some(timeout_field),
-                ),
-                setting_row(
-                    "save",
-                    "保存测速设置",
-                    None,
-                    Some(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(rem(8.))
-                            .child(
-                                material_button("cancel-test", ButtonVariant::Text)
-                                    .button_size(ButtonSize::Small)
-                                    .label("取消")
-                                    .on_click(cx.listener(
-                                        |this, _: &ClickEvent, window, cx| {
-                                            this.cancel_test_edit(window, cx);
-                                        },
-                                    )),
-                            )
-                            .child(
-                                material_button("apply-test", ButtonVariant::Filled)
-                                    .button_size(ButtonSize::Small)
-                                    .icon(icon("check", 18., ColorRole::ON_PRIMARY))
-                                    .label("保存")
-                                    .on_click(cx.listener(
-                                        |this, _: &ClickEvent, _, cx| {
-                                            this.apply_test_settings(cx);
-                                            cx.notify();
-                                        },
-                                    )),
-                            )
-                            .into_any_element(),
-                    ),
-                ),
-            ]))
+                cx,
+            ),
+        ]));
+        let user_agent_value = if self.settings.user_agent.trim().is_empty() {
+            "默认（clash.meta）".to_string()
         } else {
-            let edit_test = IconButton::new("edit-test", symbol("edit", false), "编辑测速设置")
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.begin_test_edit(window, cx);
-                }));
-            section("测速").child(group(vec![
-                setting_row(
-                    "link",
-                    "测速链接",
-                    None,
-                    Some(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(rem(4.))
-                            .child(
-                                mono(self.settings.test_url.clone())
-                                    .flex_none()
-                                    .max_w(rem(200.))
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .text_color(color(ColorRole::ON_SURFACE_VARIANT)),
-                            )
-                            .child(edit_test)
-                            .into_any_element(),
-                    ),
-                ),
-                setting_row(
-                    "timer",
-                    "延迟测试超时",
-                    None,
-                    Some(
-                        mono(format!("{} ms", self.settings.delay_timeout_ms))
-                            .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                            .into_any_element(),
-                    ),
-                ),
-            ]))
+            self.settings.user_agent.clone()
         };
-        let mut test_section = test_section;
-        if let Some(error) = &self.test_error {
-            test_section = test_section.child(notice_banner(
-                "settings-test-error",
-                NoticeKind::Danger,
-                error.clone(),
-            ));
-        }
-        let user_agent_field = input_context_menu(
-            "input-menu-user-agent",
-            self.user_agent_input.clone(),
-            TextField::new("user-agent", &self.user_agent_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("User-Agent")
-                .supporting_text("留空使用 clash.meta；写入内核 global-ua")
-                .w_full(),
-        );
         let request_section = section("订阅与请求").child(group(vec![
-            setting_row_stacked(
-                "http",
-                "User-Agent",
-                Some("用于订阅下载与内核发起的请求".into()),
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(rem(12.))
-                    .w_full()
-                    .child(user_agent_field)
-                    .child(
-                        div().flex().justify_end().child(
-                            material_button("save-user-agent", ButtonVariant::Filled)
-                                .button_size(ButtonSize::Small)
-                                .icon(icon("save", 18., ColorRole::ON_PRIMARY))
-                                .label("保存")
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.save_user_agent(cx);
-                                })),
-                        ),
-                    ),
+            setting_click_row(
+                (0, 2),
+                "user-agent-row",
+                SettingField::UserAgent,
+                "用于订阅下载与内核发起的请求".into(),
+                setting_value("user-agent-row-tip", user_agent_value),
+                cx,
             ),
             setting_row(
                 "lock",
@@ -1564,43 +1392,118 @@ impl Myhomo {
         vec![hotkeys_section.into_any_element()]
     }
 
-    fn dns_override_item(&self, key: DnsOverrideKey, cx: &mut Context<Self>) -> AnyElement {
-        let control = self.dns_override_control(key, cx);
-        let row = match key {
-            DnsOverrideKey::EnhancedMode
-            | DnsOverrideKey::FakeIpFilterMode
-            | DnsOverrideKey::CacheAlgorithm
-            | DnsOverrideKey::UseHosts
-            | DnsOverrideKey::UseSystemHosts
-            | DnsOverrideKey::RespectRules
-            | DnsOverrideKey::PreferH3
-            | DnsOverrideKey::FallbackFilterGeoip => div()
-                .flex()
-                .items_center()
-                .gap(rem(16.))
-                .min_h(rem(72.))
-                .px(rem(20.))
-                .py(rem(12.))
-                .child(
-                    text(TypeRole::BodyLarge, ColorRole::ON_SURFACE, key.label())
-                        .flex_1()
-                        .min_w_0(),
-                )
-                .child(control),
-            _ => div()
-                .flex()
-                .items_center()
-                .gap(rem(16.))
-                .min_h(rem(72.))
-                .px(rem(20.))
-                .py(rem(12.))
-                .child(div().flex_1().min_w_0().child(control)),
+    fn dns_override_item(
+        &self,
+        key: DnsOverrideKey,
+        place: (usize, usize),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(control) = self.dns_override_control(key, cx) else {
+            return self.dns_override_click_row(key, place, cx);
         };
-        row.child(dns_override_remove_button(key, cx)).into_any_element()
+        div()
+            .flex()
+            .items_center()
+            .gap(rem(16.))
+            .min_h(rem(72.))
+            .px(rem(20.))
+            .py(rem(12.))
+            .child(
+                text(TypeRole::BodyLarge, ColorRole::ON_SURFACE, key.label())
+                    .flex_1()
+                    .min_w_0(),
+            )
+            .child(control)
+            .child(dns_override_remove_button(key, cx))
+            .into_any_element()
     }
 
-    fn dns_override_control(&self, key: DnsOverrideKey, cx: &mut Context<Self>) -> AnyElement {
+    fn dns_override_value_element(&self, key: DnsOverrideKey) -> AnyElement {
+        let raw = self.dns_override_value(key);
+        let id = format!("dns-override-value-tip-{}", key.as_str());
         match key {
+            DnsOverrideKey::Nameserver
+            | DnsOverrideKey::Fallback
+            | DnsOverrideKey::ProxyServerNameserver
+            | DnsOverrideKey::FakeIpFilter
+            | DnsOverrideKey::DefaultNameserver
+            | DnsOverrideKey::FallbackFilterGeosite
+            | DnsOverrideKey::FallbackFilterIpcidr
+            | DnsOverrideKey::FallbackFilterDomain => {
+                let items = split_list(&raw);
+                let first = items.first().cloned();
+                setting_list_summary(id, raw, first, items.len())
+            }
+            DnsOverrideKey::NameserverPolicy => {
+                let (first, count) = match parse_policy_entries(&raw) {
+                    Ok(entries) => (
+                        entries
+                            .first()
+                            .map(|(domain, server)| format!("{domain}={server}")),
+                        entries.len(),
+                    ),
+                    Err(_) => (Some(raw.clone()), 1),
+                };
+                setting_list_summary(id, raw, first, count)
+            }
+            _ => {
+                let display = if raw.trim().is_empty() {
+                    "未设置".into()
+                } else {
+                    raw
+                };
+                setting_value(id, display)
+            }
+        }
+    }
+
+    /// DNS 覆写文本项：整行可点击，点击打开对应字段的编辑对话框。
+    fn dns_override_click_row(
+        &self,
+        key: DnsOverrideKey,
+        place: (usize, usize),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (top, bottom) = group_row_radii(place);
+        let field = SettingField::DnsOverride(key);
+        div()
+            .id(format!("dns-override-row-{}", key.as_str()))
+            .cursor_pointer()
+            .role(Role::Button)
+            .aria_label(key.label().to_string())
+            .rounded_tl(rem(top))
+            .rounded_tr(rem(top))
+            .rounded_bl(rem(bottom))
+            .rounded_br(rem(bottom))
+            .hover(|style| style.bg(color(ColorRole::SURFACE_CONTAINER_HIGHEST)))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.open_setting_dialog(field, window, cx);
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(rem(16.))
+                    .min_h(rem(72.))
+                    .px(rem(20.))
+                    .py(rem(12.))
+                    .child(
+                        text(TypeRole::BodyLarge, ColorRole::ON_SURFACE, key.label())
+                            .flex_1()
+                            .min_w_0(),
+                    )
+                    .child(self.dns_override_value_element(key))
+                    .child(dns_override_remove_button(key, cx)),
+            )
+            .into_any_element()
+    }
+
+    fn dns_override_control(
+        &self,
+        key: DnsOverrideKey,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        Some(match key {
             DnsOverrideKey::EnhancedMode => ConnectedButtonGroup::new("dns-mode-select", "DNS 模式")
                 .options(DNS_MODES.iter().map(|(id, label)| (id.as_str(), *label)))
                 .selected(self.settings.dns_enhanced_mode.as_str())
@@ -1707,175 +1610,8 @@ impl Myhomo {
                     }))
                     .into_any_element()
             }
-            DnsOverrideKey::Nameserver => input_context_menu(
-                "input-menu-dns-nameserver",
-                self.dns_nameserver_input.clone(),
-                TextField::new("dns-nameserver", &self.dns_nameserver_input)
-                    .variant(TextFieldVariant::Outlined)
-                    .density(TextFieldDensity::Compact)
-                    .label("名称服务器（nameserver）")
-                    .supporting_text("逗号或换行分隔，例如 https://doh.pub/dns-query")
-                    .w_full(),
-            )
-            .into_any_element(),
-            DnsOverrideKey::Fallback => input_context_menu(
-                "input-menu-dns-fallback",
-                self.dns_fallback_input.clone(),
-                TextField::new("dns-fallback", &self.dns_fallback_input)
-                    .variant(TextFieldVariant::Outlined)
-                    .density(TextFieldDensity::Compact)
-                    .label("回退 DNS（fallback）")
-                    .supporting_text("逗号或换行分隔")
-                    .w_full(),
-            )
-            .into_any_element(),
-            DnsOverrideKey::ProxyServerNameserver => input_context_menu(
-                "input-menu-dns-proxy-ns",
-                self.dns_proxy_ns_input.clone(),
-                TextField::new("dns-proxy-ns", &self.dns_proxy_ns_input)
-                    .variant(TextFieldVariant::Outlined)
-                    .density(TextFieldDensity::Compact)
-                    .label("代理节点 DNS（proxy-server-nameserver）")
-                    .supporting_text("解析代理节点域名")
-                    .w_full(),
-            )
-            .into_any_element(),
-            DnsOverrideKey::FakeIpRange => input_context_menu(
-                "input-menu-dns-fake-range",
-                self.dns_fake_ip_range_input.clone(),
-                TextField::new("dns-fake-range", &self.dns_fake_ip_range_input)
-                    .variant(TextFieldVariant::Outlined)
-                    .density(TextFieldDensity::Compact)
-                    .label("Fake-IP 范围")
-                    .supporting_text("例如 198.18.0.1/16")
-                    .w_full(),
-            )
-            .into_any_element(),
-            DnsOverrideKey::FakeIpRange6 => input_context_menu(
-                "input-menu-dns-fake-range6",
-                self.dns_fake_ip_range6_input.clone(),
-                TextField::new("dns-fake-range6", &self.dns_fake_ip_range6_input)
-                    .variant(TextFieldVariant::Outlined)
-                    .density(TextFieldDensity::Compact)
-                    .label("Fake-IP IPv6 范围")
-                    .supporting_text("例如 fdfe:dcba:9876::1/64，留空沿用订阅")
-                    .w_full(),
-            )
-            .into_any_element(),
-            DnsOverrideKey::FakeIpFilter => input_context_menu(
-                "input-menu-dns-fake-filter",
-                self.dns_fake_ip_filter_input.clone(),
-                TextField::new("dns-fake-filter", &self.dns_fake_ip_filter_input)
-                    .variant(TextFieldVariant::Outlined)
-                    .density(TextFieldDensity::Compact)
-                    .label("Fake-IP 过滤（fake-ip-filter）")
-                    .supporting_text("逗号或换行分隔，例如 *.local, localhost")
-                    .w_full(),
-            )
-            .into_any_element(),
-            DnsOverrideKey::DefaultNameserver => input_context_menu(
-                "input-menu-dns-default-nameserver",
-                self.dns_default_nameserver_input.clone(),
-                TextField::new("dns-default-nameserver", &self.dns_default_nameserver_input)
-                    .variant(TextFieldVariant::Outlined)
-                    .density(TextFieldDensity::Compact)
-                    .label("引导 DNS（default-nameserver）")
-                    .supporting_text("用于解析 DNS 服务器域名，逗号或换行分隔")
-                    .w_full(),
-            )
-            .into_any_element(),
-            DnsOverrideKey::NameserverPolicy => input_context_menu(
-                "input-menu-dns-policy",
-                self.dns_nameserver_policy_input.clone(),
-                TextField::new("dns-nameserver-policy", &self.dns_nameserver_policy_input)
-                    .variant(TextFieldVariant::Outlined)
-                    .density(TextFieldDensity::Compact)
-                    .label("域名 DNS 策略（nameserver-policy）")
-                    .supporting_text("域名=服务器，分号分隔，例如 example.com=1.1.1.1")
-                    .w_full(),
-            )
-            .into_any_element(),
-            DnsOverrideKey::FakeIpTtl => input_context_menu(
-                "input-menu-dns-fake-ttl",
-                self.dns_fake_ip_ttl_input.clone(),
-                TextField::new("dns-fake-ttl", &self.dns_fake_ip_ttl_input)
-                    .variant(TextFieldVariant::Outlined)
-                    .density(TextFieldDensity::Compact)
-                    .label("Fake-IP TTL（fake-ip-ttl，秒）")
-                    .input_type(TextFieldInputType::Number)
-                    .supporting_text("0–86400，留空沿用默认值")
-                    .w_full(),
-            )
-            .into_any_element(),
-            DnsOverrideKey::CacheMaxSize => input_context_menu(
-                "input-menu-dns-cache-max",
-                self.dns_cache_max_size_input.clone(),
-                TextField::new("dns-cache-max", &self.dns_cache_max_size_input)
-                    .variant(TextFieldVariant::Outlined)
-                    .density(TextFieldDensity::Compact)
-                    .label("DNS 缓存上限（cache-max-size）")
-                    .input_type(TextFieldInputType::Number)
-                    .supporting_text("1–1000000 条，留空沿用默认值")
-                    .w_full(),
-            )
-            .into_any_element(),
-            DnsOverrideKey::Ipv6Timeout => input_context_menu(
-                "input-menu-dns-ipv6-timeout",
-                self.dns_ipv6_timeout_input.clone(),
-                TextField::new("dns-ipv6-timeout", &self.dns_ipv6_timeout_input)
-                    .variant(TextFieldVariant::Outlined)
-                    .density(TextFieldDensity::Compact)
-                    .label("IPv6 DNS 超时（ipv6-timeout）")
-                    .input_type(TextFieldInputType::Number)
-                    .supporting_text("毫秒，1–60000")
-                    .w_full(),
-            )
-            .into_any_element(),
-            DnsOverrideKey::FallbackFilterGeoipCode => input_context_menu(
-                "input-menu-dns-geoip-code",
-                self.dns_geoip_code_input.clone(),
-                TextField::new("dns-geoip-code", &self.dns_geoip_code_input)
-                    .variant(TextFieldVariant::Outlined)
-                    .density(TextFieldDensity::Compact)
-                    .label("Fallback GeoIP 国家代码")
-                    .supporting_text("例如 CN，留空使用内核默认")
-                    .w_full(),
-            )
-            .into_any_element(),
-            DnsOverrideKey::FallbackFilterGeosite => input_context_menu(
-                "input-menu-dns-geosite",
-                self.dns_fallback_geosite_input.clone(),
-                TextField::new("dns-fallback-geosite", &self.dns_fallback_geosite_input)
-                    .variant(TextFieldVariant::Outlined)
-                    .density(TextFieldDensity::Compact)
-                    .label("Fallback GeoSite")
-                    .supporting_text("逗号或换行分隔")
-                    .w_full(),
-            )
-            .into_any_element(),
-            DnsOverrideKey::FallbackFilterIpcidr => input_context_menu(
-                "input-menu-dns-ipcidr",
-                self.dns_fallback_ipcidr_input.clone(),
-                TextField::new("dns-fallback-ipcidr", &self.dns_fallback_ipcidr_input)
-                    .variant(TextFieldVariant::Outlined)
-                    .density(TextFieldDensity::Compact)
-                    .label("Fallback IP-CIDR")
-                    .supporting_text("逗号或换行分隔，例如 203.0.113.0/24")
-                    .w_full(),
-            )
-            .into_any_element(),
-            DnsOverrideKey::FallbackFilterDomain => input_context_menu(
-                "input-menu-dns-domain",
-                self.dns_fallback_domain_input.clone(),
-                TextField::new("dns-fallback-domain", &self.dns_fallback_domain_input)
-                    .variant(TextFieldVariant::Outlined)
-                    .density(TextFieldDensity::Compact)
-                    .label("Fallback 域名")
-                    .supporting_text("逗号或换行分隔，例如 +.google.com")
-                    .w_full(),
-            )
-            .into_any_element(),
-        }
+            _ => return None,
+        })
     }
 
     fn pane_dns(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1898,11 +1634,16 @@ impl Myhomo {
             );
         } else {
             for group_name in DnsOverrideKey::GROUPS {
-                let rows: Vec<AnyElement> = DnsOverrideKey::ALL
+                let active: Vec<DnsOverrideKey> = DnsOverrideKey::ALL
                     .iter()
                     .copied()
                     .filter(|key| keys.contains(key) && key.group() == group_name)
-                    .map(|key| self.dns_override_item(key, cx))
+                    .collect();
+                let count = active.len();
+                let rows: Vec<AnyElement> = active
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, key)| self.dns_override_item(key, (index, count), cx))
                     .collect();
                 if !rows.is_empty() {
                     sections.push(section(group_name).child(group(rows)).into_any_element());
@@ -1921,38 +1662,22 @@ impl Myhomo {
                     .into_any_element(),
             );
         }
-        let hosts_field = input_context_menu(
-            "input-menu-dns-hosts",
-            self.hosts_input.clone(),
-            TextField::new("dns-hosts", &self.hosts_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("Hosts 覆写")
-                .supporting_text("域名=地址，分号分隔，例如 example.com=1.2.3.4")
-                .w_full(),
-        );
-        let mut hosts_section = section("Hosts 与系统 DNS").child(group(vec![
-            setting_row_stacked(
-                "dns",
-                "Hosts 覆写",
-                Some("合并到运行时 hosts，不改动订阅原文".into()),
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(rem(12.))
-                    .w_full()
-                    .child(hosts_field)
-                    .child(
-                        div().flex().justify_end().child(
-                            material_button("save-hosts", ButtonVariant::Filled)
-                                .button_size(ButtonSize::Small)
-                                .icon(icon("save", 18., ColorRole::ON_PRIMARY))
-                                .label("保存 Hosts")
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.save_hosts(cx);
-                                })),
-                        ),
-                    ),
+        let hosts_raw = self.settings.hosts.clone();
+        let (hosts_first, hosts_count) = match parse_hosts_entries(&hosts_raw) {
+            Ok(entries) => (
+                entries.first().map(|(domain, address)| format!("{domain}={address}")),
+                entries.len(),
+            ),
+            Err(_) => (Some(hosts_raw.clone()), 1),
+        };
+        let hosts_section = section("Hosts 与系统 DNS").child(group(vec![
+            setting_click_row(
+                (0, 2),
+                "hosts-row",
+                SettingField::Hosts,
+                "合并到运行时 hosts，不改动订阅原文".into(),
+                setting_list_summary("hosts-row-tip", hosts_raw, hosts_first, hosts_count),
+                cx,
             ),
             setting_row(
                 "router",
@@ -1970,64 +1695,20 @@ impl Myhomo {
                 ),
             ),
         ]));
-        if let Some(error) = &self.hosts_error {
-            hosts_section = hosts_section.child(notice_banner(
-                "settings-hosts-error",
-                NoticeKind::Danger,
-                error.clone(),
-            ));
-        }
         sections.push(hosts_section.into_any_element());
-        let tun_hijack_field = input_context_menu(
-            "input-menu-tun-hijack",
-            self.tun_dns_hijack_input.clone(),
-            TextField::new("tun-hijack", &self.tun_dns_hijack_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("DNS 劫持")
-                .supporting_text("逗号分隔，例如 any:53")
-                .w_full(),
-        );
-        let mut hijack_section = section("DNS 劫持").child(group(vec![setting_row_stacked(
-            "dns",
-            "DNS 劫持",
-            None,
-            div()
-                .flex()
-                .flex_col()
-                .gap(rem(12.))
-                .w_full()
-                .child(tun_hijack_field)
-                .child(
-                    div().flex().justify_end().child(
-                        material_button("save-dns-hijack", ButtonVariant::Filled)
-                            .button_size(ButtonSize::Small)
-                            .icon(icon("save", 18., ColorRole::ON_PRIMARY))
-                            .label("保存")
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.save_dns_hijack(cx);
-                            })),
-                    ),
-                ),
+        let hijack_raw = self.settings.tun_dns_hijack.clone();
+        let hijack_items = split_list(&hijack_raw);
+        let hijack_first = hijack_items.first().cloned();
+        let hijack_count = hijack_items.len();
+        let hijack_section = section("DNS 劫持").child(group(vec![setting_click_row(
+            (0, 1),
+            "dns-hijack-row",
+            SettingField::DnsHijack,
+            "逗号分隔，例如 any:53".into(),
+            setting_list_summary("dns-hijack-row-tip", hijack_raw, hijack_first, hijack_count),
+            cx,
         )]));
-        if let Some(error) = &self.tun_error {
-            hijack_section = hijack_section.child(notice_banner(
-                "settings-tun-error",
-                NoticeKind::Danger,
-                error.clone(),
-            ));
-        }
         sections.push(hijack_section.into_any_element());
-        if let Some(error) = &self.dns_error {
-            sections.push(
-                notice_banner(
-                    "settings-dns-error",
-                    NoticeKind::Danger,
-                    error.clone(),
-                )
-                .into_any_element(),
-            );
-        }
         sections
     }
 

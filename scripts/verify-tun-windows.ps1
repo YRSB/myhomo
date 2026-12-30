@@ -1058,18 +1058,23 @@ function Invoke-BaselineCommand {
     Copy-SettingsSnapshot -Run $run -Name 'settings-after-blocked-toggle.json'
     Save-UiProof -AppPid $run.AppPid -Directory $artifacts -Name '03-tun-toggle-without-helper'
 
+    $bypassRow = Find-UiSelector -AppPid $run.AppPid -Name '排除域名' -Types @('Button')
+    if (-not $bypassRow) { throw '找不到“排除域名”设置行。' }
+    Invoke-UiSelector -AppPid $run.AppPid -Selector $bypassRow
+    $null = Wait-UiText -AppPid $run.AppPid -Texts @('取消') -TimeoutMs 5000
     $bypassSelector = Find-UiSelector -AppPid $run.AppPid -Name '排除域名' -Types @('Edit')
-    if (-not $bypassSelector) { throw '找不到“排除域名”输入框。' }
+    if (-not $bypassSelector) { throw '找不到“排除域名”对话框输入框。' }
     $setBypass = Invoke-Winapp -Arguments @('ui', 'set-value', $bypassSelector, '', '-a', "$($run.AppPid)") -AllowFailure
     if ($setBypass.ExitCode -ne 0) { throw "无法清空 [排除域名] 输入框：$($setBypass.Text)" }
     $saveSelector = Find-UiSelector -AppPid $run.AppPid -Name '保存' -Types @('Button')
-    if (-not $saveSelector) { throw '找不到系统代理排除域名的保存按钮。' }
+    if (-not $saveSelector) { throw '找不到系统代理排除域名对话框的保存按钮。' }
     $sw = [Diagnostics.Stopwatch]::StartNew()
     Invoke-UiSelector -AppPid $run.AppPid -Selector $saveSelector
     $null = Wait-UiText -AppPid $run.AppPid -Texts @('排除域名不能为空') -TimeoutMs $NotifyTimeoutMs
     $sw.Stop()
     $notificationMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 1)
     Save-UiProof -AppPid $run.AppPid -Directory $artifacts -Name '04-notification-visible'
+    Invoke-UiButton -AppPid $run.AppPid -Label '取消'
     Yield-UiTurn
 
     Navigate-Home -AppPid $run.AppPid

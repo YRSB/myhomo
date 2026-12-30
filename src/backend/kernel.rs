@@ -20,7 +20,7 @@ use super::config::Settings;
 use super::build_info::EMBEDDED_KERNEL_FINGERPRINT;
 use super::helper;
 use super::profile::Profile;
-use super::runtime_config::write_runtime_config;
+use super::runtime_config::{ControlEndpoint, write_runtime_config};
 
 #[cfg(all(debug_assertions, windows))]
 const EMBEDDED_KERNEL: &[u8] = include_bytes!("../../resources/bin/concord.exe");
@@ -443,6 +443,8 @@ pub struct Core {
     pub data_dir: PathBuf,
     pub events: Sender<CoreEvent>,
     api: RwLock<Option<Api>>,
+    /// 当前内核会话的控制端点；内核未运行时为 None。
+    control: RwLock<Option<ControlEndpoint>>,
     session: Session,
     kernel: Mutex<Option<Child>>,
     job: Mutex<Option<JobHandle>>,
@@ -464,6 +466,7 @@ impl Core {
             data_dir,
             events,
             api: RwLock::new(None),
+            control: RwLock::new(None),
             session: Session::new(),
             kernel: Mutex::new(None),
             job: Mutex::new(None),
@@ -483,6 +486,16 @@ impl Core {
 
     pub fn api(&self) -> Option<Api> {
         self.api.read().ok().and_then(|guard| guard.clone())
+    }
+
+    fn control_endpoint(&self) -> Option<ControlEndpoint> {
+        self.control.read().ok().and_then(|guard| guard.clone())
+    }
+
+    fn set_control(&self, endpoint: Option<ControlEndpoint>) {
+        if let Ok(mut slot) = self.control.write() {
+            *slot = endpoint;
+        }
     }
 
     pub fn emit(&self, event: CoreEvent) {
@@ -571,6 +584,10 @@ impl Core {
             self.finish_tun_apply(session, TunApplyOutcome::ReloadFailed("内核未运行".into()));
             return;
         };
+        let Some(control) = self.control_endpoint() else {
+            self.finish_tun_apply(session, TunApplyOutcome::ReloadFailed("内核未运行".into()));
+            return;
+        };
         if enable {
             let allowed = if cfg!(windows) {
                 self.use_helper.load(Ordering::SeqCst) && helper::probe().current
@@ -613,7 +630,12 @@ impl Core {
         });
         let mut runtime_settings = settings;
         runtime_settings.tun = enable;
-        let path = match write_runtime_config(&self.data_dir, &runtime_settings, profile.as_ref()) {
+        let path = match write_runtime_config(
+            &self.data_dir,
+            &runtime_settings,
+            profile.as_ref(),
+            &control,
+        ) {
             Ok(path) => path,
             Err(e) => {
                 self.finish_tun_apply(session, TunApplyOutcome::ReloadFailed(e));
@@ -714,6 +736,7 @@ impl Core {
         if let Ok(mut api) = self.api.write() {
             *api = None;
         }
+        self.set_control(None);
         self.pid.store(0, Ordering::SeqCst);
     }
 
@@ -721,7 +744,11 @@ impl Core {
         let core = self.clone();
         std::thread::spawn(move || {
             let _guard = core.op_lock.lock().unwrap_or_else(|e| e.into_inner());
-            let path = match write_runtime_config(&core.data_dir, &settings, profile.as_ref()) {
+            let Some(control) = core.control_endpoint() else {
+                core.emit(CoreEvent::Error("内核未运行，无法重载配置".into()));
+                return;
+            };
+            let path = match write_runtime_config(&core.data_dir, &settings, profile.as_ref(), &control) {
                 Ok(path) => path,
                 Err(e) => {
                     core.emit(CoreEvent::Error(e));
@@ -755,6 +782,7 @@ impl Core {
     }
 
     fn fail(&self, message: String) {
+        self.set_control(None);
         self.emit(CoreEvent::KernelFailed { message });
     }
 
@@ -843,6 +871,8 @@ impl Core {
         if let Ok(mut api) = self.api.write() {
             *api = None;
         }
+        let control = ControlEndpoint::for_settings(&settings);
+        self.set_control(Some(control.clone()));
         let exe = match ensure_kernel(&self.data_dir) {
             Ok(path) => path,
             Err(e) => {
@@ -860,7 +890,12 @@ impl Core {
             helper::probe(),
         );
         let mut runtime_settings = runtime_settings_for(&settings, plan.effective_tun);
-        let mut config_path = match write_runtime_config(&self.data_dir, &runtime_settings, profile.as_ref()) {
+        let mut config_path = match write_runtime_config(
+            &self.data_dir,
+            &runtime_settings,
+            profile.as_ref(),
+            &control,
+        ) {
             Ok(path) => path,
             Err(e) => {
                 self.fail(e);
@@ -879,8 +914,8 @@ impl Core {
         };
         let log_path = self.data_dir.join("concord.log");
         let probe_api = Api::with_connect_timeout(
-            settings.controller_port,
-            &settings.secret,
+            control.port,
+            &control.secret,
             Duration::from_millis(15),
         );
         let mut via_helper = plan.owner == TunOwner::Helper;
@@ -904,6 +939,7 @@ impl Core {
                         &self.data_dir,
                         &runtime_settings,
                         profile.as_ref(),
+                        &control,
                     ) {
                         Ok(path) => path,
                         Err(e) => {
@@ -976,7 +1012,7 @@ impl Core {
             self.fail(format!("Concord 内核启动超时：{tail}"));
             return;
         };
-        let api = Api::new(settings.controller_port, &settings.secret);
+        let api = Api::new(control.port, &control.secret);
         if let Ok(mut slot) = self.api.write() {
             *slot = Some(api.clone());
         }
@@ -1029,6 +1065,7 @@ impl Core {
         if let Ok(mut api) = self.api.write() {
             *api = None;
         }
+        self.set_control(None);
         self.pid.store(0, Ordering::SeqCst);
         if let Ok(mut slot) = self.tun.lock() {
             slot.effective = false;
@@ -1206,6 +1243,7 @@ fn spawn_watchdog(core: Arc<Core>, session: SessionToken) {
             if let Ok(mut slot) = core.api.write() {
                 *slot = None;
             }
+            core.set_control(None);
             let tail = tail_text(&core.data_dir.join("concord.log"), 800);
             core.emit(CoreEvent::KernelStopped {
                 message: if tail.is_empty() {

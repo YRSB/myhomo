@@ -360,6 +360,8 @@ pub struct Settings {
     pub mixed_port: u16,
     pub controller_port: u16,
     pub secret: String,
+    /// 允许外部程序通过外部控制端口与密钥访问内核 API；关闭时 myhomo 内部改用随机端点。
+    pub external_control: bool,
     pub allow_lan: bool,
     pub mode: String,
     pub log_level: String,
@@ -482,6 +484,7 @@ impl Default for Settings {
             mixed_port: 7890,
             controller_port: 19090,
             secret: "myhomo".into(),
+            external_control: false,
             allow_lan: false,
             mode: "rule".into(),
             log_level: "info".into(),
@@ -878,6 +881,66 @@ rules:
     }
 
     #[test]
+    fn old_settings_default_external_control_off() {
+        let settings: Settings = serde_json::from_str(r#"{"mixed_port":7891}"#).unwrap();
+        assert!(!settings.external_control);
+    }
+
+    #[test]
+    fn external_control_off_uses_ephemeral_endpoint_in_runtime_config() {
+        let data = std::env::temp_dir().join(format!("myhomo-control-off-{}", now_millis()));
+        fs::create_dir_all(&data).unwrap();
+        let settings = Settings::default();
+        assert!(!settings.external_control);
+        let endpoint = ControlEndpoint::for_settings(&settings);
+        assert_ne!(endpoint.port, settings.mixed_port);
+        assert_eq!(endpoint.secret.len(), 32);
+        assert!(endpoint.secret.chars().all(|c| c.is_ascii_hexdigit()));
+        let path = write_runtime_config(&data, &settings, None, &endpoint).unwrap();
+        let value: Value = yaml_serde::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let map = value.as_mapping().unwrap();
+        assert_eq!(
+            map.get("external-controller").and_then(Value::as_str),
+            Some(format!("127.0.0.1:{}", endpoint.port).as_str())
+        );
+        assert_ne!(
+            map.get("external-controller").and_then(Value::as_str),
+            Some(format!("127.0.0.1:{}", settings.controller_port).as_str())
+        );
+        assert_eq!(
+            map.get("secret").and_then(Value::as_str),
+            Some(endpoint.secret.as_str())
+        );
+        assert_ne!(endpoint.secret, settings.secret);
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn external_control_on_uses_configured_endpoint() {
+        let data = std::env::temp_dir().join(format!("myhomo-control-on-{}", now_millis()));
+        fs::create_dir_all(&data).unwrap();
+        let mut settings = Settings::default();
+        settings.external_control = true;
+        settings.controller_port = 19091;
+        settings.secret = "configured-secret".into();
+        let endpoint = ControlEndpoint::for_settings(&settings);
+        assert_eq!(endpoint.port, 19091);
+        assert_eq!(endpoint.secret, "configured-secret");
+        let path = write_runtime_config(&data, &settings, None, &endpoint).unwrap();
+        let value: Value = yaml_serde::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let map = value.as_mapping().unwrap();
+        assert_eq!(
+            map.get("external-controller").and_then(Value::as_str),
+            Some("127.0.0.1:19091")
+        );
+        assert_eq!(
+            map.get("secret").and_then(Value::as_str),
+            Some("configured-secret")
+        );
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
     fn old_settings_get_geo_data_defaults() {
         let settings: Settings = serde_json::from_str(r#"{"mixed_port":7891}"#).unwrap();
         for kind in super::super::geo::GeoKind::ALL {
@@ -910,7 +973,7 @@ rules:
         let mut settings = Settings::default();
         settings.geo_data.geoip.url = "https://example.com/my-geoip.dat".into();
         settings.geo_data.auto_update = false;
-        let path = write_runtime_config(&data, &settings, None).unwrap();
+        let path = write_runtime_config(&data, &settings, None, &ControlEndpoint::for_settings(&settings)).unwrap();
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("geox-url:"), "{text}");
         assert!(text.contains("https://example.com/my-geoip.dat"), "{text}");
@@ -989,7 +1052,8 @@ rules:
             ..Default::default()
         };
         settings.secret = "s3cret".into();
-        let path = write_runtime_config(&data, &settings, Some(&profile)).unwrap();
+        settings.external_control = true;
+        let path = write_runtime_config(&data, &settings, Some(&profile), &ControlEndpoint::for_settings(&settings)).unwrap();
         let value: Value = yaml_serde::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         let map = value.as_mapping().unwrap();
         assert_eq!(map.get("secret").and_then(Value::as_str), Some("s3cret"));
@@ -1039,7 +1103,7 @@ rules:
         assert_eq!(dns.get("fake-ip-filter").and_then(Value::as_sequence).unwrap().len(), 2);
 
         let defaults = Settings::default();
-        write_runtime_config(&data, &defaults, Some(&profile)).unwrap();
+        write_runtime_config(&data, &defaults, Some(&profile), &ControlEndpoint::for_settings(&defaults)).unwrap();
         let value: Value = yaml_serde::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         let map = value.as_mapping().unwrap();
         assert_eq!(map.get("unified-delay").and_then(Value::as_bool), Some(true));
@@ -1087,7 +1151,7 @@ rules:
             user_agent: "myhomo-test".into(),
             ..Default::default()
         };
-        let path = write_runtime_config(&data, &settings, None).unwrap();
+        let path = write_runtime_config(&data, &settings, None, &ControlEndpoint::for_settings(&settings)).unwrap();
         let value: Value = yaml_serde::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         let map = value.as_mapping().unwrap();
         assert_eq!(map.get("global-ua").and_then(Value::as_str), Some("myhomo-test"));
@@ -1142,7 +1206,7 @@ rules:
 
         let mut invalid = settings.clone();
         invalid.hosts = "not-a-host-entry".into();
-        assert!(write_runtime_config(&data, &invalid, None).is_err());
+        assert!(write_runtime_config(&data, &invalid, None, &ControlEndpoint::for_settings(&invalid)).is_err());
 
         let _ = fs::remove_file(&path);
         let _ = fs::remove_dir(&data);
@@ -1292,7 +1356,7 @@ rules:
             dns_nameserver_policy: "not-a-policy".into(),
             ..Default::default()
         };
-        let path = write_runtime_config(&data, &settings, Some(&profile)).unwrap();
+        let path = write_runtime_config(&data, &settings, Some(&profile), &ControlEndpoint::for_settings(&settings)).unwrap();
         let value: Value = yaml_serde::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         let dns = value
             .as_mapping()
@@ -1352,7 +1416,7 @@ rules:
             dns_use_hosts: true,
             ..Default::default()
         };
-        let path = write_runtime_config(&data, &settings, Some(&profile)).unwrap();
+        let path = write_runtime_config(&data, &settings, Some(&profile), &ControlEndpoint::for_settings(&settings)).unwrap();
         let value: Value = yaml_serde::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         let dns = value
             .as_mapping()
@@ -1365,7 +1429,7 @@ rules:
         assert_eq!(dns.get("use-hosts").and_then(Value::as_bool), Some(false));
         assert!(dns.get("enable").is_none());
 
-        let path = write_runtime_config(&data, &settings, None).unwrap();
+        let path = write_runtime_config(&data, &settings, None, &ControlEndpoint::for_settings(&settings)).unwrap();
         let value: Value = yaml_serde::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert!(value.as_mapping().unwrap().get("dns").is_none());
 
@@ -1407,7 +1471,7 @@ rules:
             dns_fallback_filter_geosite: "geosite:cn".into(),
             ..Default::default()
         };
-        let path = write_runtime_config(&data, &settings, Some(&profile)).unwrap();
+        let path = write_runtime_config(&data, &settings, Some(&profile), &ControlEndpoint::for_settings(&settings)).unwrap();
         let value: Value = yaml_serde::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         let dns = value
             .as_mapping()
@@ -1603,7 +1667,8 @@ rules:
             "proxy-groups:\n  - name: ZETA\n    type: select\n    proxies: [DIRECT]\n  - name: ALPHA\n    type: select\n    proxies: [DIRECT]\n  - name: MID\n    type: select\n    proxies: [DIRECT]\nrules:\n  - MATCH,ZETA\n",
         )
         .unwrap();
-        let path = write_runtime_config(&data, &Settings::default(), Some(&profile)).unwrap();
+        let defaults = Settings::default();
+        let path = write_runtime_config(&data, &defaults, Some(&profile), &ControlEndpoint::for_settings(&defaults)).unwrap();
         let value: Value = yaml_serde::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         let names: Vec<&str> = value
             .as_mapping()

@@ -16,7 +16,13 @@ live on their own panes.
 - `settings-theme-accent` picks a Material accent theme from the 强调色 menu.
 - `settings-editor` toggles 自动换行 and picks 编辑器字号 (小/标准/大/超大).
 - `settings-kernel-status` shows 运行状态 and exposes 启动/重启/停止.
-- `settings-kernel-ports` edits 端口与密钥 (mixed port, controller port, secret).
+- `settings-kernel-ports` shows 端口与密钥 in the order 混合代理端口, 外部控制
+  switch (default off), 外部控制端口, 控制密钥. The three value rows are fully
+  clickable and have no trailing edit icon; clicking one opens a dialog for
+  that single field only (混合代理端口, 外部控制端口 or 控制密钥). 外部控制 on
+  exposes the kernel REST API at `127.0.0.1:<controller_port>` with the
+  configured secret; off (default) makes the kernel listen on a random loopback
+  endpoint and random 32-hex secret kept for myhomo itself.
 - `settings-kernel-delay` edits 测速设置 (test URL and timeout) on the
   网络与测速 pane.
 - `settings-kernel-startup` toggles 允许局域网连接 and the kernel options
@@ -103,14 +109,18 @@ Preconditions:
   changes and the trigger label updates. Press `esc` to close the menu without
   choosing if it stays open.
 - **Open kernel dialogs.** Click `winapp ui click "内核" --on sandbox -a $AppPid`; verify the
-  UIA tree shows `运行状态`, `启动`, `重启`, `端口与密钥`, 允许局域网连接,
-  the kernel options and 出站接口模式/出站接口名 with 保存. Click
-  `winapp ui click "编辑端口与密钥" --on sandbox -a $AppPid`: the dialog shows
-  three value-only `Edit` controls carrying the current mixed port, controller
-  port and secret (seed values `38910`, `38911`, `verify-secret`) plus `取消`
-  and `保存`. Click `取消` to close without writing. On the `网络与测速`
-  pane, `编辑测速设置` opens a dialog with two value-only edits (test URL and
-  timeout milliseconds) and the same buttons.
+  UIA tree shows `运行状态`, `启动`, `重启`, `端口与密钥`, 外部控制
+  (`[off]` in a fresh seed), the clickable rows `混合代理端口`, `外部控制端口`,
+  `控制密钥` and 允许局域网连接, the kernel options and 出站接口模式/出站接口名
+  with 保存. Each of the three rows opens its own single-field dialog: clicking
+  `混合代理端口` shows only the labeled edit `混合代理端口` (seed `38910`),
+  `外部控制端口` shows only `外部控制端口` (`38911`), `控制密钥` shows only
+  `控制密钥` (`verify-secret`); each dialog has `取消` and `保存`. Click
+  `取消` to close without writing. Toggle the `外部控制` switch and confirm
+  `settings.json` flips `external_control` (`true` → `false`); when a kernel is
+  running, the snackbar says it takes effect after restarting the kernel. On
+  the `网络与测速` pane, the test settings edit controls show the test URL and
+  timeout milliseconds with the same buttons.
 - **Open the other panes.** `winapp ui click "系统集成" --on sandbox -a $AppPid` shows 系统代理
   `[off]`, 排除域名 edit, 保存, TUN 模式 `[off]` with Helper status buttons
   (`更新`/`卸载` when installed), 严格路由, 拥塞控制, MTU, UDP 超时（秒）,
@@ -166,10 +176,15 @@ Preconditions:
 - GPUI redraws asynchronously. Run `winapp ui wait-for` for a control that only
   exists on the target pane before the next action; an immediate inspect or
   `invoke` can still hit the previous page.
-- The port/secret and delay-test dialog edits have no accessible label; their
-  UIA names are empty. Re-inspect to get the fresh slug, disambiguate by the
-  displayed value (38910, 38911, verify-secret), and use `set-value` on that
+- Each port/key dialog carries the label of the edited field (`混合代理端口`,
+  `外部控制端口` or `控制密钥`); re-inspect after opening to get its fresh
   slug. The secret field is not masked in the UIA value.
+- With `external_control` off (the default), `runtime.yaml` must not contain the
+  configured controller port or secret: its `external-controller` is a random
+  loopback port and its `secret` is a 32-hex random string, while the
+  configured port refuses connections from an external client. Only with
+  `external_control` on does `runtime.yaml` use `127.0.0.1:<controller_port>`
+  and the configured secret.
 - `关闭按钮最小化到托盘` is seeded `[off]`. Turning it on makes the window
   hide instead of exit on close; `stop` handles that by recorded PID, but do
   not leave it on without intent.

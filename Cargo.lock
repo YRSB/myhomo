@@ -4272,6 +4272,7 @@ dependencies = [
  "libc",
  "percent-encoding",
  "pollster 0.4.0",
+ "rand 0.9.5",
  "raw-window-handle",
  "regex",
  "reqwest",

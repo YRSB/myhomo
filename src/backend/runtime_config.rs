@@ -1,8 +1,10 @@
 //! 订阅 YAML 与设置合并生成 Concord 运行配置，以及运行配置里代理组的声明顺序。
 
 use std::fs;
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 
+use rand::RngCore;
 use yaml_serde::{Mapping, Value};
 
 use super::config::{
@@ -222,12 +224,65 @@ fn apply_dns_overrides(map: &mut Mapping, settings: &Settings) -> Result<(), Str
     Ok(())
 }
 
+/// 内核控制接口（external-controller）的运行端点。外部控制开启时取自用户设置；
+/// 关闭时由应用为本次内核会话随机生成，仅 myhomo 内部使用。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControlEndpoint {
+    pub port: u16,
+    pub secret: String,
+}
+
+impl ControlEndpoint {
+    /// 按设置决定本次内核会话的控制端点：外部控制开启时使用用户配置的端口与密钥，
+    /// 关闭时随机生成回环端口与密钥，外部程序无法凭默认端口或默认密钥控制内核。
+    pub fn for_settings(settings: &Settings) -> Self {
+        if settings.external_control {
+            return Self {
+                port: settings.controller_port,
+                secret: settings.secret.clone(),
+            };
+        }
+        Self {
+            port: ephemeral_loopback_port(settings.mixed_port),
+            secret: random_secret(),
+        }
+    }
+}
+
+/// 32 位十六进制随机密钥（128 位熵）。
+fn random_secret() -> String {
+    let mut bytes = [0u8; 16];
+    rand::rng().fill_bytes(&mut bytes);
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// 让系统分配一个当前空闲的回环端口，避开混合代理端口。
+fn ephemeral_loopback_port(avoid: u16) -> u16 {
+    for _ in 0..16 {
+        let Ok(listener) = TcpListener::bind(("127.0.0.1", 0)) else {
+            continue;
+        };
+        let Ok(address) = listener.local_addr() else {
+            continue;
+        };
+        let port = address.port();
+        if port >= 1024 && port != avoid {
+            return port;
+        }
+    }
+    let mut bytes = [0u8; 2];
+    rand::rng().fill_bytes(&mut bytes);
+    let port = 49_152 + (u16::from_le_bytes(bytes) % 16_383);
+    if port == avoid { port + 1 } else { port }
+}
+
 /// 将订阅 YAML 与应用的端口、控制接口、模式等设置合并生成 Concord 运行配置。
 /// 订阅自带的 port/external-controller 等键会被移除，防止额外暴露监听端口。
 pub fn write_runtime_config(
     data_dir: &Path,
     settings: &Settings,
     profile: Option<&Profile>,
+    control: &ControlEndpoint,
 ) -> Result<PathBuf, String> {
     let mut map = Mapping::new();
     if let Some(profile) = profile {
@@ -270,9 +325,9 @@ pub fn write_runtime_config(
     map.insert("ipv6".into(), Value::from(settings.ipv6));
     map.insert(
         "external-controller".into(),
-        Value::from(format!("127.0.0.1:{}", settings.controller_port)),
+        Value::from(format!("127.0.0.1:{}", control.port)),
     );
-    map.insert("secret".into(), Value::from(settings.secret.as_str()));
+    map.insert("secret".into(), Value::from(control.secret.as_str()));
     map.insert("unified-delay".into(), Value::from(settings.unified_delay));
     map.insert("tcp-concurrent".into(), Value::from(settings.tcp_concurrent));
     map.insert(

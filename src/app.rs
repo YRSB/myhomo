@@ -217,6 +217,14 @@ pub(crate) fn unprobeable_kind(kind: &str) -> bool {
     )
 }
 
+/// 端口与密钥设置中可独立编辑的字段。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PortField {
+    Mixed,
+    Controller,
+    Secret,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsPane {
     Kernel,
@@ -486,7 +494,8 @@ pub struct Myhomo {
     pub(crate) backup_import_busy: bool,
     confirm_restore: Option<BackupFile>,
     log_export_busy: bool,
-    pub(crate) ports_editing: bool,
+    /// 当前打开的端口/密钥编辑对话框对应字段。
+    pub(crate) ports_dialog: Option<PortField>,
     port_focus: bool,
     pub(crate) port_error: Option<String>,
     /// Whether the import dialog is showing, and whether its field still
@@ -1023,7 +1032,7 @@ impl Myhomo {
             backup_import_busy: false,
             confirm_restore: None,
             log_export_busy: false,
-            ports_editing: false,
+            ports_dialog: None,
             port_focus: false,
             port_error: None,
             import_open: false,
@@ -2631,97 +2640,95 @@ impl Myhomo {
         ));
     }
 
-    /// 进入端口编辑模式：把输入框重置为已保存的端口与密钥，并聚焦混合端口。
-    pub(crate) fn begin_port_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mixed = self.settings.mixed_port.to_string();
-        let ctrl = self.settings.controller_port.to_string();
-        let secret = self.settings.secret.clone();
-        self.mixed_port_input
-            .update(cx, |input, cx| input.set_value(mixed, window, cx));
-        self.controller_port_input
-            .update(cx, |input, cx| input.set_value(ctrl, window, cx));
-        self.secret_input
-            .update(cx, |input, cx| input.set_value(secret, window, cx));
-        self.ports_editing = true;
+    fn reset_port_input(&mut self, field: PortField, window: &mut Window, cx: &mut Context<Self>) {
+        match field {
+            PortField::Mixed => {
+                let value = self.settings.mixed_port.to_string();
+                self.mixed_port_input
+                    .update(cx, |input, cx| input.set_value(value, window, cx));
+            }
+            PortField::Controller => {
+                let value = self.settings.controller_port.to_string();
+                self.controller_port_input
+                    .update(cx, |input, cx| input.set_value(value, window, cx));
+            }
+            PortField::Secret => {
+                let value = self.settings.secret.clone();
+                self.secret_input
+                    .update(cx, |input, cx| input.set_value(value, window, cx));
+            }
+        }
+    }
+
+    /// 打开单个端口/密钥字段的对话框：只重置并聚焦该字段的输入框。
+    pub(crate) fn open_port_dialog(
+        &mut self,
+        field: PortField,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reset_port_input(field, window, cx);
+        self.ports_dialog = Some(field);
         self.port_focus = true;
         self.port_error = None;
         cx.notify();
     }
 
-    /// 退出端口编辑模式，丢弃未保存的输入。
-    pub(crate) fn cancel_port_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mixed = self.settings.mixed_port.to_string();
-        let ctrl = self.settings.controller_port.to_string();
-        let secret = self.settings.secret.clone();
-        self.mixed_port_input
-            .update(cx, |input, cx| input.set_value(mixed, window, cx));
-        self.controller_port_input
-            .update(cx, |input, cx| input.set_value(ctrl, window, cx));
-        self.secret_input
-            .update(cx, |input, cx| input.set_value(secret, window, cx));
-        self.ports_editing = false;
+    /// 关闭端口/密钥对话框，丢弃未保存的输入。
+    pub(crate) fn close_port_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(field) = self.ports_dialog.take() {
+            self.reset_port_input(field, window, cx);
+        }
         self.port_error = None;
         cx.notify();
     }
 
-    pub(crate) fn apply_ports(&mut self, cx: &mut Context<Self>) {
-        let mixed_raw = self.mixed_port_input.read(cx).value().as_ref().to_string();
-        let ctrl_raw = self
-            .controller_port_input
-            .read(cx)
-            .value()
-            .as_ref()
-            .to_string();
-        let secret = self.secret_input.read(cx).value().trim().to_string();
-        let mixed = parse_port(&mixed_raw);
-        let ctrl = parse_port(&ctrl_raw);
-        if secret.is_empty() || secret.chars().any(char::is_whitespace) {
-            self.port_error = Some("控制密钥不能为空且不能包含空白字符".into());
-            self.show_snackbar("控制密钥不能为空且不能包含空白字符");
+    fn show_port_error(&mut self, message: &str) {
+        self.port_error = Some(message.into());
+        self.show_snackbar(message);
+    }
+
+    pub(crate) fn apply_port(&mut self, cx: &mut Context<Self>) {
+        let Some(field) = self.ports_dialog else {
             return;
-        }
-        match (mixed, ctrl) {
-            (Some(m), Some(c)) if m == c => {
-                self.port_error = Some("混合端口与控制端口不能相同".into());
-                self.show_snackbar("混合端口与控制端口不能相同");
-            }
-            (Some(m), Some(c)) => {
-                let mixed_changed = self.settings.mixed_port != m;
-                let control_changed =
-                    self.settings.controller_port != c || self.settings.secret != secret;
+        };
+        match field {
+            PortField::Mixed => {
+                let raw = self.mixed_port_input.read(cx).value().as_ref().to_string();
+                let Some(m) = parse_port(&raw) else {
+                    self.show_port_error("端口必须是 1024–65535 之间的数字");
+                    return;
+                };
+                if m == self.settings.controller_port {
+                    self.show_port_error("混合代理端口与外部控制端口不能相同");
+                    return;
+                }
+                let changed = self.settings.mixed_port != m;
                 self.settings.mixed_port = m;
-                self.settings.controller_port = c;
-                self.settings.secret = secret;
-                self.ports_editing = false;
+                self.ports_dialog = None;
                 self.port_error = None;
                 self.persist_settings();
                 if self.kernel_running {
-                    if mixed_changed {
+                    let mut proxy_error = None;
+                    if changed {
                         self.core.patch_config(
                             serde_json::json!({ "mixed-port": m }),
                             "更新混合端口失败",
                         );
-                    }
-                    let mut proxy_error = None;
-                    if self.settings.system_proxy && mixed_changed {
-                        if let Err(e) = system_proxy::apply(
-                            true,
-                            m,
-                            &self.settings.system_proxy_bypass,
-                        ) {
-                            proxy_error = Some(e);
+                        if self.settings.system_proxy {
+                            if let Err(e) = system_proxy::apply(
+                                true,
+                                m,
+                                &self.settings.system_proxy_bypass,
+                            ) {
+                                proxy_error = Some(e);
+                            }
                         }
                     }
-                    let message = if control_changed {
-                        if mixed_changed {
-                            "混合端口已生效，控制端口/密钥重启内核后生效"
-                        } else {
-                            "控制端口/密钥已保存，重启内核后生效"
-                        }
-                    } else if mixed_changed {
-                        "混合端口已生效"
+                    let message = if changed {
+                        "混合代理端口已生效"
                     } else {
-                        "端口与密钥已保存"
+                        "混合代理端口已保存"
                     };
                     match proxy_error {
                         Some(e) => self.show_snackbar(format!(
@@ -2730,12 +2737,49 @@ impl Myhomo {
                         None => self.show_snackbar(message),
                     }
                 } else {
-                    self.show_snackbar("端口与密钥已保存，启动内核后生效");
+                    self.show_snackbar("混合代理端口已保存，启动内核后生效");
                 }
             }
-            _ => {
-                self.port_error = Some("端口必须是 1024–65535 之间的数字".into());
-                self.show_snackbar("端口必须是 1024–65535 之间的数字");
+            PortField::Controller => {
+                let raw = self
+                    .controller_port_input
+                    .read(cx)
+                    .value()
+                    .as_ref()
+                    .to_string();
+                let Some(c) = parse_port(&raw) else {
+                    self.show_port_error("端口必须是 1024–65535 之间的数字");
+                    return;
+                };
+                if c == self.settings.mixed_port {
+                    self.show_port_error("混合代理端口与外部控制端口不能相同");
+                    return;
+                }
+                self.settings.controller_port = c;
+                self.ports_dialog = None;
+                self.port_error = None;
+                self.persist_settings();
+                self.show_snackbar(if self.kernel_running {
+                    "外部控制端口已保存，重启内核后生效"
+                } else {
+                    "外部控制端口已保存，启动内核后生效"
+                });
+            }
+            PortField::Secret => {
+                let secret = self.secret_input.read(cx).value().trim().to_string();
+                if secret.is_empty() || secret.chars().any(char::is_whitespace) {
+                    self.show_port_error("控制密钥不能为空且不能包含空白字符");
+                    return;
+                }
+                self.settings.secret = secret;
+                self.ports_dialog = None;
+                self.port_error = None;
+                self.persist_settings();
+                self.show_snackbar(if self.kernel_running {
+                    "控制密钥已保存，重启内核后生效"
+                } else {
+                    "控制密钥已保存，启动内核后生效"
+                });
             }
         }
     }
@@ -3560,13 +3604,28 @@ impl Myhomo {
         self.runtime_editor.update(cx, |state, cx| {
             state.set_soft_wrap(self.settings.editor_line_wrap, window, cx)
         });
-        self.ports_editing = false;
+        self.ports_dialog = None;
         self.test_editing = false;
         self.port_error = None;
         self.test_error = None;
         self.bypass_error = None;
         self.tun_error = None;
         self.dns_error = None;
+    }
+
+    /// 切换外部控制：关闭时内核改用随机内部端点，运行中修改需重启内核生效。
+    pub(crate) fn set_external_control(&mut self, on: bool) {
+        if self.settings.external_control == on {
+            return;
+        }
+        self.settings.external_control = on;
+        self.persist_settings();
+        let state = if on { "已开启" } else { "已关闭" };
+        if self.kernel_running {
+            self.show_snackbar(format!("外部控制{state}，重启内核后生效"));
+        } else {
+            self.show_snackbar(format!("外部控制{state}"));
+        }
     }
 
     pub(crate) fn set_allow_lan(&mut self, on: bool) {
@@ -5638,6 +5697,8 @@ impl Myhomo {
                         this.auto_update_error = None;
                         this.geo_url_dialog = None;
                         this.geo_url_error = None;
+                        this.ports_dialog = None;
+                        this.port_error = None;
                         this.confirm_restore = None;
                         this.confirm_clear_usage = false;
                         this.usage_selected = None;
@@ -5959,6 +6020,98 @@ impl Myhomo {
                     ),
             )
             .into_any_element()
+        } else if let Some(field) = self.ports_dialog {
+            let (headline, dialog_icon, field_element) = match field {
+                PortField::Mixed => (
+                    "混合代理端口",
+                    "swap_horiz",
+                    input_context_menu(
+                        "input-menu-mixed-port",
+                        self.mixed_port_input.clone(),
+                        TextField::new("mixed-port-dialog", &self.mixed_port_input)
+                            .variant(TextFieldVariant::Outlined)
+                            .density(TextFieldDensity::Compact)
+                            .label("混合代理端口")
+                            .input_type(TextFieldInputType::Number)
+                            .placeholder("1–65535")
+                            .supporting_text("HTTP / SOCKS 共用；运行中保存立即生效。")
+                            .w_full(),
+                    )
+                    .into_any_element(),
+                ),
+                PortField::Controller => (
+                    "外部控制端口",
+                    "settings_ethernet",
+                    input_context_menu(
+                        "input-menu-controller-port",
+                        self.controller_port_input.clone(),
+                        TextField::new("controller-port-dialog", &self.controller_port_input)
+                            .variant(TextFieldVariant::Outlined)
+                            .density(TextFieldDensity::Compact)
+                            .label("外部控制端口")
+                            .input_type(TextFieldInputType::Number)
+                            .placeholder("1–65535")
+                            .supporting_text("仅监听 127.0.0.1；重启内核后生效。")
+                            .w_full(),
+                    )
+                    .into_any_element(),
+                ),
+                PortField::Secret => (
+                    "控制密钥",
+                    "key",
+                    input_context_menu(
+                        "input-menu-secret",
+                        self.secret_input.clone(),
+                        TextField::new("controller-secret-dialog", &self.secret_input)
+                            .variant(TextFieldVariant::Outlined)
+                            .density(TextFieldDensity::Compact)
+                            .label("控制密钥")
+                            .placeholder("控制接口密钥")
+                            .supporting_text("本机控制接口的 Bearer 密钥；重启内核后生效。")
+                            .w_full(),
+                    )
+                    .into_any_element(),
+                ),
+            };
+            framed(
+                MaterialDialog::new("ports-dialog")
+                    .icon(icon(dialog_icon, 24., ColorRole::PRIMARY))
+                    .headline(headline)
+                    .width(480.)
+                    .content(
+                        div()
+                            .px(rem(24.))
+                            .pt(rem(8.))
+                            .flex()
+                            .flex_col()
+                            .gap(rem(12.))
+                            .when_some(self.port_error.clone(), |d, error| {
+                                d.child(notice_banner(
+                                    "ports-dialog-error",
+                                    NoticeKind::Danger,
+                                    error,
+                                ))
+                            })
+                            .child(field_element),
+                    )
+                    .action(
+                        material_button("ports-cancel", ButtonVariant::Text)
+                            .label("取消")
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.close_port_dialog(window, cx);
+                            })),
+                    )
+                    .action(
+                        material_button("ports-save", ButtonVariant::Filled)
+                            .icon(icon("check", 18., ColorRole::ON_PRIMARY))
+                            .label("保存")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.apply_port(cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .into_any_element()
         } else if let Some(backup) = self.confirm_restore.clone() {
             let local_files = backup
                 .profiles
@@ -6230,7 +6383,11 @@ impl Render for Myhomo {
         }
         if self.port_focus {
             self.port_focus = false;
-            let input = self.mixed_port_input.clone();
+            let input = match self.ports_dialog {
+                Some(PortField::Controller) => self.controller_port_input.clone(),
+                Some(PortField::Secret) => self.secret_input.clone(),
+                _ => self.mixed_port_input.clone(),
+            };
             window.on_next_frame(move |window, cx| {
                 input.update(cx, |state, cx| state.focus(window, cx));
             });

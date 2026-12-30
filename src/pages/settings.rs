@@ -3,7 +3,8 @@ use gpui_kit_material::prelude::*;
 
 use crate::app::{
     APPEARANCES, DNS_CACHE_ALGORITHMS, DNS_FILTER_MODES, DNS_MODES, INTERFACE_NAME_MODES,
-    LOG_LEVELS, Myhomo, PROCESS_MATCH_MODES, SettingsPane, TUN_CONGESTION_CONTROLLERS, UpdateState,
+    LOG_LEVELS, Myhomo, PROCESS_MATCH_MODES, PortField, SettingsPane, TUN_CONGESTION_CONTROLLERS,
+    UpdateState,
 };
 use crate::backend::build_info::{
     EMBEDDED_KERNEL_RELEASE, EMBEDDED_KERNEL_VERSION, kernel_platform_label,
@@ -40,6 +41,34 @@ fn dns_override_remove_button(key: DnsOverrideKey, cx: &mut Context<Myhomo>) -> 
         this.remove_dns_override_key(key, window, cx);
     }))
     .into_any_element()
+}
+
+/// 端口与密钥设置行：整行可点击，点击打开对应字段的编辑对话框。
+fn ports_click_row(
+    row_id: &'static str,
+    field: PortField,
+    icon_name: &'static str,
+    title: &'static str,
+    supporting: String,
+    trailing: AnyElement,
+    cx: &mut Context<Myhomo>,
+) -> AnyElement {
+    div()
+        .id(row_id)
+        .cursor_pointer()
+        .role(Role::Button)
+        .aria_label(title.to_string())
+        .hover(|style| style.bg(color(ColorRole::SURFACE_CONTAINER_HIGHEST)))
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.open_port_dialog(field, window, cx);
+        }))
+        .child(setting_row(
+            icon_name,
+            title,
+            Some(supporting.into()),
+            Some(trailing),
+        ))
+        .into_any_element()
 }
 
 
@@ -314,7 +343,7 @@ impl Myhomo {
             )
         } else {
             format!(
-                "Concord {EMBEDDED_KERNEL_VERSION} · 混合端口 {} · 控制端口 {}",
+                "Concord {EMBEDDED_KERNEL_VERSION} · 混合端口 {} · 外部控制端口 {}",
                 self.settings.mixed_port, self.settings.controller_port
             )
         };
@@ -374,186 +403,70 @@ impl Myhomo {
             ));
         }
 
-        let ports = if self.ports_editing {
-            let mixed_field = input_context_menu(
-                "input-menu-mixed-port",
-                self.mixed_port_input.clone(),
-                TextField::new("mixed-port", &self.mixed_port_input)
-                    .variant(TextFieldVariant::Outlined)
-                    .density(TextFieldDensity::Compact)
-                    .input_type(TextFieldInputType::Number)
-                    .placeholder("1–65535")
-                    .w(rem(140.)),
-            )
-            .into_any_element();
-            let controller_field = input_context_menu(
-                "input-menu-controller-port",
-                self.controller_port_input.clone(),
-                TextField::new("controller-port", &self.controller_port_input)
-                    .variant(TextFieldVariant::Outlined)
-                    .density(TextFieldDensity::Compact)
-                    .input_type(TextFieldInputType::Number)
-                    .placeholder("1–65535")
-                    .w(rem(140.)),
-            )
-            .into_any_element();
-            let secret_field = input_context_menu(
-                "input-menu-secret",
-                self.secret_input.clone(),
-                TextField::new("controller-secret", &self.secret_input)
-                    .variant(TextFieldVariant::Outlined)
-                    .density(TextFieldDensity::Compact)
-                    .placeholder("控制接口密钥")
-                    .w(rem(180.)),
-            )
-            .into_any_element();
-            group(vec![
-                setting_row(
-                    "swap_horiz",
-                    "混合代理端口",
-                    Some("HTTP / SOCKS".into()),
-                    Some(mixed_field),
-                ),
-                setting_row(
-                    "settings_ethernet",
-                    "控制端口",
-                    Some("仅监听 127.0.0.1".into()),
-                    Some(controller_field),
-                ),
-                setting_row(
-                    "key",
-                    "控制密钥",
-                    Some("本机控制接口的 Bearer 密钥".into()),
-                    Some(secret_field),
-                ),
-                setting_row(
-                    "save",
-                    "保存端口与密钥",
-                    None,
-                    Some(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(rem(8.))
-                            .child(
-                                material_button("cancel-ports", ButtonVariant::Text)
-                                    .button_size(ButtonSize::Small)
-                                    .label("取消")
-                                    .on_click(cx.listener(
-                                        |this, _: &ClickEvent, window, cx| {
-                                            this.cancel_port_edit(window, cx);
-                                        },
-                                    )),
-                            )
-                            .child(
-                                material_button("apply-ports", ButtonVariant::Filled)
-                                    .button_size(ButtonSize::Small)
-                                    .icon(icon("check", 18., ColorRole::ON_PRIMARY))
-                                    .label("保存")
-                                    .on_click(cx.listener(
-                                        |this, _: &ClickEvent, _, cx| {
-                                            this.apply_ports(cx);
-                                            cx.notify();
-                                        },
-                                    )),
-                            )
-                            .into_any_element(),
-                    ),
-                ),
-            ])
-        } else {
-            let trailing = |port: u16, edit: AnyElement| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(rem(4.))
-                    .child(
-                        mono(port.to_string())
-                            .flex_none()
-                            .min_w(rem(48.))
-                            .text_right()
-                            .text_color(color(ColorRole::ON_SURFACE_VARIANT)),
-                    )
-                    .child(edit)
-                    .into_any_element()
-            };
-            let mixed_edit = MaterialTooltip::plain("edit-mixed-port-tip", "编辑端口")
-                .trigger(
-                    IconButton::new("edit-mixed-port", symbol("edit", false), "编辑端口")
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.begin_port_edit(window, cx);
-                        })),
-                )
-                .into_any_element();
-            let controller_edit =
-                MaterialTooltip::plain("edit-controller-port-tip", "编辑端口")
-                    .trigger(
-                        IconButton::new(
-                            "edit-controller-port",
-                            symbol("edit", false),
-                            "编辑端口",
-                        )
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.begin_port_edit(window, cx);
-                        })),
-                    )
-                    .into_any_element();
-            let secret_text = {
-                let secret = self.settings.secret.clone();
-                if secret.chars().count() > 18 {
-                    format!("{}…", secret.chars().take(16).collect::<String>())
-                } else {
-                    secret
-                }
-            };
-            let secret_edit = IconButton::new("edit-secret", symbol("edit", false), "编辑端口与密钥")
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.begin_port_edit(window, cx);
-                }));
-            group(vec![
-                setting_row(
-                    "swap_horiz",
-                    "混合代理端口",
-                    Some("HTTP / SOCKS".into()),
-                    Some(trailing(self.settings.mixed_port, mixed_edit)),
-                ),
-                setting_row(
-                    "settings_ethernet",
-                    "控制端口",
-                    Some("仅监听 127.0.0.1".into()),
-                    Some(trailing(self.settings.controller_port, controller_edit)),
-                ),
-                setting_row(
-                    "key",
-                    "控制密钥",
-                    Some("本机控制接口的 Bearer 密钥".into()),
-                    Some(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(rem(4.))
-                            .child(
-                                mono(secret_text)
-                                    .flex_none()
-                                    .max_w(rem(170.))
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .text_color(color(ColorRole::ON_SURFACE_VARIANT)),
-                            )
-                            .child(secret_edit)
-                            .into_any_element(),
-                    ),
-                ),
-            ])
+        let port_value = |value: String| {
+            mono(value)
+                .flex_none()
+                .min_w(rem(48.))
+                .text_right()
+                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                .into_any_element()
         };
-        let mut ports_section = section("端口与密钥").child(ports);
-        if let Some(error) = &self.port_error {
-            ports_section = ports_section.child(notice_banner(
-                "settings-port-error",
-                NoticeKind::Danger,
-                error.clone(),
-            ));
-        }
+        let secret_text = {
+            let secret = self.settings.secret.clone();
+            if secret.chars().count() > 18 {
+                format!("{}…", secret.chars().take(16).collect::<String>())
+            } else {
+                secret
+            }
+        };
+        let ports = group(vec![
+            ports_click_row(
+                "mixed-port-row",
+                PortField::Mixed,
+                "swap_horiz",
+                "混合代理端口",
+                "HTTP / SOCKS".into(),
+                port_value(self.settings.mixed_port.to_string()),
+                cx,
+            ),
+            setting_row(
+                "public",
+                "外部控制",
+                Some(
+                    "开启后外部程序可通过外部控制端口与密钥访问内核 API；关闭时仅 myhomo 内部使用随机端口与密钥"
+                        .into(),
+                ),
+                Some(
+                    MaterialSwitch::new("sw-external-control", "外部控制")
+                        .icons(SwitchIcons::Both)
+                        .checked(self.settings.external_control)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_external_control(*on);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ),
+            ports_click_row(
+                "controller-port-row",
+                PortField::Controller,
+                "settings_ethernet",
+                "外部控制端口",
+                "仅监听 127.0.0.1".into(),
+                port_value(self.settings.controller_port.to_string()),
+                cx,
+            ),
+            ports_click_row(
+                "controller-secret-row",
+                PortField::Secret,
+                "key",
+                "控制密钥",
+                "本机控制接口的 Bearer 密钥".into(),
+                port_value(secret_text),
+                cx,
+            ),
+        ]);
+        let ports_section = section("端口与密钥").child(ports);
 
         let access_rows = vec![
             setting_row(

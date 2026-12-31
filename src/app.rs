@@ -229,6 +229,10 @@ pub(crate) enum SettingField {
     ProxyBypass,
     Hosts,
     DnsHijack,
+    TunMtu,
+    TunUdpTimeout,
+    TunRouteAddress,
+    TunRouteExclude,
     TestUrl,
     DelayTimeout,
     UserAgent,
@@ -246,6 +250,10 @@ impl SettingField {
             Self::ProxyBypass => "排除域名",
             Self::Hosts => "Hosts 覆写",
             Self::DnsHijack => "DNS 劫持",
+            Self::TunMtu => "MTU",
+            Self::TunUdpTimeout => "UDP 超时（秒）",
+            Self::TunRouteAddress => "路由地址（route-address）",
+            Self::TunRouteExclude => "排除路由地址",
             Self::TestUrl => "测速链接",
             Self::DelayTimeout => "延迟测试超时",
             Self::UserAgent => "User-Agent",
@@ -262,6 +270,10 @@ impl SettingField {
             Self::GeoInterval => "schedule",
             Self::ProxyBypass => "block",
             Self::Hosts | Self::DnsHijack => "dns",
+            Self::TunMtu => "tune",
+            Self::TunUdpTimeout => "timer",
+            Self::TunRouteAddress => "route",
+            Self::TunRouteExclude => "block",
             Self::TestUrl => "link",
             Self::DelayTimeout => "timer",
             Self::UserAgent => "http",
@@ -279,6 +291,10 @@ impl SettingField {
             Self::ProxyBypass => "分号或逗号分隔；保存后立即应用到已开启的系统代理。",
             Self::Hosts => "域名=地址，分号或逗号分隔，例如 example.com=1.2.3.4；留空清除覆写。",
             Self::DnsHijack => "逗号分隔，例如 any:53；保存后在内核运行且开启 TUN 时重载。",
+            Self::TunMtu => "范围 1280–65535；TUN 运行时保存后重载。",
+            Self::TunUdpTimeout => "范围 1–86400 秒；TUN 运行时保存后重载。",
+            Self::TunRouteAddress => "逗号分隔的 CIDR，留空使用内核默认路由。",
+            Self::TunRouteExclude => "逗号分隔的 CIDR，例如 10.0.0.0/8。",
             Self::TestUrl => "http/https 地址，用于延迟测试与测速。",
             Self::DelayTimeout => "毫秒，500–60000。",
             Self::UserAgent => "留空使用 clash.meta；写入内核 global-ua。",
@@ -312,6 +328,10 @@ impl SettingField {
             Self::ProxyBypass => Some("localhost;127.0.0.1"),
             Self::Hosts => Some("example.com=1.2.3.4"),
             Self::DnsHijack => Some("any:53"),
+            Self::TunMtu => Some("1280–65535"),
+            Self::TunUdpTimeout => Some("300"),
+            Self::TunRouteAddress => Some("例如 0.0.0.0/0"),
+            Self::TunRouteExclude => Some("例如 10.0.0.0/8"),
             Self::TestUrl => Some("https://www.gstatic.com/generate_204"),
             Self::DelayTimeout => Some("500–60000"),
             Self::UserAgent => None,
@@ -341,6 +361,7 @@ impl SettingField {
             Self::MixedPort | Self::ControllerPort | Self::GeoInterval | Self::DelayTimeout => {
                 Some(TextFieldInputType::Number)
             }
+            Self::TunMtu | Self::TunUdpTimeout => Some(TextFieldInputType::Number),
             Self::DnsOverride(key) => match key {
                 DnsOverrideKey::FakeIpTtl
                 | DnsOverrideKey::CacheMaxSize
@@ -361,6 +382,10 @@ impl SettingField {
             Self::ProxyBypass => "proxy-bypass-dialog",
             Self::Hosts => "dns-hosts-dialog",
             Self::DnsHijack => "tun-hijack-dialog",
+            Self::TunMtu => "tun-mtu-dialog",
+            Self::TunUdpTimeout => "tun-udp-timeout-dialog",
+            Self::TunRouteAddress => "tun-route-address-dialog",
+            Self::TunRouteExclude => "tun-route-exclude-dialog",
             Self::TestUrl => "test-url-dialog",
             Self::DelayTimeout => "test-timeout-dialog",
             Self::UserAgent => "user-agent-dialog",
@@ -395,6 +420,10 @@ impl SettingField {
             Self::ProxyBypass => "input-menu-proxy-bypass",
             Self::Hosts => "input-menu-dns-hosts",
             Self::DnsHijack => "input-menu-tun-hijack",
+            Self::TunMtu => "input-menu-tun-mtu",
+            Self::TunUdpTimeout => "input-menu-tun-udp-timeout",
+            Self::TunRouteAddress => "input-menu-tun-route-address",
+            Self::TunRouteExclude => "input-menu-tun-route-exclude",
             Self::TestUrl => "input-menu-test-url",
             Self::DelayTimeout => "input-menu-test-timeout",
             Self::UserAgent => "input-menu-user-agent",
@@ -653,7 +682,6 @@ pub struct Myhomo {
     pub(crate) tun_exclude_input: Entity<InputState>,
     pub(crate) tun_route_address_input: Entity<InputState>,
     pub(crate) interface_name_input: Entity<InputState>,
-    pub(crate) tun_error: Option<String>,
     pub(crate) dns_nameserver_input: Entity<InputState>,
     pub(crate) dns_fallback_input: Entity<InputState>,
     pub(crate) dns_proxy_ns_input: Entity<InputState>,
@@ -1174,7 +1202,6 @@ impl Myhomo {
             tun_exclude_input,
             tun_route_address_input,
             interface_name_input,
-            tun_error: None,
             dns_nameserver_input,
             dns_fallback_input,
             dns_proxy_ns_input,
@@ -2901,6 +2928,10 @@ impl Myhomo {
             SettingField::ProxyBypass => self.bypass_input.clone(),
             SettingField::Hosts => self.hosts_input.clone(),
             SettingField::DnsHijack => self.tun_dns_hijack_input.clone(),
+            SettingField::TunMtu => self.tun_mtu_input.clone(),
+            SettingField::TunUdpTimeout => self.tun_udp_timeout_input.clone(),
+            SettingField::TunRouteAddress => self.tun_route_address_input.clone(),
+            SettingField::TunRouteExclude => self.tun_exclude_input.clone(),
             SettingField::TestUrl => self.test_url_input.clone(),
             SettingField::DelayTimeout => self.test_timeout_input.clone(),
             SettingField::UserAgent => self.user_agent_input.clone(),
@@ -2975,6 +3006,10 @@ impl Myhomo {
             SettingField::ProxyBypass => self.settings.system_proxy_bypass.clone(),
             SettingField::Hosts => self.settings.hosts.clone(),
             SettingField::DnsHijack => self.settings.tun_dns_hijack.clone(),
+            SettingField::TunMtu => self.settings.tun_mtu.to_string(),
+            SettingField::TunUdpTimeout => self.settings.tun_udp_timeout.to_string(),
+            SettingField::TunRouteAddress => self.settings.tun_route_address.clone(),
+            SettingField::TunRouteExclude => self.settings.tun_route_exclude_address.clone(),
             SettingField::TestUrl => self.settings.test_url.clone(),
             SettingField::DelayTimeout => self.settings.delay_timeout_ms.to_string(),
             SettingField::UserAgent => self.settings.user_agent.clone(),
@@ -3173,6 +3208,66 @@ impl Myhomo {
                 self.settings.tun_dns_hijack = hijack.join(",");
                 self.reload_tun_setting();
                 self.show_snackbar("DNS 劫持已保存");
+                Ok(())
+            }
+            SettingField::TunMtu => {
+                let raw = self.tun_mtu_input.read(cx).value().trim().to_string();
+                let Some(mtu) = raw
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|value| (1280..=65535).contains(value))
+                else {
+                    return Err("MTU 必须是 1280–65535 之间的整数".into());
+                };
+                self.settings.tun_mtu = mtu;
+                self.reload_tun_setting();
+                self.show_snackbar("MTU 已保存");
+                Ok(())
+            }
+            SettingField::TunUdpTimeout => {
+                let raw = self
+                    .tun_udp_timeout_input
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .to_string();
+                let Some(udp) = raw
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|value| (1..=86_400).contains(value))
+                else {
+                    return Err("UDP 超时必须是 1–86400 之间的整数（秒）".into());
+                };
+                self.settings.tun_udp_timeout = udp;
+                self.reload_tun_setting();
+                self.show_snackbar("UDP 超时已保存");
+                Ok(())
+            }
+            SettingField::TunRouteAddress => {
+                let raw = self
+                    .tun_route_address_input
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .to_string();
+                let route = split_list(&raw);
+                if let Some(bad) = route.iter().find(|item| !valid_cidr(item)) {
+                    return Err(format!("路由地址不是有效的 CIDR：{bad}"));
+                }
+                self.settings.tun_route_address = route.join(",");
+                self.reload_tun_setting();
+                self.show_snackbar("路由地址已保存");
+                Ok(())
+            }
+            SettingField::TunRouteExclude => {
+                let raw = self.tun_exclude_input.read(cx).value().trim().to_string();
+                let exclude = split_list(&raw);
+                if let Some(bad) = exclude.iter().find(|item| !valid_cidr(item)) {
+                    return Err(format!("排除路由地址不是有效的 CIDR：{bad}"));
+                }
+                self.settings.tun_route_exclude_address = exclude.join(",");
+                self.reload_tun_setting();
+                self.show_snackbar("排除路由地址已保存");
                 Ok(())
             }
             SettingField::TestUrl => {
@@ -3529,46 +3624,6 @@ impl Myhomo {
         }
         self.settings.tun_disable_icmp_forwarding = on;
         self.reload_tun_setting();
-    }
-
-    pub(crate) fn save_tun_advanced(&mut self, cx: &mut Context<Self>) {
-        let mtu_raw = self.tun_mtu_input.read(cx).value().trim().to_string();
-        let udp_raw = self.tun_udp_timeout_input.read(cx).value().trim().to_string();
-        let exclude_raw = self.tun_exclude_input.read(cx).value().trim().to_string();
-        let route_raw = self.tun_route_address_input.read(cx).value().trim().to_string();
-        let Some(mtu) = mtu_raw.parse::<u32>().ok().filter(|v| (1280..=65535).contains(v)) else {
-            self.tun_error = Some("MTU 必须是 1280–65535 之间的整数".into());
-            self.show_snackbar("MTU 必须是 1280–65535 之间的整数");
-            cx.notify();
-            return;
-        };
-        let Some(udp) = udp_raw.parse::<u32>().ok().filter(|v| (1..=86_400).contains(v)) else {
-            self.tun_error = Some("UDP 超时必须是 1–86400 之间的整数（秒）".into());
-            self.show_snackbar("UDP 超时必须是 1–86400 之间的整数（秒）");
-            cx.notify();
-            return;
-        };
-        let exclude = split_list(&exclude_raw);
-        if let Some(bad) = exclude.iter().find(|item| !valid_cidr(item)) {
-            self.tun_error = Some(format!("排除路由地址不是有效的 CIDR：{bad}"));
-            self.show_snackbar(format!("排除路由地址不是有效的 CIDR：{bad}"));
-            cx.notify();
-            return;
-        }
-        let route = split_list(&route_raw);
-        if let Some(bad) = route.iter().find(|item| !valid_cidr(item)) {
-            self.tun_error = Some(format!("路由地址不是有效的 CIDR：{bad}"));
-            self.show_snackbar(format!("路由地址不是有效的 CIDR：{bad}"));
-            cx.notify();
-            return;
-        }
-        self.settings.tun_mtu = mtu;
-        self.settings.tun_udp_timeout = udp;
-        self.settings.tun_route_exclude_address = exclude.join(",");
-        self.settings.tun_route_address = route.join(",");
-        self.tun_error = None;
-        self.reload_tun_setting();
-        cx.notify();
     }
 
     pub(crate) fn open_dns_override_add(&mut self, cx: &mut Context<Self>) {
@@ -3942,7 +3997,6 @@ impl Myhomo {
         });
         self.setting_dialog = None;
         self.setting_error = None;
-        self.tun_error = None;
     }
 
     /// 切换外部控制：关闭时内核改用随机内部端点，运行中修改需重启内核生效。

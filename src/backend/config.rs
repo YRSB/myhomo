@@ -1766,6 +1766,42 @@ rules:
     }
 
     #[test]
+    fn provider_source_path_prefers_explicit_path() {
+        let data = Path::new("/tmp/myhomo");
+        let text = "proxy-providers:\n  p:\n    type: http\n    url: https://example.com/p.yaml\n    path: custom/p.yaml\n";
+        assert_eq!(
+            provider_source_path(data, text, "p"),
+            Some(data.join("custom/p.yaml"))
+        );
+    }
+
+    #[test]
+    fn provider_source_path_hashes_url_without_path() {
+        let data = Path::new("/tmp/myhomo");
+        let text = "proxy-providers:\n  verify-proxy:\n    type: http\n    url: http://127.0.0.1:39012/verify-proxy.yaml\n";
+        assert_eq!(
+            provider_source_path(data, text, "verify-proxy"),
+            Some(
+                data.join("proxies")
+                    .join("40eb6c984e96245a190b6345a82f4cb3")
+            )
+        );
+    }
+
+    #[test]
+    fn provider_source_path_missing_inputs_return_none() {
+        let data = Path::new("/tmp/myhomo");
+        let text = "proxy-providers:\n  local:\n    type: file\n    path: ./local.yaml\n  empty:\n    type: http\n";
+        assert_eq!(provider_source_path(data, text, "empty"), None);
+        assert_eq!(provider_source_path(data, text, "absent"), None);
+        assert_eq!(provider_source_path(data, ":::", "p"), None);
+        assert_eq!(
+            provider_source_path(data, "proxy-providers:\n  p:\n    type: http\n    path: ''\n    url: ''\n", "p"),
+            None
+        );
+    }
+
+    #[test]
     fn runtime_config_preserves_proxy_group_order() {
         let data = std::env::temp_dir().join(format!("myhomo-runtime-groups-{}", now_millis()));
         fs::create_dir_all(data.join("profiles")).unwrap();

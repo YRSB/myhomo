@@ -730,6 +730,8 @@ pub struct Myhomo {
     pub(crate) kernel_version: String,
     pub(crate) kernel_message: Option<String>,
     pub(crate) kernel_pid: u32,
+    /// 本次内核进程的启动时刻；未运行或尚不知道时为 `None`。
+    pub(crate) kernel_started_at: Option<Instant>,
     pub(crate) kernel_warnings: Vec<String>,
     pub(crate) helper_ready: bool,
     /// 已安装的 Helper 能响应，但其构建标识与当前应用不同，需要更新。
@@ -1232,6 +1234,7 @@ impl Myhomo {
             kernel_version: String::new(),
             kernel_message: None,
             kernel_pid: 0,
+            kernel_started_at: None,
             kernel_warnings: Vec::new(),
             helper_ready: helper_probe.ready,
             helper_outdated: helper_probe.ready && !helper_probe.current,
@@ -1559,6 +1562,25 @@ impl Myhomo {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(60))
                     .await;
+            }
+        })
+        .detach();
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                if this
+                    .update(cx, |this, cx| {
+                        if this.kernel_running && this.page == "home" && !this.window_hidden {
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
             }
         })
         .detach();
@@ -4831,11 +4853,13 @@ impl Myhomo {
                 version,
                 pid,
                 warnings,
+                started_at,
             } => {
                 self.kernel_running = true;
                 self.kernel_starting = false;
                 self.kernel_version = version;
                 self.kernel_pid = pid;
+                self.kernel_started_at = Some(started_at);
                 self.kernel_warnings = warnings;
                 self.kernel_message = None;
                 self.proxies_loaded = false;
@@ -4880,6 +4904,7 @@ impl Myhomo {
                 self.kernel_running = false;
                 self.kernel_starting = false;
                 self.kernel_pid = 0;
+                self.kernel_started_at = None;
                 self.tun = TunRuntime {
                     wanted: self.settings.tun,
                     ..Default::default()
@@ -4907,6 +4932,7 @@ impl Myhomo {
                 self.kernel_running = false;
                 self.kernel_starting = false;
                 self.kernel_pid = 0;
+                self.kernel_started_at = None;
                 self.tun = TunRuntime {
                     wanted: self.settings.tun,
                     ..Default::default()

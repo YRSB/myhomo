@@ -344,6 +344,7 @@ pub enum CoreEvent {
         version: String,
         pid: u32,
         warnings: Vec<String>,
+        started_at: Instant,
     },
     TunState {
         state: TunRuntime,
@@ -966,6 +967,7 @@ impl Core {
             }
         };
 
+        let started_at = Instant::now();
         let mut version = None;
         let deadline = Instant::now() + Duration::from_secs(12);
         while Instant::now() < deadline {
@@ -1046,6 +1048,7 @@ impl Core {
             version,
             pid,
             warnings,
+            started_at,
         });
         self.emit(CoreEvent::TunState { state: tun_state });
         if runtime_tun_failed {

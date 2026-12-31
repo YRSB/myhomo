@@ -33,6 +33,20 @@ pub fn ago_text(ts: u64) -> String {
     }
 }
 
+/// 内核运行时长文本：不足一天用 `时:分:秒`，超过一天用 `天:时:分:秒`，
+/// 时、分、秒两位数补零，如 `23:59:59`、`1:10:29:38`。
+pub fn uptime_text(elapsed: std::time::Duration) -> String {
+    let total = elapsed.as_secs();
+    let hours = total / 3_600;
+    let minutes = total % 3_600 / 60;
+    let seconds = total % 60;
+    if hours >= 24 {
+        format!("{}:{:02}:{minutes:02}:{seconds:02}", hours / 24, hours % 24)
+    } else {
+        format!("{hours:02}:{minutes:02}:{seconds:02}")
+    }
+}
+
 /// RFC 3339 时间（内核给出的 `2026-12-19T08:01:02Z`，可带小数秒与时区）转为 Unix 秒。
 /// 无法解析，或时间早于 1970 年（如 Go 的零值时间）时返回 `None`。
 pub fn rfc3339_to_unix(text: &str) -> Option<u64> {
@@ -310,6 +324,23 @@ mod tests {
         assert_eq!(ago_text(now - 90), "1 分钟前");
         assert_eq!(ago_text(now - 7_200), "2 小时前");
         assert_eq!(ago_text(now - 3 * 86_400), "3 天前");
+    }
+
+    #[test]
+    fn uptime_text_formats_days_hours_minutes_seconds() {
+        let secs = std::time::Duration::from_secs;
+        assert_eq!(uptime_text(secs(0)), "00:00:00");
+        assert_eq!(uptime_text(secs(59)), "00:00:59");
+        assert_eq!(uptime_text(secs(60)), "00:01:00");
+        assert_eq!(uptime_text(secs(3_599)), "00:59:59");
+        assert_eq!(uptime_text(secs(3_600)), "01:00:00");
+        assert_eq!(uptime_text(secs(86_399)), "23:59:59");
+        assert_eq!(uptime_text(secs(86_400)), "1:00:00:00");
+        assert_eq!(
+            uptime_text(secs(86_400 + 10 * 3_600 + 29 * 60 + 38)),
+            "1:10:29:38"
+        );
+        assert_eq!(uptime_text(secs(3 * 86_400)), "3:00:00:00");
     }
 
     #[test]

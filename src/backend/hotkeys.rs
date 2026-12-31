@@ -938,7 +938,7 @@ mod imp {
         };
         let previous = std::mem::take(&mut *active);
         for (hotkey, _) in &previous {
-            let _ = manager.unregister(hotkey);
+            let _ = manager.unregister(hotkey.clone());
         }
         match register_bindings(&manager, &bindings) {
             Ok(registered) => {

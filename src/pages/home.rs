@@ -5,7 +5,7 @@ use crate::app::{MODES, Myhomo, is_group, mode_label, unprobeable_kind};
 use crate::backend::usage::{self, UsageFilter, UsageRange};
 use crate::domain::format::{bytes_text, format_speed, thousands};
 use crate::domain::rules::effective_rule_count;
-use crate::domain::time::{expire_date_text, now_day_hour};
+use crate::domain::time::{expire_date_text, now_day_hour, uptime_text};
 use crate::ui::*;
 
 fn home_card() -> Div {
@@ -150,12 +150,16 @@ impl Myhomo {
         } else {
             String::new()
         };
+        let kernel_status = match self.kernel_started_at {
+            Some(started) => format!(
+                "内核运行中 · Concord {} · 已运行 {}",
+                self.kernel_version,
+                uptime_text(started.elapsed())
+            ),
+            None => format!("内核运行中 · Concord {}", self.kernel_version),
+        };
         let main = vec![
-            status_line(
-                ColorRole::SUCCESS,
-                ink,
-                format!("内核运行中 · Concord {}", self.kernel_version),
-            )
+            status_line(ColorRole::SUCCESS, ink, kernel_status)
             .into_any_element(),
             text(
                 TypeRole::HeadlineMedium,

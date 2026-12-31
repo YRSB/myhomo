@@ -24,6 +24,7 @@ CloseApplications=force
 RestartApplications=no
 UninstallDisplayIcon={app}\myhomo.exe
 UninstallDisplayName=myhomo
+SetupIconFile=resources\icons\myhomo.ico
 SetupLogging=yes
 
 [Languages]

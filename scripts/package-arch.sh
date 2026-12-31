@@ -34,6 +34,15 @@ for path in "$binary" "$kernel" "$template" \
     fi
 done
 
+hicolor_sizes=(16 22 24 32 48 64 128 256 512)
+for size in "${hicolor_sizes[@]}"; do
+    png="$root/packaging/arch/hicolor/${size}x${size}/apps/myhomo.png"
+    if [[ ! -f "$png" ]]; then
+        echo "缺少 hicolor 图标：$png" >&2
+        exit 1
+    fi
+done
+
 if [[ "$(id -u)" -eq 0 ]]; then
     echo "makepkg 不能以 root 运行，请使用普通用户执行本脚本" >&2
     exit 1
@@ -65,6 +74,9 @@ cp "$kernel" "$work/concord"
 cp "$root/packaging/arch/myhomo.install" "$work/myhomo.install"
 cp "$root/packaging/arch/myhomo.desktop" "$work/myhomo.desktop"
 cp "$root/packaging/arch/myhomo.svg" "$work/myhomo.svg"
+for size in "${hicolor_sizes[@]}"; do
+    cp "$root/packaging/arch/hicolor/${size}x${size}/apps/myhomo.png" "$work/myhomo-${size}.png"
+done
 
 (
     cd "$work"

@@ -35,8 +35,17 @@ source=(
   'concord'
   'myhomo.desktop'
   'myhomo.svg'
+  'myhomo-16.png'
+  'myhomo-22.png'
+  'myhomo-24.png'
+  'myhomo-32.png'
+  'myhomo-48.png'
+  'myhomo-64.png'
+  'myhomo-128.png'
+  'myhomo-256.png'
+  'myhomo-512.png'
 )
-sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 _kernel_fingerprint=0000000000000000
 
@@ -45,6 +54,9 @@ package() {
   install -Dm755 "$srcdir/concord" "$pkgdir/opt/myhomo/bin/concord-${_kernel_fingerprint}"
   install -Dm644 "$srcdir/myhomo.desktop" "$pkgdir/usr/share/applications/myhomo.desktop"
   install -Dm644 "$srcdir/myhomo.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/myhomo.svg"
+  for size in 16 22 24 32 48 64 128 256 512; do
+    install -Dm644 "$srcdir/myhomo-${size}.png" "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/myhomo.png"
+  done
   install -d "$pkgdir/usr/bin"
   ln -s /opt/myhomo/myhomo "$pkgdir/usr/bin/myhomo"
 }

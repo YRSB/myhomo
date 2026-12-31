@@ -96,4 +96,90 @@ fn main() {
     let base_version = release.split('+').next().unwrap_or(release.as_str()).to_string();
     println!("cargo:rustc-env=MYHOMO_KERNEL_VERSION={base_version}");
     println!("cargo:rustc-env=MYHOMO_KERNEL_RELEASE={release}");
+
+    if target_os == "windows" {
+        embed_windows_app_icon(&manifest, &out_dir);
+    }
+}
+
+/// 将 `resources/icons/myhomo.ico` 编译为标准 Win32 `.res` 文件并链接到 `myhomo.exe`，
+/// 无需额外安装 `rc.exe` 或第三方构建依赖。
+fn embed_windows_app_icon(manifest: &std::path::Path, out_dir: &std::path::Path) {
+    let ico_path = manifest.join("resources").join("icons").join("myhomo.ico");
+    println!("cargo:rerun-if-changed={}", ico_path.display());
+    let ico = fs::read(&ico_path)
+        .unwrap_or_else(|error| panic!("读取应用图标 {} 失败：{error}", ico_path.display()));
+    let res_bytes = build_icon_res(&ico)
+        .unwrap_or_else(|error| panic!("解析图标 {} 失败：{error}", ico_path.display()));
+    let res_path = out_dir.join("myhomo-icon.res");
+    fs::write(&res_path, res_bytes)
+        .unwrap_or_else(|error| panic!("写入资源文件 {} 失败：{error}", res_path.display()));
+    println!("cargo:rustc-link-arg-bin=myhomo={}", res_path.display());
+}
+
+fn push_res_entry(out: &mut Vec<u8>, res_type: u16, res_id: u16, data: &[u8]) {
+    let data_size = u32::try_from(data.len()).expect("icon resource size fits u32");
+    out.extend_from_slice(&data_size.to_le_bytes());
+    out.extend_from_slice(&32u32.to_le_bytes()); // HeaderSize
+    out.extend_from_slice(&0xffffu16.to_le_bytes());
+    out.extend_from_slice(&res_type.to_le_bytes());
+    out.extend_from_slice(&0xffffu16.to_le_bytes());
+    out.extend_from_slice(&res_id.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes()); // DataVersion
+    out.extend_from_slice(&0x1010u16.to_le_bytes()); // MemoryFlags: MOVEABLE | PURE
+    out.extend_from_slice(&0x0409u16.to_le_bytes()); // LanguageId: en-US
+    out.extend_from_slice(&0u32.to_le_bytes()); // Version
+    out.extend_from_slice(&0u32.to_le_bytes()); // Characteristics
+    out.extend_from_slice(data);
+    while out.len() % 4 != 0 {
+        out.push(0);
+    }
+}
+
+fn build_icon_res(ico: &[u8]) -> Result<Vec<u8>, String> {
+    if ico.len() < 6 {
+        return Err("ICO 文件头过短".into());
+    }
+    let reserved = u16::from_le_bytes([ico[0], ico[1]]);
+    let ico_type = u16::from_le_bytes([ico[2], ico[3]]);
+    let count = u16::from_le_bytes([ico[4], ico[5]]);
+    if reserved != 0 || ico_type != 1 || count == 0 {
+        return Err("无效的 ICO 文件头".into());
+    }
+    let dir_len = 6 + usize::from(count) * 16;
+    if ico.len() < dir_len {
+        return Err("ICO 目录表越界".into());
+    }
+
+    // Standard Win32 32-byte empty resource header
+    let mut res = Vec::with_capacity(ico.len() + 256);
+    res.extend_from_slice(&0u32.to_le_bytes());
+    res.extend_from_slice(&32u32.to_le_bytes());
+    res.extend_from_slice(&[0xff, 0xff, 0x00, 0x00, 0xff, 0xff, 0x00, 0x00]);
+    res.extend_from_slice(&[0u8; 16]);
+
+    let mut group_data = Vec::with_capacity(6 + usize::from(count) * 14);
+    group_data.extend_from_slice(&ico[..6]);
+
+    for idx in 0..usize::from(count) {
+        let entry = &ico[6 + idx * 16..6 + (idx + 1) * 16];
+        let size = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]) as usize;
+        let offset = u32::from_le_bytes([entry[12], entry[13], entry[14], entry[15]]) as usize;
+        let end = offset
+            .checked_add(size)
+            .ok_or_else(|| "ICO 图像偏移溢出".to_string())?;
+        if end > ico.len() {
+            return Err("ICO 图像数据越界".into());
+        }
+        let icon_id = u16::try_from(idx + 1).map_err(|_| "ICO 帧数过多".to_string())?;
+        // RT_ICON = 3
+        push_res_entry(&mut res, 3, icon_id, &ico[offset..end]);
+        // GRPICONDIRENTRY: first 12 bytes of ICONDIRENTRY + 2-byte nID
+        group_data.extend_from_slice(&entry[..12]);
+        group_data.extend_from_slice(&icon_id.to_le_bytes());
+    }
+
+    // RT_GROUP_ICON = 14, group ID = 1
+    push_res_entry(&mut res, 14, 1, &group_data);
+    Ok(res)
 }

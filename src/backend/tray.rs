@@ -180,128 +180,34 @@ pub fn request_show_from_ipc() {
     }
 }
 
+/// 嵌入的托盘图标帧，由 `scripts/generate-icons.py` 从 `assets/icons/master/tray-*.svg` 生成，
+/// 为行优先 straight-alpha RGBA，长度恒为 `size * size * 4`。
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 mod icon {
-    pub(super) const SIZE: usize = 32;
+    pub(super) const SIZES: [u32; 5] = [16, 20, 24, 32, 48];
 
-    pub(super) struct Pixel {
-        pub red: f32,
-        pub green: f32,
-        pub blue: f32,
-        pub alpha: f32,
-    }
-
-    pub(super) fn rasterize(running: bool) -> Vec<Pixel> {
-        let (top, bottom) = if running {
-            (
-                (0x67 as f32, 0x50 as f32, 0xA4 as f32),
-                (0x4F as f32, 0x37 as f32, 0x8B as f32),
-            )
-        } else {
-            (
-                (0x9E as f32, 0xA2 as f32, 0xA8 as f32),
-                (0x6E as f32, 0x72 as f32, 0x78 as f32),
-            )
-        };
-        const BOUNDS_LEFT: f32 = 2.0;
-        const BOUNDS_TOP: f32 = 2.0;
-        const BOUNDS_RIGHT: f32 = 30.0;
-        const BOUNDS_BOTTOM: f32 = 30.0;
-        const CORNER_RADIUS: f32 = 7.0;
-        const STROKE_RADIUS: f32 = 1.65;
-        const STROKES: [(f32, f32, f32, f32); 7] = [
-            (8.5, 13.0, 8.5, 21.0),
-            (8.5, 13.0, 12.0, 10.8),
-            (12.0, 10.8, 15.5, 13.0),
-            (15.5, 13.0, 15.5, 21.0),
-            (15.5, 13.0, 19.5, 10.8),
-            (19.5, 10.8, 23.5, 13.0),
-            (23.5, 13.0, 23.5, 21.0),
-        ];
-        const SAMPLES: i32 = 4;
-
-        let mut pixels = Vec::with_capacity(SIZE * SIZE);
-        for y in 0..SIZE {
-            for x in 0..SIZE {
-                let mut inside = 0;
-                let mut glyph = 0;
-                for sy in 0..SAMPLES {
-                    for sx in 0..SAMPLES {
-                        let sample_x = x as f32 + (sx as f32 + 0.5) / SAMPLES as f32;
-                        let sample_y = y as f32 + (sy as f32 + 0.5) / SAMPLES as f32;
-                        if !inside_rounded_rect(
-                            sample_x,
-                            sample_y,
-                            BOUNDS_LEFT,
-                            BOUNDS_TOP,
-                            BOUNDS_RIGHT,
-                            BOUNDS_BOTTOM,
-                            CORNER_RADIUS,
-                        ) {
-                            continue;
-                        }
-                        inside += 1;
-                        if STROKES.iter().any(|&(ax, ay, bx, by)| {
-                            segment_distance(sample_x, sample_y, ax, ay, bx, by) <= STROKE_RADIUS
-                        }) {
-                            glyph += 1;
-                        }
-                    }
-                }
-                let total = (SAMPLES * SAMPLES) as f32;
-                let alpha = inside as f32 / total;
-                let glyph_alpha = glyph as f32 / total;
-                let t = (y as f32 / (SIZE - 1) as f32).clamp(0.0, 1.0);
-                let mut red = top.0 + (bottom.0 - top.0) * t;
-                let mut green = top.1 + (bottom.1 - top.1) * t;
-                let mut blue = top.2 + (bottom.2 - top.2) * t;
-                if glyph_alpha > 0.0 {
-                    red += (255.0 - red) * glyph_alpha;
-                    green += (255.0 - green) * glyph_alpha;
-                    blue += (255.0 - blue) * glyph_alpha;
-                }
-                pixels.push(Pixel {
-                    red,
-                    green,
-                    blue,
-                    alpha,
-                });
-            }
+    pub(super) fn frame(running: bool, size: u32) -> &'static [u8] {
+        match (running, size) {
+            (true, 16) => include_bytes!("../../resources/icons/tray/running-16.rgba"),
+            (true, 20) => include_bytes!("../../resources/icons/tray/running-20.rgba"),
+            (true, 24) => include_bytes!("../../resources/icons/tray/running-24.rgba"),
+            (true, 32) => include_bytes!("../../resources/icons/tray/running-32.rgba"),
+            (true, 48) => include_bytes!("../../resources/icons/tray/running-48.rgba"),
+            (false, 16) => include_bytes!("../../resources/icons/tray/stopped-16.rgba"),
+            (false, 20) => include_bytes!("../../resources/icons/tray/stopped-20.rgba"),
+            (false, 24) => include_bytes!("../../resources/icons/tray/stopped-24.rgba"),
+            (false, 32) => include_bytes!("../../resources/icons/tray/stopped-32.rgba"),
+            (false, 48) => include_bytes!("../../resources/icons/tray/stopped-48.rgba"),
+            _ => panic!("没有 {size}px 的托盘图标帧"),
         }
-        pixels
     }
 
-    fn inside_rounded_rect(
-        x: f32,
-        y: f32,
-        left: f32,
-        top: f32,
-        right: f32,
-        bottom: f32,
-        radius: f32,
-    ) -> bool {
-        let half_width = (right - left) / 2.0;
-        let half_height = (bottom - top) / 2.0;
-        let center_x = (left + right) / 2.0;
-        let center_y = (top + bottom) / 2.0;
-        let qx = (x - center_x).abs() - (half_width - radius);
-        let qy = (y - center_y).abs() - (half_height - radius);
-        let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
-        outside + qx.max(qy).min(0.0) <= radius
-    }
-
-    fn segment_distance(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
-        let dx = bx - ax;
-        let dy = by - ay;
-        let length_squared = dx * dx + dy * dy;
-        let t = if length_squared <= f32::EPSILON {
-            0.0
-        } else {
-            (((px - ax) * dx + (py - ay) * dy) / length_squared).clamp(0.0, 1.0)
-        };
-        let closest_x = ax + dx * t;
-        let closest_y = ay + dy * t;
-        ((px - closest_x).powi(2) + (py - closest_y).powi(2)).sqrt()
+    /// 取不小于目标像素的最小嵌入尺寸；目标超过最大帧时取最大帧。
+    pub(super) fn size_for(target: u32) -> u32 {
+        SIZES
+            .into_iter()
+            .find(|&size| size >= target)
+            .unwrap_or(SIZES[SIZES.len() - 1])
     }
 }
 
@@ -334,11 +240,11 @@ mod imp {
             WindowsAndMessaging::{
                 AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW,
                 DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW,
-                EnumWindows, GetClassNameW, GetCursorPos, GetMessageW, GetWindowPlacement, HMENU,
-                ICONINFO, IDI_APPLICATION,
+                EnumWindows, GetClassNameW, GetCursorPos, GetMessageW, GetSystemMetrics,
+                GetWindowPlacement, HMENU, ICONINFO, IDI_APPLICATION,
                 IsIconic, IsWindowVisible, LoadIconW, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
                 MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
-                RegisterWindowMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED,
+                RegisterWindowMessageW, SM_CXSMICON, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED,
                 SetForegroundWindow, SetMenuDefaultItem, ShowWindow, TPM_BOTTOMALIGN,
                 TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, UnregisterClassW,
                 WINDOWPLACEMENT, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK,
@@ -859,7 +765,7 @@ mod imp {
         }
     }
 
-    /// 生成 32×32 的品牌托盘图标；失败时退回系统应用图标。
+    /// 生成匹配系统小图标尺寸的品牌托盘图标；失败时退回系统应用图标。
     fn create_icon(running: bool) -> (HICON, bool) {
         if let Some(icon) = brand_icon(running) {
             return (icon, true);
@@ -869,11 +775,13 @@ mod imp {
     }
 
     fn brand_icon(running: bool) -> Option<HICON> {
-        const SIZE: i32 = super::icon::SIZE as i32;
+        let target = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(1) as u32;
+        let size = super::icon::size_for(target) as i32;
+        let frame = super::icon::frame(running, size as u32);
         let mut bmi = BITMAPINFO::default();
         bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-        bmi.bmiHeader.biWidth = SIZE;
-        bmi.bmiHeader.biHeight = -SIZE;
+        bmi.bmiHeader.biWidth = size;
+        bmi.bmiHeader.biHeight = -size;
         bmi.bmiHeader.biPlanes = 1;
         bmi.bmiHeader.biBitCount = 32;
         bmi.bmiHeader.biCompression = BI_RGB;
@@ -884,10 +792,16 @@ mod imp {
         if color.is_null() || bits.is_null() {
             return None;
         }
-        let pixels =
-            unsafe { slice::from_raw_parts_mut(bits as *mut u8, (SIZE * SIZE * 4) as usize) };
-        paint_icon(pixels, running);
-        let mask = unsafe { CreateBitmap(SIZE, SIZE, 1, 1, null()) };
+        let pixels = unsafe { slice::from_raw_parts_mut(bits as *mut u8, frame.len()) };
+        // ICONINFO 的彩色位图要求预乘 alpha，嵌入帧是 straight alpha。
+        for (pixel, source) in pixels.chunks_exact_mut(4).zip(frame.chunks_exact(4)) {
+            let alpha = u16::from(source[3]);
+            pixel[0] = (u16::from(source[2]) * alpha / 255) as u8;
+            pixel[1] = (u16::from(source[1]) * alpha / 255) as u8;
+            pixel[2] = (u16::from(source[0]) * alpha / 255) as u8;
+            pixel[3] = source[3];
+        }
+        let mask = unsafe { CreateBitmap(size, size, 1, 1, null()) };
         if mask.is_null() {
             unsafe { DeleteObject(color) };
             return None;
@@ -905,15 +819,6 @@ mod imp {
             DeleteObject(mask);
         }
         (!icon.is_null()).then_some(icon)
-    }
-
-    fn paint_icon(pixels: &mut [u8], running: bool) {
-        for (pixel, icon) in pixels.chunks_exact_mut(4).zip(super::icon::rasterize(running)) {
-            pixel[0] = (icon.blue * icon.alpha).round() as u8;
-            pixel[1] = (icon.green * icon.alpha).round() as u8;
-            pixel[2] = (icon.red * icon.alpha).round() as u8;
-            pixel[3] = (icon.alpha * 255.0).round() as u8;
-        }
     }
 
 }
@@ -1105,17 +1010,16 @@ mod linux_imp {
     }
 
     fn brand_icon(running: bool) -> ksni::Icon {
-        const SIZE: i32 = super::icon::SIZE as i32;
-        let mut data = vec![0u8; (SIZE * SIZE * 4) as usize];
-        for (pixel, icon) in data.chunks_exact_mut(4).zip(super::icon::rasterize(running)) {
-            pixel[0] = (icon.alpha * 255.0).round() as u8;
-            pixel[1] = icon.red.round() as u8;
-            pixel[2] = icon.green.round() as u8;
-            pixel[3] = icon.blue.round() as u8;
+        const SIZE: u32 = 32;
+        let frame = super::icon::frame(running, SIZE);
+        let mut data = Vec::with_capacity(frame.len());
+        // ksni 图标数据为网络字节序 ARGB。
+        for source in frame.chunks_exact(4) {
+            data.extend_from_slice(&[source[3], source[0], source[1], source[2]]);
         }
         ksni::Icon {
-            width: SIZE,
-            height: SIZE,
+            width: SIZE as i32,
+            height: SIZE as i32,
             data,
         }
     }
@@ -1378,27 +1282,29 @@ mod tests {
     }
 
     #[test]
-    fn icon_palette_distinguishes_running_from_stopped() {
-        let stopped = icon::rasterize(false);
-        let running = icon::rasterize(true);
-        let mut visible = 0usize;
-        let mut changed = 0usize;
-        for (stopped, running) in stopped.iter().zip(running.iter()) {
-            if stopped.alpha <= 0.0 && running.alpha <= 0.0 {
-                continue;
+    fn icon_frames_distinguish_running_from_stopped() {
+        for size in icon::SIZES {
+            let stopped = icon::frame(false, size);
+            let running = icon::frame(true, size);
+            let expected = (size * size * 4) as usize;
+            assert_eq!(stopped.len(), expected, "停止态 {size}px 帧长度不符");
+            assert_eq!(running.len(), expected, "运行态 {size}px 帧长度不符");
+            let mut visible = 0usize;
+            let mut changed = 0usize;
+            for (stopped, running) in stopped.chunks_exact(4).zip(running.chunks_exact(4)) {
+                if stopped[3] == 0 && running[3] == 0 {
+                    continue;
+                }
+                visible += 1;
+                if stopped != running {
+                    changed += 1;
+                }
             }
-            visible += 1;
-            if (stopped.red - running.red).abs() > 1.0
-                || (stopped.green - running.green).abs() > 1.0
-                || (stopped.blue - running.blue).abs() > 1.0
-            {
-                changed += 1;
-            }
+            assert!(visible > 0, "{size}px 图标应有可见像素");
+            assert!(
+                changed * 2 > visible,
+                "{size}px 运行与停止态图标应明显不同（{changed}/{visible}）"
+            );
         }
-        assert!(visible > 0, "图标应有可见像素");
-        assert!(
-            changed * 2 > visible,
-            "运行与停止态图标配色应明显不同（{changed}/{visible}）"
-        );
     }
 }

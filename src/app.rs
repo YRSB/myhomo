@@ -39,7 +39,8 @@ use crate::backend::kernel::{
 };
 use crate::backend::profile::{
     Profile, download_profile, fetch_provider_traffic,
-    import_local_profile as import_local_file, load_profiles, save_profile_text, save_profiles,
+    import_local_profile as import_local_file, load_profiles, provider_source_path,
+    save_profile_text, save_profiles,
 };
 use crate::backend::sysinfo::process_memory_bytes;
 use crate::backend::system_proxy;
@@ -481,6 +482,16 @@ pub(crate) enum ProfilesView {
     List,
     Config(String),
     Runtime,
+    ProviderConfig(ProviderConfigView),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ProviderConfigView {
+    pub(crate) name: String,
+    /// 源文件相对 data_dir 的显示路径；无法解析时为 None。
+    pub(crate) source: Option<String>,
+    /// 解析或读取源文件失败时的提示。
+    pub(crate) error: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -2531,6 +2542,62 @@ impl Myhomo {
             }
             Err(e) => self.show_snackbar(format!("读取配置文件失败：{e}")),
         }
+        cx.notify();
+    }
+
+    /// 只读查看远程 http 代理提供者下载后的源配置文件；不重新下载。
+    pub(crate) fn open_provider_config(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut source = None;
+        let (text, error) = match self.selected_profile() {
+            Some(profile) => match fs::read_to_string(profile.yaml_path(&self.core.data_dir)) {
+                Ok(config) => match provider_source_path(&self.core.data_dir, &config, name) {
+                    Some(path) => {
+                        source = Some(
+                            path.strip_prefix(&self.core.data_dir)
+                                .unwrap_or(&path)
+                                .to_string_lossy()
+                                .to_string(),
+                        );
+                        match fs::read_to_string(&path) {
+                            Ok(text) => (text, None),
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
+                                String::new(),
+                                Some(format!(
+                                    "尚未下载代理提供者「{name}」的源配置文件，请先更新提供者。"
+                                )),
+                            ),
+                            Err(e) => (
+                                String::new(),
+                                Some(format!("读取代理提供者源配置文件失败：{e}")),
+                            ),
+                        }
+                    }
+                    None => (
+                        String::new(),
+                        Some(format!("无法解析代理提供者「{name}」的源配置文件路径。")),
+                    ),
+                },
+                Err(e) => (String::new(), Some(format!("读取当前配置失败：{e}"))),
+            },
+            None => (
+                String::new(),
+                Some("当前没有选中的订阅或本地配置。".into()),
+            ),
+        };
+        self.editor_text
+            .update(cx, |state, cx| state.set_value(text, window, cx));
+        self.config_editing = false;
+        self.config_error = None;
+        self.profiles_view = ProfilesView::ProviderConfig(ProviderConfigView {
+            name: name.to_string(),
+            source,
+            error,
+        });
         cx.notify();
     }
 

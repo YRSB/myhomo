@@ -2,7 +2,7 @@ use gpui_kit::component::input::{Editor, GutterStyle};
 use gpui_kit::{prelude::*, *};
 use gpui_kit_material::prelude::*;
 
-use crate::app::{Myhomo, ProfilesView};
+use crate::app::{Myhomo, ProfilesView, ProviderConfigView};
 use crate::backend::api::{ProxyProvider, RuleProvider};
 use crate::backend::config::editor_font_size_px;
 use crate::backend::profile::{ProviderTraffic, SubscriptionTraffic};
@@ -170,6 +170,7 @@ impl Myhomo {
             ProfilesView::List => self.profiles_list(cx),
             ProfilesView::Config(id) => self.profile_config_page(&id, cx),
             ProfilesView::Runtime => self.runtime_config_page(cx),
+            ProfilesView::ProviderConfig(view) => self.provider_config_page(&view, cx),
         }
     }
 
@@ -710,7 +711,26 @@ impl Myhomo {
                         .into_any_element();
                     let name = provider.name.clone();
                     let busy = updating.contains(provider.name.as_str());
-                    let trailing = vec![
+                    let mut trailing = Vec::new();
+                    if provider.is_remote() {
+                        let view_name = name.clone();
+                        let view = IconButton::new(
+                            ("view-proxy-provider", i),
+                            symbol("visibility", false),
+                            "查看",
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, window, cx| {
+                                this.open_provider_config(&view_name, window, cx);
+                            },
+                        ));
+                        trailing.push(
+                            MaterialTooltip::plain(("view-proxy-provider-tip", i), "查看")
+                                .trigger(view)
+                                .into_any_element(),
+                        );
+                    }
+                    trailing.push(
                         busy_button(
                             ("update-proxy-provider", i),
                             ButtonVariant::Tonal,
@@ -723,7 +743,7 @@ impl Myhomo {
                             this.update_proxy_provider(&name, cx);
                         }))
                             .into_any_element(),
-                    ];
+                    );
                     let matched_traffic = persisted_traffic
                         .iter()
                         .find(|row| row.name == provider.name)
@@ -746,6 +766,77 @@ impl Myhomo {
             section = section.child(segment_rows(rows));
         }
         Some(section.into_any_element())
+    }
+
+    fn provider_config_page(
+        &mut self,
+        view: &ProviderConfigView,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let subtitle = match &view.source {
+            Some(source) => format!("代理提供者 · {source}"),
+            None => "代理提供者".to_string(),
+        };
+        let actions = vec![
+            if self.config_has_folds {
+                material_button("provider-config-unfold-all", ButtonVariant::Text)
+                    .label("全部展开")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.fold_all_config(false, cx);
+                    }))
+                    .into_any_element()
+            } else {
+                material_button("provider-config-fold-all", ButtonVariant::Text)
+                    .label("全部折叠")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.fold_all_config(true, cx);
+                    }))
+                    .into_any_element()
+            },
+            pill(
+                "只读",
+                ColorRole::SURFACE_CONTAINER_HIGHEST,
+                ColorRole::ON_SURFACE_VARIANT,
+            )
+            .into_any_element(),
+        ];
+        let header = self.subview_header(
+            view.name.clone(),
+            Some(subtitle),
+            false,
+            "返回订阅",
+            false,
+            actions,
+            cx,
+        );
+        let mut body = div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .px(rem(PAGE_PAD))
+            .pt(rem(16.))
+            .pb(rem(PAGE_PAD))
+            .gap(rem(12.));
+        if let Some(error) = view.error.clone() {
+            body = body.child(notice_banner("provider-config-error", NoticeKind::Danger, error));
+        } else {
+            body = body.child(self.yaml_editor_panel(
+                "provider-config-editor",
+                self.editor_text.clone(),
+                false,
+                ColorRole::CARD_LINE,
+                "代理提供者源配置内容（YAML）",
+            ));
+        }
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(body)
+            .into_any_element()
     }
 
     fn runtime_config_page(&mut self, cx: &mut Context<Self>) -> AnyElement {

@@ -33,6 +33,12 @@ the generated runtime config.
   including the `代理提供者` heading text, is absent. No `配置提供者`
   sub-page or list row remains. Rule providers live on the rules page
   (`rules-providers-tab` in `rules.md`); they are not shown here.
+- `subs-provider-view` adds a `查看` action on remote HTTP proxy provider
+  rows only (not on `File` providers). It opens a read-only YAML view of that
+  provider's downloaded source config with the same fold controls as the
+  config editor; no edit, save or re-download action is offered. When the
+  source file has not been downloaded yet, the view shows a notice instead of
+  the editor.
 - `subs-runtime` opens `运行时配置` showing the generated runtime YAML,
   from the standalone `运行时配置` icon at the far end of the subscriptions
   title bar.
@@ -140,6 +146,16 @@ Preconditions:
   ends in a failure toast. Set `NO_PROXY` to include `127.0.0.1` before
   launching the app so the fetch stays direct; `更新` then succeeds and the
   row reads `1 个节点 · 更新于 刚刚`.
+- **View a proxy provider's source (`subs-provider-view`).** With the
+  applied config listing a remote HTTP provider, its row exposes a `查看`
+  eye icon button alongside `更新`; a `File` provider row has no `查看`
+  button. Before the kernel has fetched the provider, clicking `查看` opens a
+  view headed with the provider
+  name and the `只读` marker, showing `尚未下载代理提供者…的源配置文件，请先更新提供者。`
+  rather than the editor. After `更新` succeeds, `查看` shows the downloaded
+  YAML read-only (label `代理提供者源配置内容（YAML）`), with `全部折叠` /
+  `全部展开` toggling to match the fold state and no `编辑` or `保存`. Clicking
+  `返回订阅` returns to the subscriptions page.
 - **Open 运行时配置.** Run `winapp ui invoke "运行时配置" --on sandbox -a $AppPid` (fall
   back to `click`); the icon sits at the far end of the subscriptions title
   bar and its UIA name is `运行时配置`. The view is

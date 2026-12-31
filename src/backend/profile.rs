@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
 use yaml_serde::{Mapping, Value};
 
@@ -235,6 +236,34 @@ pub fn provider_urls(text: &str) -> Vec<(String, String)> {
         }
     }
     urls
+}
+
+/// 解析 `proxy-providers` 中名为 `name` 的条目对应的本地源配置文件路径。
+///
+/// 条目写了非空 `path` 时取 `data_dir.join(path)`（绝对路径按 join 语义直接生效）；
+/// 否则按内核缓存规则取 `data_dir/proxies/<md5(url)>`。哈希输入是 YAML 中解析出的
+/// `url` 原值（不 trim、含 query），与提供者名称无关，不要自行规范化。
+/// 无效 YAML、找不到条目、或既无 `path` 又无 `url` 时返回 None。
+pub fn provider_source_path(data_dir: &Path, text: &str, name: &str) -> Option<PathBuf> {
+    let yaml: Value = yaml_serde::from_str(text).ok()?;
+    let entry = yaml
+        .as_mapping()?
+        .get("proxy-providers")?
+        .as_mapping()?
+        .get(name)?
+        .as_mapping()?;
+    if let Some(path) = entry.get("path").and_then(Value::as_str) {
+        if !path.is_empty() {
+            return Some(data_dir.join(path));
+        }
+    }
+    let url = entry.get("url").and_then(Value::as_str)?;
+    if url.is_empty() {
+        return None;
+    }
+    let digest = Md5::digest(url.as_bytes());
+    let hash: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    Some(data_dir.join("proxies").join(hash))
 }
 
 /// 逐个拉取本地配置中 http 代理提供者的流量头。

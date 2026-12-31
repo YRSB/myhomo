@@ -23,6 +23,43 @@ use crate::ui::*;
 
 const MAX_W: f32 = 860.;
 
+/// 键帽：圆角等宽小芯片，macOS 连写符号，其余平台用 `+` 连接。
+fn hotkey_caps(keys: &str, os: OperatingSystem) -> Div {
+    let mac = os == OperatingSystem::Mac;
+    let caps = hotkeys::caps(keys, os);
+    let count = caps.len();
+    let mut row = div().flex().items_center().gap(rem(3.));
+    for (i, cap) in caps.into_iter().enumerate() {
+        row = row.child(
+            mono(cap)
+                .flex_none()
+                .min_w(rem(24.))
+                .h(rem(24.))
+                .px(rem(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(rem(6.))
+                .bg(color(if gpui_kit_material::theme::is_dark() {
+                    ColorRole::SURFACE_BRIGHT
+                } else {
+                    ColorRole::SURFACE_CONTAINER_HIGHEST
+                }))
+                .border_1()
+                .border_color(color(ColorRole::OUTLINE_VARIANT))
+                .text_color(color(ColorRole::ON_SURFACE)),
+        );
+        if !mac && i + 1 < count {
+            row = row.child(text(
+                TypeRole::LabelMedium,
+                ColorRole::ON_SURFACE_VARIANT,
+                "+",
+            ));
+        }
+    }
+    row
+}
+
 fn dns_override_add_button(id: &'static str, cx: &mut Context<Myhomo>) -> AnyElement {
     material_button(id, ButtonVariant::Tonal)
         .button_size(ButtonSize::Small)
@@ -1278,7 +1315,11 @@ impl Myhomo {
     }
 
     fn pane_hotkeys(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut hotkey_rows = vec![setting_row(
+        let os = hotkeys::host_os();
+        let overrides = &self.settings.hotkey_overrides;
+        let bindings = hotkeys::bindings(overrides);
+        let mut sections = Vec::new();
+        let switch_row = setting_row(
             "keyboard",
             "启用全局快捷键",
             None,
@@ -1292,104 +1333,232 @@ impl Myhomo {
                     }))
                     .into_any_element(),
             ),
-        )];
-        for binding in hotkeys::normalize_bindings(&self.settings.hotkey_bindings) {
-            let action = binding.action;
-            let bound = binding.is_bound();
-            let edit = material_button(("edit-hotkey", action.id()), ButtonVariant::Tonal)
-                .button_size(ButtonSize::Small)
-                .icon(icon("edit", 18., ColorRole::PRIMARY))
-                .label(if bound { "修改" } else { "设置" })
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.begin_hotkey_capture(action, cx);
-                }));
-            let mut controls = div().flex().items_center().gap(rem(4.)).child(edit);
-            if bound {
-                controls = controls.child(
-                    material_button(("clear-hotkey", action.id()), ButtonVariant::Text)
-                        .button_size(ButtonSize::Small)
-                        .label("清除")
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.clear_hotkey(action, cx);
-                        })),
-                );
-            }
-            hotkey_rows.push(setting_row(
-                "keyboard",
-                action.label(),
-                Some(binding.label().into()),
-                Some(controls.into_any_element()),
+        );
+        sections.push(
+            section("全局快捷键")
+                .child(group(vec![switch_row]))
+                .into_any_element(),
+        );
+        if let Some(action) = self.hotkey_capture {
+            let mut banner = div().flex().flex_col().gap(rem(8.)).child(notice_banner(
+                "hotkey-capture-banner",
+                NoticeKind::Info,
+                format!(
+                    "正在设置「{}」快捷键：录制期间全局快捷键暂停生效，Esc 取消。",
+                    action.label()
+                ),
             ));
+            if let Some(error) = &self.hotkey_error {
+                banner = banner.child(notice_banner(
+                    "hotkey-error",
+                    NoticeKind::Danger,
+                    error.clone(),
+                ));
+            }
+            sections.push(banner.into_any_element());
         }
-        hotkey_rows.push(setting_row(
+        for kind in hotkeys::HotkeySection::ALL {
+            let rows: Vec<AnyElement> = bindings
+                .iter()
+                .filter(|binding| binding.action.section() == kind)
+                .map(|binding| self.hotkey_row(binding, os, cx))
+                .collect();
+            if rows.is_empty() {
+                continue;
+            }
+            sections.push(
+                section(kind.label())
+                    .child(group(rows))
+                    .into_any_element(),
+            );
+        }
+        let reset = setting_row(
             "restart_alt",
             "恢复默认快捷键",
             None,
             Some(
                 material_button("reset-hotkeys", ButtonVariant::Text)
                     .button_size(ButtonSize::Small)
+                    .disabled(overrides.is_empty())
                     .label("恢复默认")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.reset_hotkeys(cx);
                     }))
                     .into_any_element(),
             ),
-        ));
-        let mut hotkeys_section = section("全局快捷键").child(group(hotkey_rows));
-        if let Some(action) = self.hotkey_capture {
-            let capture = div()
-                .id("hotkey-capture-card")
-                .track_focus(&self.hotkey_focus)
+        );
+        sections.push(
+            div()
                 .flex()
                 .flex_col()
                 .gap(rem(8.))
-                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                    let key = event.keystroke.key.clone();
-                    if key == "escape" {
-                        this.cancel_hotkey_capture(cx);
-                        cx.stop_propagation();
-                        return;
-                    }
-                    let Some(key) = hotkeys::normalize_key(&key) else {
-                        return;
-                    };
-                    let modifiers = event.keystroke.modifiers;
-                    if !(modifiers.control
-                        || modifiers.alt
-                        || modifiers.shift
-                        || modifiers.platform)
-                    {
-                        this.hotkey_error =
-                            Some("至少按下一个修饰键（Ctrl、Alt、Shift 或 Win/Super）".into());
-                        cx.notify();
-                        cx.stop_propagation();
-                        return;
-                    }
-                    this.capture_hotkey(
-                        action,
-                        modifiers.control,
-                        modifiers.alt,
-                        modifiers.shift,
-                        modifiers.platform,
-                        &key,
-                        cx,
-                    );
-                    cx.stop_propagation();
-                }))
-                .child(notice_banner(
-                    "hotkey-capture-banner",
-                    NoticeKind::Info,
-                    format!(
-                        "正在设置「{}」快捷键：请按下包含修饰键的组合，Esc 取消。",
-                        action.label()
-                    ),
+                .child(group(vec![reset]))
+                .child(footnote(
+                    "全局快捷键在系统范围内生效；被其它程序占用时无法注册，会保留原设置。",
                 ))
-                .when_some(self.hotkey_error.clone(), |d, error| {
-                    d.child(notice_banner("hotkey-error", NoticeKind::Danger, error))
-                });
-            hotkeys_section = hotkeys_section.child(capture);
+                .into_any_element(),
+        );
+        sections
+    }
+
+    /// 一条动作行：可点击的键帽或“未设置”，录制中显示提示；被改动的行提供
+    /// 清除与重置，冲突时在行下方给出替换或取消。
+    fn hotkey_row(
+        &self,
+        binding: &hotkeys::Binding,
+        os: OperatingSystem,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let action = binding.action;
+        let changed = binding.changed();
+        let recording = self.hotkey_capture == Some(action);
+        let mut keys = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap(rem(6.));
+        if recording {
+            keys = keys.child(
+                pill(
+                    "按下新的快捷键…",
+                    ColorRole::PRIMARY_CONTAINER,
+                    ColorRole::ON_PRIMARY_CONTAINER,
+                )
+                .py(rem(4.)),
+            );
+        } else if let Some(keys_text) = binding.keys.as_deref() {
+            let shown = hotkeys::display(keys_text, os);
+            let tip: SharedString = format!("点按以更改 {shown}").into();
+            let chip = div()
+                .id(("hotkey-keys", action.id()))
+                .cursor_pointer()
+                .role(Role::Button)
+                .aria_label(format!("更改「{}」的快捷键：{shown}", action.label()))
+                .flex()
+                .items_center()
+                .gap(rem(3.))
+                .rounded(rem(8.))
+                .px(rem(4.))
+                .py(rem(3.))
+                .hover(|style| style.bg(color(ColorRole::ON_SURFACE).opacity(0.08)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.begin_hotkey_capture(action, cx);
+                }))
+                .child(hotkey_caps(keys_text, os));
+            keys = keys.child(MaterialTooltip::plain(("hotkey-keys-tip", action.id()), tip).trigger(chip));
+        } else {
+            keys = keys.child(
+                div()
+                    .id(("hotkey-unset", action.id()))
+                    .cursor_pointer()
+                    .role(Role::Button)
+                    .aria_label(format!("更改「{}」的快捷键：未设置", action.label()))
+                    .rounded(rem(8.))
+                    .px(rem(6.))
+                    .py(rem(4.))
+                    .hover(|style| style.bg(color(ColorRole::ON_SURFACE).opacity(0.08)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.begin_hotkey_capture(action, cx);
+                    }))
+                    .child(text(
+                        TypeRole::BodyMedium,
+                        ColorRole::ON_SURFACE_VARIANT,
+                        "未设置",
+                    )),
+            );
         }
-        vec![hotkeys_section.into_any_element()]
+        if recording {
+            keys = keys.child(
+                material_button(("hotkey-cancel", action.id()), ButtonVariant::Text)
+                    .button_size(ButtonSize::Small)
+                    .accessibility_label(format!("取消设置「{}」的快捷键", action.label()))
+                    .child("取消")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.cancel_hotkey_capture(cx);
+                    })),
+            );
+        } else {
+            if binding.keys.is_some() {
+                keys = keys.child(
+                    material_button(("hotkey-clear", action.id()), ButtonVariant::Text)
+                        .button_size(ButtonSize::Small)
+                        .accessibility_label(format!("清除「{}」的快捷键", action.label()))
+                        .child("清除")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.clear_hotkey(action, cx);
+                        })),
+                );
+            }
+            if changed {
+                keys = keys.child(
+                    material_button(("hotkey-reset", action.id()), ButtonVariant::Text)
+                        .button_size(ButtonSize::Small)
+                        .accessibility_label(format!("重置「{}」的快捷键", action.label()))
+                        .child("重置")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.reset_hotkey(action, cx);
+                        })),
+                );
+            }
+        }
+        let mut row = div().flex().flex_col().child(setting_row(
+            "keyboard",
+            action.label(),
+            None,
+            Some(keys.into_any_element()),
+        ));
+        if let Some(conflict) = self
+            .hotkey_conflict
+            .as_ref()
+            .filter(|conflict| conflict.action == action)
+        {
+            let names: Vec<&str> = conflict.others.iter().map(|other| other.label()).collect();
+            let keys = hotkeys::display(&conflict.keys, os);
+            let message = format!("{keys} 已被「{}」使用", names.join("」「"));
+            row = row.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(rem(8.))
+                    .mx(rem(12.))
+                    .mb(rem(12.))
+                    .pl(rem(12.))
+                    .pr(rem(4.))
+                    .py(rem(4.))
+                    .rounded(rem(12.))
+                    .bg(color(ColorRole::ERROR_CONTAINER))
+                    .child(icon("warning", 20., ColorRole::ON_ERROR_CONTAINER))
+                    .child(
+                        text(
+                            TypeRole::BodyMedium,
+                            ColorRole::ON_ERROR_CONTAINER,
+                            message.clone(),
+                        )
+                        .id(("hotkey-conflict-message", action.id()))
+                        .role(Role::Status)
+                        .aria_label(message)
+                        .flex_1()
+                        .min_w(rem(160.)),
+                    )
+                    .child(
+                        material_button(("hotkey-conflict-cancel", action.id()), ButtonVariant::Text)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.dismiss_hotkey_conflict(cx);
+                            }))
+                            .label("取消"),
+                    )
+                    .child(
+                        material_button(("hotkey-conflict-replace", action.id()), ButtonVariant::Tonal)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.replace_hotkey_conflict(cx);
+                            }))
+                            .label("替换"),
+                    ),
+            );
+        }
+        row.into_any_element()
     }
 
     fn dns_override_item(

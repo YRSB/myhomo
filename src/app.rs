@@ -569,6 +569,14 @@ pub(crate) fn clean_detail_selection(text: String) -> String {
     text.replace('\u{200B}', "")
 }
 
+/// 录制结果与其它动作冲突，等待用户选择替换或取消。
+#[derive(Clone)]
+pub(crate) struct HotkeyConflict {
+    pub(crate) action: hotkeys::HotkeyAction,
+    pub(crate) keys: String,
+    pub(crate) others: Vec<hotkeys::HotkeyAction>,
+}
+
 pub struct Myhomo {
     /// The view's own focus, so a click on empty space leaves text fields.
     focus: FocusHandle,
@@ -822,8 +830,7 @@ pub struct Myhomo {
     pub(crate) pane_shown: Option<SettingsPane>,
     pub(crate) hotkey_capture: Option<hotkeys::HotkeyAction>,
     pub(crate) hotkey_error: Option<String>,
-    pub(crate) hotkey_focus: FocusHandle,
-    hotkey_focus_pending: bool,
+    pub(crate) hotkey_conflict: Option<HotkeyConflict>,
     pub(crate) scrolls: Scrolls,
     /// The floating rail, which holds the focus while it is open.
     rail_focus: FocusHandle,
@@ -995,7 +1002,7 @@ impl Myhomo {
         let (task_tx, task_rx) = async_channel::unbounded::<TaskEvent>();
         let geosite_counts = crate::backend::geo::geosite_rule_counts(&core.data_dir);
         core.set_conns_interval_ms(settings.conns_refresh_ms);
-        let subs = vec![
+        let mut subs = vec![
             cx.observe(&rules_query, |_, _, cx| cx.notify()),
             cx.observe(&rule_providers_query, |_, _, cx| cx.notify()),
             cx.observe(&proxies_query, |_, _, cx| cx.notify()),
@@ -1081,6 +1088,15 @@ impl Myhomo {
                 }
             }),
         ];
+        let hotkey_view = cx.weak_entity();
+        subs.push(cx.intercept_keystrokes(move |event, _window, cx| {
+            let taken = hotkey_view
+                .update(cx, |this, cx| this.hotkey_keystroke(&event.keystroke, cx))
+                .unwrap_or(false);
+            if taken {
+                cx.stop_propagation();
+            }
+        }));
 
         let touch_hook = crate::backend::touch::attach(window, cx);
         let helper_probe = helper::probe();
@@ -1286,8 +1302,7 @@ impl Myhomo {
             pane_shown: None,
             hotkey_capture: None,
             hotkey_error: None,
-            hotkey_focus: cx.focus_handle(),
-            hotkey_focus_pending: false,
+            hotkey_conflict: None,
             scrolls: Scrolls::default(),
             rail_focus: cx.focus_handle(),
             window_geom_dirty: false,
@@ -1369,7 +1384,7 @@ impl Myhomo {
 
         let hotkey_events = hotkeys::start(
             this.settings.hotkeys_enabled,
-            &this.settings.hotkey_bindings,
+            &this.settings.hotkey_overrides,
         );
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(action) = hotkey_events.recv().await {
@@ -3329,8 +3344,11 @@ impl Myhomo {
         if self.settings.hotkeys_enabled == on {
             return;
         }
-        match hotkeys::apply(on, &self.settings.hotkey_bindings) {
+        match hotkeys::apply(on, &self.settings.hotkey_overrides) {
             Ok(()) => {
+                self.hotkey_capture = None;
+                self.hotkey_error = None;
+                self.hotkey_conflict = None;
                 self.settings.hotkeys_enabled = on;
                 self.persist_settings();
                 self.show_snackbar(if on {
@@ -3520,25 +3538,82 @@ impl Myhomo {
         self.reload_kernel_setting();
     }
 
+    /// 录制期间接管全部按键：窗口的按键拦截器在其它快捷键与控件处理之前调用它。
+    pub(crate) fn hotkey_keystroke(
+        &mut self,
+        keystroke: &Keystroke,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(action) = self.hotkey_capture else {
+            return false;
+        };
+        if keystroke.key == "escape" && !keystroke.modifiers.modified() {
+            self.cancel_hotkey_capture(cx);
+            return true;
+        }
+        if keystroke.is_modifier_key() {
+            return true;
+        }
+        if !hotkeys::accepts(keystroke) {
+            self.hotkey_error = Some(
+                "快捷键需要 Ctrl、Alt 或 Win/Super 之一，或单独使用 F1–F12；Esc 取消。".into(),
+            );
+            cx.notify();
+            return true;
+        }
+        let os = hotkeys::host_os();
+        let Some(keys) = hotkeys::normalize(&keystroke.unparse(os)) else {
+            return true;
+        };
+        self.hotkey_capture = None;
+        self.hotkey_error = None;
+        let list = hotkeys::bindings(&self.settings.hotkey_overrides);
+        let Some(ix) = list.iter().position(|binding| binding.action == action) else {
+            return true;
+        };
+        let others: Vec<hotkeys::HotkeyAction> = hotkeys::conflicts(&list, ix, &keys)
+            .into_iter()
+            .map(|j| list[j].action)
+            .collect();
+        if others.is_empty() {
+            let message = format!("{} 已设置为 {}", action.label(), hotkeys::display(&keys, os));
+            self.commit_hotkey_change(
+                |overrides, list| hotkeys::set(overrides, list, action, Some(keys)),
+                Some(message),
+                cx,
+            );
+        } else {
+            // 冲突尚未解决：先按当前设置恢复全局热键，等用户选择替换或取消。
+            if self.settings.hotkeys_enabled {
+                let _ = hotkeys::apply(true, &self.settings.hotkey_overrides);
+            }
+            self.hotkey_conflict = Some(HotkeyConflict {
+                action,
+                keys,
+                others,
+            });
+            cx.notify();
+        }
+        true
+    }
+
     pub(crate) fn begin_hotkey_capture(
         &mut self,
         action: hotkeys::HotkeyAction,
         cx: &mut Context<Self>,
     ) {
-        if self.settings.hotkeys_enabled {
-            let _ = hotkeys::apply(false, &self.settings.hotkey_bindings);
+        if self.hotkey_capture.is_none() && self.settings.hotkeys_enabled {
+            let _ = hotkeys::apply(false, &self.settings.hotkey_overrides);
         }
         self.hotkey_capture = Some(action);
         self.hotkey_error = None;
-        self.hotkey_focus_pending = true;
+        self.hotkey_conflict = None;
         cx.notify();
     }
 
     pub(crate) fn cancel_hotkey_capture(&mut self, cx: &mut Context<Self>) {
-        if self.hotkey_capture.is_some()
-            && self.settings.hotkeys_enabled
-        {
-            let _ = hotkeys::apply(true, &self.settings.hotkey_bindings);
+        if self.hotkey_capture.is_some() && self.settings.hotkeys_enabled {
+            let _ = hotkeys::apply(true, &self.settings.hotkey_overrides);
         }
         self.hotkey_capture = None;
         self.hotkey_error = None;
@@ -3550,83 +3625,93 @@ impl Myhomo {
         action: hotkeys::HotkeyAction,
         cx: &mut Context<Self>,
     ) {
-        let mut bindings = hotkeys::normalize_bindings(&self.settings.hotkey_bindings);
-        for binding in &mut bindings {
-            if binding.action == action {
-                *binding = hotkeys::HotkeyBinding::unbound(action);
-            }
-        }
-        self.apply_hotkey_bindings(
-            bindings,
+        self.commit_hotkey_change(
+            |overrides, list| hotkeys::set(overrides, list, action, None),
             Some(format!("已清除「{}」的快捷键", action.label())),
             cx,
         );
     }
 
-    pub(crate) fn capture_hotkey(
+    /// 单个动作恢复默认：删除它的覆盖项。
+    pub(crate) fn reset_hotkey(
         &mut self,
         action: hotkeys::HotkeyAction,
-        control: bool,
-        alt: bool,
-        shift: bool,
-        platform: bool,
-        key: &str,
         cx: &mut Context<Self>,
     ) {
-        let Some(key) = hotkeys::normalize_key(key) else {
-            self.hotkey_error = Some("不支持的按键；支持 A–Z、0–9、F1–F12".into());
-            cx.notify();
-            return;
-        };
-        let binding = hotkeys::HotkeyBinding {
-            action,
-            control,
-            alt,
-            shift,
-            platform,
-            key,
-        };
-        let mut bindings = hotkeys::normalize_bindings(&self.settings.hotkey_bindings);
-        if let Err(error) = hotkeys::validate_new_binding(&bindings, &binding) {
-            self.hotkey_error = Some(error);
-            cx.notify();
-            return;
-        }
-        for item in &mut bindings {
-            if item.action == action {
-                *item = binding.clone();
-            }
-        }
-        self.apply_hotkey_bindings(
-            bindings,
-            Some(format!("{} 已设置为 {}", action.label(), binding.label())),
+        self.hotkey_conflict = None;
+        self.commit_hotkey_change(
+            |overrides, _| {
+                overrides.remove(action.key());
+            },
+            Some(format!("已重置「{}」的快捷键", action.label())),
             cx,
         );
     }
 
     pub(crate) fn reset_hotkeys(&mut self, cx: &mut Context<Self>) {
-        self.apply_hotkey_bindings(
-            hotkeys::default_bindings(),
+        self.commit_hotkey_change(
+            |overrides, _| overrides.clear(),
             Some("快捷键已恢复默认".into()),
             cx,
         );
     }
 
-    fn apply_hotkey_bindings(
+    pub(crate) fn replace_hotkey_conflict(&mut self, cx: &mut Context<Self>) {
+        let Some(conflict) = self.hotkey_conflict.clone() else {
+            return;
+        };
+        let HotkeyConflict {
+            action,
+            keys,
+            others,
+        } = conflict;
+        let message = format!(
+            "{} 已设置为 {}",
+            action.label(),
+            hotkeys::display(&keys, hotkeys::host_os())
+        );
+        self.commit_hotkey_change(
+            |overrides, list| {
+                for other in &others {
+                    hotkeys::set(overrides, list, *other, None);
+                }
+                hotkeys::set(overrides, list, action, Some(keys));
+            },
+            Some(message),
+            cx,
+        );
+    }
+
+    pub(crate) fn dismiss_hotkey_conflict(&mut self, cx: &mut Context<Self>) {
+        self.hotkey_conflict = None;
+        cx.notify();
+    }
+
+    /// 修改绑定、持久化并以新设置重新注册全局热键；注册失败时保持旧绑定。
+    fn commit_hotkey_change(
         &mut self,
-        bindings: Vec<hotkeys::HotkeyBinding>,
+        change: impl FnOnce(&mut hotkeys::HotkeyOverrides, &[hotkeys::Binding]),
         message: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.settings.hotkey_bindings = hotkeys::normalize_bindings(&bindings);
+        let mut candidate = self.settings.hotkey_overrides.clone();
+        let list = hotkeys::bindings(&candidate);
+        change(&mut candidate, &list);
+        let candidate = hotkeys::sanitize_overrides(&candidate);
+        if self.settings.hotkeys_enabled
+            && let Err(error) = hotkeys::apply(true, &candidate)
+        {
+            let _ = hotkeys::apply(true, &self.settings.hotkey_overrides);
+            self.show_snackbar(format!("应用快捷键失败：{error}"));
+            cx.notify();
+            return;
+        }
+        self.settings.hotkey_overrides = candidate;
         self.hotkey_capture = None;
         self.hotkey_error = None;
+        self.hotkey_conflict = None;
         self.persist_settings();
-        if self.settings.hotkeys_enabled
-            && let Err(error) = hotkeys::apply(true, &self.settings.hotkey_bindings)
-        {
-            self.show_snackbar(format!("应用快捷键失败：{error}"));
-        } else if let Some(message) = message {
+        if let Some(message) = message {
             self.show_snackbar(message);
         }
         cx.notify();
@@ -4243,11 +4328,11 @@ impl Myhomo {
                 self.show_snackbar(format!("备份已恢复，但关闭系统代理失败：{error}"));
             }
         }
-        self.settings.hotkey_bindings =
-            hotkeys::normalize_bindings(&self.settings.hotkey_bindings);
+        self.settings.hotkey_overrides =
+            hotkeys::sanitize_overrides(&self.settings.hotkey_overrides);
         let _ = hotkeys::apply(
             self.settings.hotkeys_enabled,
-            &self.settings.hotkey_bindings,
+            &self.settings.hotkey_overrides,
         );
         self.prepare_theme(window, cx);
         self.proxies.clear();
@@ -6460,13 +6545,6 @@ impl Render for Myhomo {
             - self.rail_extra(f32::from(viewport.width))
             - PANE_MARGIN;
         self.height = f32::from(viewport.height) - TITLE_BAR_HEIGHT - PANE_MARGIN;
-        if self.hotkey_focus_pending {
-            self.hotkey_focus_pending = false;
-            let focus = self.hotkey_focus.clone();
-            window.on_next_frame(move |window, cx| {
-                window.focus(&focus, cx);
-            });
-        }
         if self.import_focus {
             // The dialog moves the focus to its own surface on the frame it
             // opens; the field takes it back on the next one.

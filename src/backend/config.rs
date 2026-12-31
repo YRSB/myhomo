@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::hotkeys::HotkeyBinding;
+use super::hotkeys::HotkeyOverrides;
 use super::net::DownloadPrefs;
 use super::profile::{Profile, save_profiles};
 
@@ -471,8 +471,8 @@ pub struct Settings {
     /// 点击关闭按钮与 Alt+F4 时隐藏到托盘；关闭后从托盘菜单退出。
     pub close_to_tray: bool,
     pub hotkeys_enabled: bool,
-    #[serde(default = "default_hotkey_bindings")]
-    pub hotkey_bindings: Vec<HotkeyBinding>,
+    #[serde(default)]
+    pub hotkey_overrides: HotkeyOverrides,
     /// 记录本机流量统计（按日、节点、应用与域名）。
     pub traffic_statistics: bool,
     /// 仅统计代理连接，跳过直连与拒绝连接。
@@ -579,7 +579,7 @@ impl Default for Settings {
             linux_display_backend: LinuxDisplayBackend::Auto,
             close_to_tray: true,
             hotkeys_enabled: false,
-            hotkey_bindings: default_hotkey_bindings(),
+            hotkey_overrides: HotkeyOverrides::new(),
             traffic_statistics: true,
             traffic_only_proxy: false,
             check_updates_on_startup: true,
@@ -672,10 +672,6 @@ pub fn reset_dns_setting(settings: &mut Settings, key: DnsOverrideKey) {
     }
 }
 
-fn default_hotkey_bindings() -> Vec<HotkeyBinding> {
-    super::hotkeys::default_bindings()
-}
-
 fn deserialize_dns_override_keys<'de, D>(
     deserializer: D,
 ) -> Result<BTreeSet<DnsOverrideKey>, D::Error>
@@ -706,6 +702,16 @@ fn migrate_settings_json(value: &mut serde_json::Value) {
         });
         geo.insert("auto_update".into(), serde_json::Value::from(all));
     }
+    // 旧版完整绑定列表迁移为覆盖表；缺失项按旧版规则视为未绑定。
+    if let Some(legacy) = object.remove("hotkey_bindings")
+        && !object.contains_key("hotkey_overrides")
+    {
+        let overrides = super::hotkeys::overrides_from_legacy(&legacy);
+        object.insert(
+            "hotkey_overrides".into(),
+            serde_json::to_value(overrides).unwrap_or_else(|_| serde_json::json!({})),
+        );
+    }
     let legacy = object.remove("dns_override");
     if object.contains_key("dns_override_keys") {
         return;
@@ -732,7 +738,7 @@ pub fn load_settings(data_dir: &Path) -> Settings {
             serde_json::from_value(value).ok()
         })
         .unwrap_or_default();
-    settings.hotkey_bindings = super::hotkeys::normalize_bindings(&settings.hotkey_bindings);
+    settings.hotkey_overrides = super::hotkeys::sanitize_overrides(&settings.hotkey_overrides);
     settings.geo_data.normalize();
     settings
 }
@@ -1617,6 +1623,49 @@ rules:
             [DnsOverrideKey::UseSystemHosts].into_iter().collect()
         );
 
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_dir(&data);
+    }
+
+    #[test]
+    fn legacy_hotkey_bindings_migrate_to_overrides_and_are_not_written_back() {
+        let data = std::env::temp_dir().join(format!("myhomo-hotkey-migrate-{}", now_millis()));
+        fs::create_dir_all(&data).unwrap();
+        let path = data.join("settings.json");
+        fs::write(
+            &path,
+            r#"{
+                "hotkeys_enabled": true,
+                "hotkey_bindings": [
+                    {"action":"toggle_window","control":true,"alt":true,"shift":true,"platform":false,"key":"H"},
+                    {"action":"toggle_kernel","control":true,"alt":true,"shift":true,"platform":false,"key":""},
+                    {"action":"rule_mode","control":true,"alt":false,"shift":false,"platform":false,"key":"r"}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let settings = load_settings(&data);
+        assert!(settings.hotkeys_enabled);
+        // 与默认相同的不写覆盖。
+        assert!(!settings.hotkey_overrides.contains_key("toggle_window"));
+        // 默认绑定被清空、自定义绑定保留并规范化；缺失条目按旧版规则未绑定。
+        assert_eq!(
+            settings.hotkey_overrides.get("toggle_kernel").map(String::as_str),
+            Some("")
+        );
+        assert_eq!(
+            settings.hotkey_overrides.get("cycle_mode").map(String::as_str),
+            Some("")
+        );
+        assert_eq!(
+            settings.hotkey_overrides.get("rule_mode").map(String::as_str),
+            Some("ctrl-r")
+        );
+        assert!(!settings.hotkey_overrides.contains_key("exit"));
+        save_settings(&data, &settings).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("\"hotkey_overrides\""));
+        assert!(!saved.contains("\"hotkey_bindings\""));
         let _ = fs::remove_file(&path);
         let _ = fs::remove_dir(&data);
     }

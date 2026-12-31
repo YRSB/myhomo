@@ -45,8 +45,16 @@ live on their own panes.
   full value in a hover tooltip.
 - `settings-traffic` toggles 记录流量统计 and 仅统计代理流量 on the
   流量统计 pane.
-- `settings-hotkeys` shows 启用全局快捷键, the eleven action bindings, the
-  capture card and 恢复默认 on the 快捷键 pane.
+- `settings-hotkeys` shows 启用全局快捷键, three action groups (应用控制,
+  模式切换, 订阅与测速) with clickable key chips (`更改「<动作>」的快捷键：<按键>`
+  or `…：未设置`), per-row 清除「<动作>」的快捷键 (only while bound) and
+  重置「<动作>」的快捷键 (only while changed), and 恢复默认 (disabled until
+  `hotkey_overrides` is non-empty). Recording a row shows
+  按下新的快捷键…, a banner 正在设置「<动作>」快捷键：录制期间全局快捷键暂停生效，Esc 取消。,
+  and rejects unsafe keystrokes with 快捷键需要 Ctrl、Alt 或 Win/Super 之一，或单独使用 F1–F12；Esc 取消。
+  Recording keys already bound to another action shows
+  `<keys> 已被「<动作>」使用` with 取消/替换; 替换 clears the other binding and
+  saves the new one.
 - `settings-system` shows 系统代理 with a fully clickable 排除域名 row
   (opens a single-field dialog; its tail summarizes multiple entries as
   `<first> 等 N 项` and the hover tooltip shows the full list), TUN mode with
@@ -156,9 +164,46 @@ Preconditions:
   shows 启动应用时自动启动内核 `[off]`, 开机自启动, 静默启动 and
   关闭按钮最小化到托盘 `[off]`. `winapp ui click "流量统计" --on sandbox -a $AppPid` shows
   记录流量统计 and 仅统计代理流量. `winapp ui click "快捷键" --on sandbox -a $AppPid` shows
-  启用全局快捷键 `[off]`, the action bindings and 恢复默认快捷键.
+  启用全局快捷键 `[off]`, 应用控制/模式切换/订阅与测速 groups with key chips
+  (应用控制 holds 显示/隐藏窗口 `Ctrl+Alt+Shift+H`, 启动/停止内核
+  `Ctrl+Alt+Shift+P`, 退出应用 `未设置`; 订阅与测速 holds 全部测速
+  `Ctrl+Alt+Shift+D` and 更新当前订阅 `未设置`), 清除 buttons on bound rows and
+  恢复默认 `[disabled]`.
   `winapp ui click "关于更新与备份" --on sandbox -a $AppPid` shows 打开数据目录, 检查更新,
   启动时检查更新 `[off]`, 导出备份 and 导入备份.
+- **Rebind global hotkeys.** On the `快捷键` pane capture `settings.json` to
+  `artifacts\settings-hotkeys-before.json` (fresh seed:
+  `"hotkey_overrides": {}`). Click the 显示/隐藏窗口 key chip
+  `更改「显示/隐藏窗口」的快捷键：Ctrl+Alt+Shift+H`, wait for the banner
+  `正在设置「显示/隐藏窗口」快捷键：录制期间全局快捷键暂停生效，Esc 取消。`, then
+  send `ctrl+alt+k` with
+  `winapp ui send-keys "ctrl+alt+k" --on sandbox -a $AppPid --via send-input`.
+  The chip name becomes `更改「显示/隐藏窗口」的快捷键：Ctrl+Alt+K`, the row
+  gains `清除「显示/隐藏窗口」的快捷键` and `重置「显示/隐藏窗口」的快捷键`, and
+  captured `settings.json` has `"toggle_window": "ctrl-alt-k"` under
+  `hotkey_overrides`. Click `更改「切换到规则模式」的快捷键：未设置`, send
+  `ctrl+alt+k` again: the row shows
+  `Ctrl+Alt+K 已被「显示/隐藏窗口」使用` with 取消/替换; 取消 leaves
+  `hotkey_overrides` at only `toggle_window`. Repeat the recording and click
+  替换: captured `settings.json` has `"toggle_window": ""` and
+  `"rule_mode": "ctrl-alt-k"`. Click `重置「切换到规则模式」的快捷键` to drop
+  that override (`hotkey_overrides` keeps only `"toggle_window": ""`). Scroll
+  the pane down with
+  `winapp ui scroll "更改「全部测速」的快捷键：Ctrl+Alt+Shift+D" --on sandbox -a $AppPid --wheel -12`
+  (below-fold rows report unscrolled coordinates and ignore `invoke` until
+  visible): click `清除「全部测速」的快捷键` so `hotkey_overrides` gains
+  `"test_all": ""`, click `重置「全部测速」的快捷键` to drop it, then click
+  恢复默认: `hotkey_overrides` returns to `{}` and the button is `[disabled]`.
+  Scroll back up (same selector, `--wheel 12`). Click
+  `更改「显示/隐藏窗口」的快捷键：Ctrl+Alt+Shift+H`, send `shift+k`: the banner
+  adds `快捷键需要 Ctrl、Alt 或 Win/Super 之一，或单独使用 F1–F12；Esc 取消。`
+  and captured settings stay unchanged; sending `esc` ends the recording and
+  the banner. Invoke 启用全局快捷键: `settings.json` flips `hotkeys_enabled` to
+  `true` with no failure snackbar. With it still on, click
+  `更改「启动/停止内核」的快捷键：Ctrl+Alt+Shift+P` and send `ctrl+alt+j`:
+  captured `settings.json` has `"toggle_kernel": "ctrl-alt-j"` and the chip
+  reads `…：Ctrl+Alt+J`; click `重置「启动/停止内核」的快捷键` so
+  `hotkey_overrides` clears again.
 - **Manage 地理数据.** On the `内核` pane, scroll to the `地理数据` section:
   each of `GeoIP`, `GeoSite` and `MMDB` shows its file name with either
   `尚未下载` or `· <size> · 更新于 <ago>` — never the download address —

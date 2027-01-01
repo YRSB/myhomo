@@ -90,7 +90,7 @@ fn setting_click_row(
     place: (usize, usize),
     row_id: &'static str,
     field: SettingField,
-    supporting: String,
+    supporting: Option<SharedString>,
     trailing: AnyElement,
     cx: &mut Context<Myhomo>,
 ) -> AnyElement {
@@ -111,7 +111,7 @@ fn setting_click_row(
         .child(setting_row(
             field.icon_name(),
             field.title(),
-            Some(supporting.into()),
+            supporting,
             Some(trailing),
         ))
         .into_any_element()
@@ -414,7 +414,7 @@ impl Myhomo {
             .label(if updating { "更新中…" } else { "更新" })
             .disabled(updating)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.update_geo_file(kind, cx);
+                this.update_geo_file(kind, true, cx);
             }));
         let edit_button = IconButton::new(edit_id, symbol("edit", false), "编辑下载地址")
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -535,7 +535,7 @@ impl Myhomo {
                 (0, 4),
                 "mixed-port-row",
                 SettingField::MixedPort,
-                "HTTP / SOCKS".into(),
+                Some("HTTP / SOCKS".into()),
                 port_value(self.settings.mixed_port.to_string()),
                 cx,
             ),
@@ -561,7 +561,7 @@ impl Myhomo {
                 (2, 4),
                 "controller-port-row",
                 SettingField::ControllerPort,
-                "仅监听 127.0.0.1".into(),
+                Some("仅监听 127.0.0.1".into()),
                 port_value(self.settings.controller_port.to_string()),
                 cx,
             ),
@@ -569,7 +569,7 @@ impl Myhomo {
                 (3, 4),
                 "controller-secret-row",
                 SettingField::Secret,
-                "本机控制接口的 Bearer 密钥".into(),
+                Some("本机控制接口的 Bearer 密钥".into()),
                 port_value(secret_text),
                 cx,
             ),
@@ -723,7 +723,7 @@ impl Myhomo {
                 (1, 2),
                 "interface-name-row",
                 SettingField::InterfaceName,
-                "出站接口模式选择「自定义」时生效".into(),
+                Some("出站接口模式选择「自定义」时生效".into()),
                 setting_value("interface-name-row-tip", interface_name_value),
                 cx,
             ),
@@ -752,7 +752,7 @@ impl Myhomo {
             interval_place,
             "geo-interval-row",
             SettingField::GeoInterval,
-            "每隔多少小时检查一次到期的地理数据文件".into(),
+            Some("每隔多少小时检查一次到期的地理数据文件".into()),
             setting_value("geo-interval-row-tip", format!("{hours} 小时")),
             cx,
         ));
@@ -798,7 +798,7 @@ impl Myhomo {
                     (1, 2),
                     "proxy-bypass-row",
                     SettingField::ProxyBypass,
-                    "分号分隔，保存后应用到系统代理".into(),
+                    Some("分号分隔，保存后应用到系统代理".into()),
                     setting_list_summary(
                         "proxy-bypass-row-tip",
                         bypass_raw,
@@ -968,48 +968,6 @@ impl Myhomo {
             tun_section = tun_section.child(banner);
         }
 
-        let tun_mtu_field = input_context_menu(
-            "input-menu-tun-mtu",
-            self.tun_mtu_input.clone(),
-            TextField::new("tun-mtu", &self.tun_mtu_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("MTU")
-                .input_type(TextFieldInputType::Number)
-                .placeholder("1280–65535")
-                .w_full(),
-        );
-        let tun_udp_field = input_context_menu(
-            "input-menu-tun-udp",
-            self.tun_udp_timeout_input.clone(),
-            TextField::new("tun-udp", &self.tun_udp_timeout_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("UDP 超时（秒）")
-                .input_type(TextFieldInputType::Number)
-                .placeholder("300")
-                .w_full(),
-        );
-        let tun_exclude_field = input_context_menu(
-            "input-menu-tun-exclude",
-            self.tun_exclude_input.clone(),
-            TextField::new("tun-exclude", &self.tun_exclude_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("排除路由地址")
-                .supporting_text("逗号分隔的 CIDR，例如 10.0.0.0/8")
-                .w_full(),
-        );
-        let tun_route_field = input_context_menu(
-            "input-menu-tun-route",
-            self.tun_route_address_input.clone(),
-            TextField::new("tun-route", &self.tun_route_address_input)
-                .variant(TextFieldVariant::Outlined)
-                .density(TextFieldDensity::Compact)
-                .label("路由地址（route-address）")
-                .supporting_text("逗号分隔的 CIDR，留空使用内核默认路由")
-                .w_full(),
-        );
         let congestion_select =
             ConnectedButtonGroup::new("tun-congestion-select", "拥塞控制")
                 .options(
@@ -1027,7 +985,7 @@ impl Myhomo {
                     }
                     cx.notify();
                 }));
-        let mut tun_advanced_section = section("高级 TUN").child(group(vec![
+        let tun_advanced_section = section("高级 TUN").child(group(vec![
             setting_row(
                 "route",
                 "严格路由",
@@ -1079,39 +1037,56 @@ impl Myhomo {
                         .into_any_element(),
                 ),
             ),
-            setting_row_stacked(
-                "tune",
-                "高级 TUN 参数",
+            setting_click_row(
+                (4, 8),
+                "tun-mtu-row",
+                SettingField::TunMtu,
                 None,
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(rem(12.))
-                    .w_full()
-                    .child(tun_mtu_field)
-                    .child(tun_udp_field)
-                    .child(tun_route_field)
-                    .child(tun_exclude_field)
-                    .child(
-                        div().flex().justify_end().child(
-                            material_button("save-tun-advanced", ButtonVariant::Filled)
-                                .button_size(ButtonSize::Small)
-                                .icon(icon("save", 18., ColorRole::ON_PRIMARY))
-                                .label("保存")
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.save_tun_advanced(cx);
-                                })),
-                        ),
-                    ),
+                setting_value("tun-mtu-row-tip", self.settings.tun_mtu.to_string()),
+                cx,
+            ),
+            setting_click_row(
+                (5, 8),
+                "tun-udp-timeout-row",
+                SettingField::TunUdpTimeout,
+                None,
+                setting_value(
+                    "tun-udp-timeout-row-tip",
+                    format!("{} 秒", self.settings.tun_udp_timeout),
+                ),
+                cx,
+            ),
+            setting_click_row(
+                (6, 8),
+                "tun-route-address-row",
+                SettingField::TunRouteAddress,
+                None,
+                setting_value(
+                    "tun-route-address-row-tip",
+                    if self.settings.tun_route_address.trim().is_empty() {
+                        "默认路由".to_string()
+                    } else {
+                        self.settings.tun_route_address.clone()
+                    },
+                ),
+                cx,
+            ),
+            setting_click_row(
+                (7, 8),
+                "tun-route-exclude-row",
+                SettingField::TunRouteExclude,
+                None,
+                setting_value(
+                    "tun-route-exclude-row-tip",
+                    if self.settings.tun_route_exclude_address.trim().is_empty() {
+                        "未设置".to_string()
+                    } else {
+                        self.settings.tun_route_exclude_address.clone()
+                    },
+                ),
+                cx,
             ),
         ]));
-        if let Some(error) = &self.tun_error {
-            tun_advanced_section = tun_advanced_section.child(notice_banner(
-                "settings-tun-error",
-                NoticeKind::Danger,
-                error.clone(),
-            ));
-        }
 
         vec![
             proxy_section.into_any_element(),
@@ -1126,7 +1101,7 @@ impl Myhomo {
                 (0, 2),
                 "test-url-row",
                 SettingField::TestUrl,
-                "延迟测试与测速使用的 http/https 地址".into(),
+                Some("延迟测试与测速使用的 http/https 地址".into()),
                 setting_value("test-url-row-tip", self.settings.test_url.clone()),
                 cx,
             ),
@@ -1134,7 +1109,7 @@ impl Myhomo {
                 (1, 2),
                 "test-timeout-row",
                 SettingField::DelayTimeout,
-                "单位毫秒，范围 500–60000".into(),
+                Some("单位毫秒，范围 500–60000".into()),
                 setting_value(
                     "test-timeout-row-tip",
                     format!("{} ms", self.settings.delay_timeout_ms),
@@ -1152,7 +1127,7 @@ impl Myhomo {
                 (0, 2),
                 "user-agent-row",
                 SettingField::UserAgent,
-                "用于订阅下载与内核发起的请求".into(),
+                Some("用于订阅下载与内核发起的请求".into()),
                 setting_value("user-agent-row-tip", user_agent_value),
                 cx,
             ),
@@ -1701,7 +1676,7 @@ impl Myhomo {
                             && this.settings.dns_fake_ip_filter_mode != *mode
                         {
                             this.settings.dns_fake_ip_filter_mode = *mode;
-                            this.reload_kernel_setting();
+                            this.reload_kernel_setting(true);
                             cx.notify();
                         }
                     }))
@@ -1722,7 +1697,7 @@ impl Myhomo {
                             && this.settings.dns_cache_algorithm != *algorithm
                         {
                             this.settings.dns_cache_algorithm = *algorithm;
-                            this.reload_kernel_setting();
+                            this.reload_kernel_setting(true);
                             cx.notify();
                         }
                     }))
@@ -1733,7 +1708,7 @@ impl Myhomo {
                 .checked(self.settings.dns_use_hosts)
                 .on_change(cx.listener(|this, on: &bool, _, cx| {
                     this.settings.dns_use_hosts = *on;
-                    this.reload_kernel_setting();
+                    this.reload_kernel_setting(true);
                     cx.notify();
                 }))
                 .into_any_element(),
@@ -1743,7 +1718,7 @@ impl Myhomo {
                     .checked(self.settings.dns_use_system_hosts)
                     .on_change(cx.listener(|this, on: &bool, _, cx| {
                         this.settings.dns_use_system_hosts = *on;
-                        this.reload_kernel_setting();
+                        this.reload_kernel_setting(true);
                         cx.notify();
                     }))
                     .into_any_element()
@@ -1754,7 +1729,7 @@ impl Myhomo {
                     .checked(self.settings.dns_respect_rules)
                     .on_change(cx.listener(|this, on: &bool, _, cx| {
                         this.settings.dns_respect_rules = *on;
-                        this.reload_kernel_setting();
+                        this.reload_kernel_setting(true);
                         cx.notify();
                     }))
                     .into_any_element()
@@ -1764,7 +1739,7 @@ impl Myhomo {
                 .checked(self.settings.dns_prefer_h3)
                 .on_change(cx.listener(|this, on: &bool, _, cx| {
                     this.settings.dns_prefer_h3 = *on;
-                    this.reload_kernel_setting();
+                    this.reload_kernel_setting(true);
                     cx.notify();
                 }))
                 .into_any_element(),
@@ -1774,7 +1749,7 @@ impl Myhomo {
                     .checked(self.settings.dns_fallback_filter_geoip)
                     .on_change(cx.listener(|this, on: &bool, _, cx| {
                         this.settings.dns_fallback_filter_geoip = *on;
-                        this.reload_kernel_setting();
+                        this.reload_kernel_setting(true);
                         cx.notify();
                     }))
                     .into_any_element()
@@ -1844,7 +1819,7 @@ impl Myhomo {
                 (0, 2),
                 "hosts-row",
                 SettingField::Hosts,
-                "合并到运行时 hosts，不改动订阅原文".into(),
+                Some("合并到运行时 hosts，不改动订阅原文".into()),
                 setting_list_summary("hosts-row-tip", hosts_raw, hosts_first, hosts_count),
                 cx,
             ),
@@ -1873,7 +1848,7 @@ impl Myhomo {
             (0, 1),
             "dns-hijack-row",
             SettingField::DnsHijack,
-            "逗号分隔，例如 any:53".into(),
+            Some("逗号分隔，例如 any:53".into()),
             setting_list_summary("dns-hijack-row-tip", hijack_raw, hijack_first, hijack_count),
             cx,
         )]));

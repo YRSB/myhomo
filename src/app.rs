@@ -229,6 +229,10 @@ pub(crate) enum SettingField {
     ProxyBypass,
     Hosts,
     DnsHijack,
+    TunMtu,
+    TunUdpTimeout,
+    TunRouteAddress,
+    TunRouteExclude,
     TestUrl,
     DelayTimeout,
     UserAgent,
@@ -246,6 +250,10 @@ impl SettingField {
             Self::ProxyBypass => "排除域名",
             Self::Hosts => "Hosts 覆写",
             Self::DnsHijack => "DNS 劫持",
+            Self::TunMtu => "MTU",
+            Self::TunUdpTimeout => "UDP 超时（秒）",
+            Self::TunRouteAddress => "路由地址（route-address）",
+            Self::TunRouteExclude => "排除路由地址",
             Self::TestUrl => "测速链接",
             Self::DelayTimeout => "延迟测试超时",
             Self::UserAgent => "User-Agent",
@@ -262,6 +270,10 @@ impl SettingField {
             Self::GeoInterval => "schedule",
             Self::ProxyBypass => "block",
             Self::Hosts | Self::DnsHijack => "dns",
+            Self::TunMtu => "tune",
+            Self::TunUdpTimeout => "timer",
+            Self::TunRouteAddress => "route",
+            Self::TunRouteExclude => "block",
             Self::TestUrl => "link",
             Self::DelayTimeout => "timer",
             Self::UserAgent => "http",
@@ -279,6 +291,10 @@ impl SettingField {
             Self::ProxyBypass => "分号或逗号分隔；保存后立即应用到已开启的系统代理。",
             Self::Hosts => "域名=地址，分号或逗号分隔，例如 example.com=1.2.3.4；留空清除覆写。",
             Self::DnsHijack => "逗号分隔，例如 any:53；保存后在内核运行且开启 TUN 时重载。",
+            Self::TunMtu => "范围 1280–65535；TUN 运行时保存后重载。",
+            Self::TunUdpTimeout => "范围 1–86400 秒；TUN 运行时保存后重载。",
+            Self::TunRouteAddress => "逗号分隔的 CIDR，留空使用内核默认路由。",
+            Self::TunRouteExclude => "逗号分隔的 CIDR，例如 10.0.0.0/8。",
             Self::TestUrl => "http/https 地址，用于延迟测试与测速。",
             Self::DelayTimeout => "毫秒，500–60000。",
             Self::UserAgent => "留空使用 clash.meta；写入内核 global-ua。",
@@ -312,6 +328,10 @@ impl SettingField {
             Self::ProxyBypass => Some("localhost;127.0.0.1"),
             Self::Hosts => Some("example.com=1.2.3.4"),
             Self::DnsHijack => Some("any:53"),
+            Self::TunMtu => Some("1280–65535"),
+            Self::TunUdpTimeout => Some("300"),
+            Self::TunRouteAddress => Some("例如 0.0.0.0/0"),
+            Self::TunRouteExclude => Some("例如 10.0.0.0/8"),
             Self::TestUrl => Some("https://www.gstatic.com/generate_204"),
             Self::DelayTimeout => Some("500–60000"),
             Self::UserAgent => None,
@@ -341,6 +361,7 @@ impl SettingField {
             Self::MixedPort | Self::ControllerPort | Self::GeoInterval | Self::DelayTimeout => {
                 Some(TextFieldInputType::Number)
             }
+            Self::TunMtu | Self::TunUdpTimeout => Some(TextFieldInputType::Number),
             Self::DnsOverride(key) => match key {
                 DnsOverrideKey::FakeIpTtl
                 | DnsOverrideKey::CacheMaxSize
@@ -361,6 +382,10 @@ impl SettingField {
             Self::ProxyBypass => "proxy-bypass-dialog",
             Self::Hosts => "dns-hosts-dialog",
             Self::DnsHijack => "tun-hijack-dialog",
+            Self::TunMtu => "tun-mtu-dialog",
+            Self::TunUdpTimeout => "tun-udp-timeout-dialog",
+            Self::TunRouteAddress => "tun-route-address-dialog",
+            Self::TunRouteExclude => "tun-route-exclude-dialog",
             Self::TestUrl => "test-url-dialog",
             Self::DelayTimeout => "test-timeout-dialog",
             Self::UserAgent => "user-agent-dialog",
@@ -395,6 +420,10 @@ impl SettingField {
             Self::ProxyBypass => "input-menu-proxy-bypass",
             Self::Hosts => "input-menu-dns-hosts",
             Self::DnsHijack => "input-menu-tun-hijack",
+            Self::TunMtu => "input-menu-tun-mtu",
+            Self::TunUdpTimeout => "input-menu-tun-udp-timeout",
+            Self::TunRouteAddress => "input-menu-tun-route-address",
+            Self::TunRouteExclude => "input-menu-tun-route-exclude",
             Self::TestUrl => "input-menu-test-url",
             Self::DelayTimeout => "input-menu-test-timeout",
             Self::UserAgent => "input-menu-user-agent",
@@ -653,7 +682,6 @@ pub struct Myhomo {
     pub(crate) tun_exclude_input: Entity<InputState>,
     pub(crate) tun_route_address_input: Entity<InputState>,
     pub(crate) interface_name_input: Entity<InputState>,
-    pub(crate) tun_error: Option<String>,
     pub(crate) dns_nameserver_input: Entity<InputState>,
     pub(crate) dns_fallback_input: Entity<InputState>,
     pub(crate) dns_proxy_ns_input: Entity<InputState>,
@@ -1174,7 +1202,6 @@ impl Myhomo {
             tun_exclude_input,
             tun_route_address_input,
             interface_name_input,
-            tun_error: None,
             dns_nameserver_input,
             dns_fallback_input,
             dns_proxy_ns_input,
@@ -1521,7 +1548,6 @@ impl Myhomo {
                                     return;
                                 }
                                 this.update_profile(index);
-                                this.show_snackbar("正在更新订阅…");
                                 cx.notify();
                             })
                             .is_err()
@@ -1903,7 +1929,6 @@ impl Myhomo {
             TrayEvent::SetMode(mode) => {
                 if self.kernel_running {
                     self.set_mode(mode);
-                    self.show_snackbar(format!("已切换到{}模式", mode_label(mode)));
                 }
             }
             TrayEvent::ToggleSystemProxy => {
@@ -2811,7 +2836,7 @@ impl Myhomo {
         self.persist_settings();
         if self.kernel_running {
             self.core
-                .reload_config(self.settings.clone(), Some(profile.clone()));
+                .reload_config(self.settings.clone(), Some(profile.clone()), false);
         }
         self.show_snackbar(format!(
             "已切换到{}「{}」",
@@ -2881,7 +2906,7 @@ impl Myhomo {
             self.settings.selected_profile = None;
             self.persist_settings();
             if self.kernel_running {
-                self.core.reload_config(self.settings.clone(), None);
+                self.core.reload_config(self.settings.clone(), None, false);
             }
         }
         self.show_snackbar(format!(
@@ -2901,6 +2926,10 @@ impl Myhomo {
             SettingField::ProxyBypass => self.bypass_input.clone(),
             SettingField::Hosts => self.hosts_input.clone(),
             SettingField::DnsHijack => self.tun_dns_hijack_input.clone(),
+            SettingField::TunMtu => self.tun_mtu_input.clone(),
+            SettingField::TunUdpTimeout => self.tun_udp_timeout_input.clone(),
+            SettingField::TunRouteAddress => self.tun_route_address_input.clone(),
+            SettingField::TunRouteExclude => self.tun_exclude_input.clone(),
             SettingField::TestUrl => self.test_url_input.clone(),
             SettingField::DelayTimeout => self.test_timeout_input.clone(),
             SettingField::UserAgent => self.user_agent_input.clone(),
@@ -2975,6 +3004,10 @@ impl Myhomo {
             SettingField::ProxyBypass => self.settings.system_proxy_bypass.clone(),
             SettingField::Hosts => self.settings.hosts.clone(),
             SettingField::DnsHijack => self.settings.tun_dns_hijack.clone(),
+            SettingField::TunMtu => self.settings.tun_mtu.to_string(),
+            SettingField::TunUdpTimeout => self.settings.tun_udp_timeout.to_string(),
+            SettingField::TunRouteAddress => self.settings.tun_route_address.clone(),
+            SettingField::TunRouteExclude => self.settings.tun_route_exclude_address.clone(),
             SettingField::TestUrl => self.settings.test_url.clone(),
             SettingField::DelayTimeout => self.settings.delay_timeout_ms.to_string(),
             SettingField::UserAgent => self.settings.user_agent.clone(),
@@ -3017,8 +3050,7 @@ impl Myhomo {
                 self.setting_error = None;
             }
             Err(message) => {
-                self.setting_error = Some(message.clone());
-                self.show_snackbar(message);
+                self.setting_error = Some(message);
             }
         }
         cx.notify();
@@ -3119,8 +3151,7 @@ impl Myhomo {
                     return Err("自定义出站接口名不能为空".into());
                 }
                 self.settings.interface_name = interface_name;
-                self.reload_tun_setting();
-                self.show_snackbar("出站接口名已保存");
+                self.reload_tun_setting(false);
                 Ok(())
             }
             SettingField::GeoInterval => {
@@ -3129,7 +3160,6 @@ impl Myhomo {
                     Ok(hours) if (1..=720).contains(&hours) => {
                         self.settings.geo_data.interval_hours = hours;
                         self.persist_settings();
-                        self.show_snackbar(format!("地理数据将每 {hours} 小时检查一次更新"));
                         Ok(())
                     }
                     _ => Err("自动更新间隔必须是 1–720 之间的整数（小时）".into()),
@@ -3160,8 +3190,7 @@ impl Myhomo {
                 let hosts = self.hosts_input.read(cx).value().trim().to_string();
                 parse_hosts_entries(&hosts)?;
                 self.settings.hosts = hosts;
-                self.reload_kernel_setting();
-                self.show_snackbar("Hosts 覆写已保存");
+                self.reload_kernel_setting(false);
                 Ok(())
             }
             SettingField::DnsHijack => {
@@ -3171,8 +3200,63 @@ impl Myhomo {
                     return Err("DNS 劫持不能为空，例如 any:53".into());
                 }
                 self.settings.tun_dns_hijack = hijack.join(",");
-                self.reload_tun_setting();
-                self.show_snackbar("DNS 劫持已保存");
+                self.reload_tun_setting(false);
+                Ok(())
+            }
+            SettingField::TunMtu => {
+                let raw = self.tun_mtu_input.read(cx).value().trim().to_string();
+                let Some(mtu) = raw
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|value| (1280..=65535).contains(value))
+                else {
+                    return Err("MTU 必须是 1280–65535 之间的整数".into());
+                };
+                self.settings.tun_mtu = mtu;
+                self.reload_tun_setting(false);
+                Ok(())
+            }
+            SettingField::TunUdpTimeout => {
+                let raw = self
+                    .tun_udp_timeout_input
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .to_string();
+                let Some(udp) = raw
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|value| (1..=86_400).contains(value))
+                else {
+                    return Err("UDP 超时必须是 1–86400 之间的整数（秒）".into());
+                };
+                self.settings.tun_udp_timeout = udp;
+                self.reload_tun_setting(false);
+                Ok(())
+            }
+            SettingField::TunRouteAddress => {
+                let raw = self
+                    .tun_route_address_input
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .to_string();
+                let route = split_list(&raw);
+                if let Some(bad) = route.iter().find(|item| !valid_cidr(item)) {
+                    return Err(format!("路由地址不是有效的 CIDR：{bad}"));
+                }
+                self.settings.tun_route_address = route.join(",");
+                self.reload_tun_setting(false);
+                Ok(())
+            }
+            SettingField::TunRouteExclude => {
+                let raw = self.tun_exclude_input.read(cx).value().trim().to_string();
+                let exclude = split_list(&raw);
+                if let Some(bad) = exclude.iter().find(|item| !valid_cidr(item)) {
+                    return Err(format!("排除路由地址不是有效的 CIDR：{bad}"));
+                }
+                self.settings.tun_route_exclude_address = exclude.join(",");
+                self.reload_tun_setting(false);
                 Ok(())
             }
             SettingField::TestUrl => {
@@ -3185,7 +3269,6 @@ impl Myhomo {
                 }
                 self.settings.test_url = url;
                 self.persist_settings();
-                self.show_snackbar("测速链接已保存");
                 Ok(())
             }
             SettingField::DelayTimeout => {
@@ -3195,15 +3278,13 @@ impl Myhomo {
                 };
                 self.settings.delay_timeout_ms = timeout;
                 self.persist_settings();
-                self.show_snackbar("延迟测试超时已保存");
                 Ok(())
             }
             SettingField::UserAgent => {
                 let user_agent = self.user_agent_input.read(cx).value().trim().to_string();
                 if self.settings.user_agent != user_agent {
                     self.settings.user_agent = user_agent;
-                    self.reload_kernel_setting();
-                    self.show_snackbar("User-Agent 已保存");
+                    self.reload_kernel_setting(false);
                 }
                 Ok(())
             }
@@ -3287,8 +3368,7 @@ impl Myhomo {
             }
             _ => return Err("该项应直接使用开关或选项修改".into()),
         }
-        self.reload_kernel_setting();
-        self.show_snackbar("DNS 覆写已保存");
+        self.reload_kernel_setting(false);
         Ok(())
     }
 
@@ -3301,20 +3381,21 @@ impl Myhomo {
     }
 
     /// 保存并让运行中的内核重载完整配置；未运行时下次启动生效。
-    pub(crate) fn reload_kernel_setting(&mut self) {
+    /// `announce` 为假时成功后不提示“配置已重新加载”。
+    pub(crate) fn reload_kernel_setting(&mut self, announce: bool) {
         self.persist_settings();
         if self.kernel_running {
             self.core
-                .reload_config(self.settings.clone(), self.selected_profile());
+                .reload_config(self.settings.clone(), self.selected_profile(), announce);
         }
     }
 
     /// TUN 参数只能在 TUN 运行时通过重载应用。
-    fn reload_tun_setting(&mut self) {
+    fn reload_tun_setting(&mut self, announce: bool) {
         self.persist_settings();
         if self.kernel_running && self.settings.tun {
             self.core
-                .reload_config(self.settings.clone(), self.selected_profile());
+                .reload_config(self.settings.clone(), self.selected_profile(), announce);
         }
     }
 
@@ -3350,7 +3431,7 @@ impl Myhomo {
             return;
         }
         self.settings.unified_delay = on;
-        self.reload_kernel_setting();
+        self.reload_kernel_setting(true);
     }
 
     pub(crate) fn set_tcp_concurrent(&mut self, on: bool) {
@@ -3383,11 +3464,6 @@ impl Myhomo {
             Ok(()) => {
                 self.settings.auto_launch = on;
                 self.persist_settings();
-                self.show_snackbar(if on {
-                    "已开启开机自启动"
-                } else {
-                    "已关闭开机自启动"
-                });
             }
             Err(error) => self.show_snackbar(format!("设置开机自启动失败：{error}")),
         }
@@ -3407,11 +3483,6 @@ impl Myhomo {
         }
         self.settings.silent_launch = on;
         self.persist_settings();
-        self.show_snackbar(if on {
-            "已开启静默启动：开机后直接隐藏到托盘"
-        } else {
-            "已关闭静默启动"
-        });
         cx.notify();
     }
 
@@ -3421,11 +3492,6 @@ impl Myhomo {
         }
         self.settings.close_to_tray = on;
         self.persist_settings();
-        self.show_snackbar(if on {
-            "关闭按钮将隐藏到托盘"
-        } else {
-            "关闭按钮将退出应用"
-        });
         cx.notify();
     }
 
@@ -3440,11 +3506,6 @@ impl Myhomo {
                 self.hotkey_conflict = None;
                 self.settings.hotkeys_enabled = on;
                 self.persist_settings();
-                self.show_snackbar(if on {
-                    "全局快捷键已开启"
-                } else {
-                    "全局快捷键已关闭"
-                });
             }
             Err(error) => self.show_snackbar(format!("设置全局快捷键失败：{error}")),
         }
@@ -3496,7 +3557,7 @@ impl Myhomo {
             return;
         }
         self.settings.tun_strict_route = on;
-        self.reload_tun_setting();
+        self.reload_tun_setting(true);
     }
 
     pub(crate) fn set_interface_name_mode(&mut self, value: InterfaceNameMode) {
@@ -3504,7 +3565,7 @@ impl Myhomo {
             return;
         }
         self.settings.interface_name_mode = value;
-        self.reload_tun_setting();
+        self.reload_tun_setting(true);
     }
 
     pub(crate) fn set_tun_congestion_controller(&mut self, value: TunCongestionController) {
@@ -3512,7 +3573,7 @@ impl Myhomo {
             return;
         }
         self.settings.tun_congestion_controller = value;
-        self.reload_tun_setting();
+        self.reload_tun_setting(true);
     }
 
     pub(crate) fn set_tun_bypass_private_route(&mut self, on: bool) {
@@ -3520,7 +3581,7 @@ impl Myhomo {
             return;
         }
         self.settings.tun_bypass_private_route = on;
-        self.reload_tun_setting();
+        self.reload_tun_setting(true);
     }
 
     pub(crate) fn set_tun_disable_icmp_forwarding(&mut self, on: bool) {
@@ -3528,47 +3589,7 @@ impl Myhomo {
             return;
         }
         self.settings.tun_disable_icmp_forwarding = on;
-        self.reload_tun_setting();
-    }
-
-    pub(crate) fn save_tun_advanced(&mut self, cx: &mut Context<Self>) {
-        let mtu_raw = self.tun_mtu_input.read(cx).value().trim().to_string();
-        let udp_raw = self.tun_udp_timeout_input.read(cx).value().trim().to_string();
-        let exclude_raw = self.tun_exclude_input.read(cx).value().trim().to_string();
-        let route_raw = self.tun_route_address_input.read(cx).value().trim().to_string();
-        let Some(mtu) = mtu_raw.parse::<u32>().ok().filter(|v| (1280..=65535).contains(v)) else {
-            self.tun_error = Some("MTU 必须是 1280–65535 之间的整数".into());
-            self.show_snackbar("MTU 必须是 1280–65535 之间的整数");
-            cx.notify();
-            return;
-        };
-        let Some(udp) = udp_raw.parse::<u32>().ok().filter(|v| (1..=86_400).contains(v)) else {
-            self.tun_error = Some("UDP 超时必须是 1–86400 之间的整数（秒）".into());
-            self.show_snackbar("UDP 超时必须是 1–86400 之间的整数（秒）");
-            cx.notify();
-            return;
-        };
-        let exclude = split_list(&exclude_raw);
-        if let Some(bad) = exclude.iter().find(|item| !valid_cidr(item)) {
-            self.tun_error = Some(format!("排除路由地址不是有效的 CIDR：{bad}"));
-            self.show_snackbar(format!("排除路由地址不是有效的 CIDR：{bad}"));
-            cx.notify();
-            return;
-        }
-        let route = split_list(&route_raw);
-        if let Some(bad) = route.iter().find(|item| !valid_cidr(item)) {
-            self.tun_error = Some(format!("路由地址不是有效的 CIDR：{bad}"));
-            self.show_snackbar(format!("路由地址不是有效的 CIDR：{bad}"));
-            cx.notify();
-            return;
-        }
-        self.settings.tun_mtu = mtu;
-        self.settings.tun_udp_timeout = udp;
-        self.settings.tun_route_exclude_address = exclude.join(",");
-        self.settings.tun_route_address = route.join(",");
-        self.tun_error = None;
-        self.reload_tun_setting();
-        cx.notify();
+        self.reload_tun_setting(true);
     }
 
     pub(crate) fn open_dns_override_add(&mut self, cx: &mut Context<Self>) {
@@ -3591,7 +3612,7 @@ impl Myhomo {
         }
         reset_dns_setting(&mut self.settings, key);
         self.sync_setting_inputs(window, cx);
-        self.reload_kernel_setting();
+        self.reload_kernel_setting(true);
         cx.notify();
     }
 
@@ -3607,7 +3628,7 @@ impl Myhomo {
         }
         reset_dns_setting(&mut self.settings, key);
         self.sync_setting_inputs(window, cx);
-        self.reload_kernel_setting();
+        self.reload_kernel_setting(true);
         cx.notify();
     }
 
@@ -3616,7 +3637,7 @@ impl Myhomo {
             return;
         }
         self.settings.dns_enhanced_mode = value;
-        self.reload_kernel_setting();
+        self.reload_kernel_setting(true);
     }
 
     pub(crate) fn set_append_system_dns(&mut self, on: bool) {
@@ -3624,7 +3645,7 @@ impl Myhomo {
             return;
         }
         self.settings.append_system_dns = on;
-        self.reload_kernel_setting();
+        self.reload_kernel_setting(true);
     }
 
     /// 录制期间接管全部按键：窗口的按键拦截器在其它快捷键与控件处理之前调用它。
@@ -3665,10 +3686,8 @@ impl Myhomo {
             .map(|j| list[j].action)
             .collect();
         if others.is_empty() {
-            let message = format!("{} 已设置为 {}", action.label(), hotkeys::display(&keys, os));
             self.commit_hotkey_change(
                 |overrides, list| hotkeys::set(overrides, list, action, Some(keys)),
-                Some(message),
                 cx,
             );
         } else {
@@ -3716,7 +3735,6 @@ impl Myhomo {
     ) {
         self.commit_hotkey_change(
             |overrides, list| hotkeys::set(overrides, list, action, None),
-            Some(format!("已清除「{}」的快捷键", action.label())),
             cx,
         );
     }
@@ -3732,17 +3750,12 @@ impl Myhomo {
             |overrides, _| {
                 overrides.remove(action.key());
             },
-            Some(format!("已重置「{}」的快捷键", action.label())),
             cx,
         );
     }
 
     pub(crate) fn reset_hotkeys(&mut self, cx: &mut Context<Self>) {
-        self.commit_hotkey_change(
-            |overrides, _| overrides.clear(),
-            Some("快捷键已恢复默认".into()),
-            cx,
-        );
+        self.commit_hotkey_change(|overrides, _| overrides.clear(), cx);
     }
 
     pub(crate) fn replace_hotkey_conflict(&mut self, cx: &mut Context<Self>) {
@@ -3754,11 +3767,6 @@ impl Myhomo {
             keys,
             others,
         } = conflict;
-        let message = format!(
-            "{} 已设置为 {}",
-            action.label(),
-            hotkeys::display(&keys, hotkeys::host_os())
-        );
         self.commit_hotkey_change(
             |overrides, list| {
                 for other in &others {
@@ -3766,7 +3774,6 @@ impl Myhomo {
                 }
                 hotkeys::set(overrides, list, action, Some(keys));
             },
-            Some(message),
             cx,
         );
     }
@@ -3780,7 +3787,6 @@ impl Myhomo {
     fn commit_hotkey_change(
         &mut self,
         change: impl FnOnce(&mut hotkeys::HotkeyOverrides, &[hotkeys::Binding]),
-        message: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let mut candidate = self.settings.hotkey_overrides.clone();
@@ -3800,9 +3806,6 @@ impl Myhomo {
         self.hotkey_error = None;
         self.hotkey_conflict = None;
         self.persist_settings();
-        if let Some(message) = message {
-            self.show_snackbar(message);
-        }
         cx.notify();
     }
 
@@ -3812,11 +3815,6 @@ impl Myhomo {
         }
         self.settings.check_certificate = on;
         self.persist_settings();
-        self.show_snackbar(if on {
-            "订阅下载将校验 TLS 证书"
-        } else {
-            "订阅下载已关闭 TLS 证书校验"
-        });
         cx.notify();
     }
 
@@ -3942,7 +3940,6 @@ impl Myhomo {
         });
         self.setting_dialog = None;
         self.setting_error = None;
-        self.tun_error = None;
     }
 
     /// 切换外部控制：关闭时内核改用随机内部端点，运行中修改需重启内核生效。
@@ -3952,11 +3949,9 @@ impl Myhomo {
         }
         self.settings.external_control = on;
         self.persist_settings();
-        let state = if on { "已开启" } else { "已关闭" };
         if self.kernel_running {
+            let state = if on { "已开启" } else { "已关闭" };
             self.show_snackbar(format!("外部控制{state}，重启内核后生效"));
-        } else {
-            self.show_snackbar(format!("外部控制{state}"));
         }
     }
 
@@ -4120,11 +4115,6 @@ impl Myhomo {
         if !on {
             self.flush_usage();
         }
-        self.show_snackbar(if on {
-            "流量统计已开启"
-        } else {
-            "流量统计已关闭"
-        });
         cx.notify();
     }
 
@@ -4134,11 +4124,6 @@ impl Myhomo {
         }
         self.settings.traffic_only_proxy = on;
         self.persist_settings();
-        self.show_snackbar(if on {
-            "仅统计代理流量已开启"
-        } else {
-            "仅统计代理流量已关闭"
-        });
         cx.notify();
     }
 
@@ -4591,7 +4576,6 @@ impl Myhomo {
             let id = self.profiles[index].id.clone();
             self.auto_update_attempts.insert(id, now);
             self.update_profile(index);
-            self.show_snackbar("正在自动更新订阅…");
             cx.notify();
         }
     }
@@ -4666,12 +4650,13 @@ impl Myhomo {
             {
                 continue;
             }
-            self.update_geo_file(kind, cx);
+            self.update_geo_file(kind, false, cx);
         }
     }
 
-    /// 后台下载一个地理数据文件，完成后通过 `TaskEvent::GeoFileUpdated` 回到界面。
-    pub(crate) fn update_geo_file(&mut self, kind: GeoKind, cx: &mut Context<Self>) {
+    /// 下载一个地理数据文件，完成后通过 `TaskEvent::GeoFileUpdated` 回到界面。
+    /// `manual` 表示用户点击了「更新」按钮；后台自动更新失败时不提示。
+    pub(crate) fn update_geo_file(&mut self, kind: GeoKind, manual: bool, cx: &mut Context<Self>) {
         if self.geo_updating[kind.index()] {
             return;
         }
@@ -4687,7 +4672,7 @@ impl Myhomo {
         let prefs = self.settings.download_prefs();
         std::thread::spawn(move || {
             let result = download_geo_file(&dir, kind, &url, &prefs);
-            send_task(&tx, TaskEvent::GeoFileUpdated { kind, result });
+            send_task(&tx, TaskEvent::GeoFileUpdated { kind, result, manual });
         });
         cx.notify();
     }
@@ -5052,7 +5037,7 @@ impl Myhomo {
                     && self.kernel_running
                 {
                     self.core
-                        .reload_config(self.settings.clone(), Some(profile));
+                        .reload_config(self.settings.clone(), Some(profile), false);
                 }
             }
             CoreEvent::ProfileConfigFailed { message } => {
@@ -5142,7 +5127,7 @@ impl Myhomo {
                 self.run_next_group_test(cx);
                 notify = self.page == "groups";
             }
-            CoreEvent::Reloaded => {
+            CoreEvent::Reloaded { announce } => {
                 self.proxies_loaded = false;
                 self.rules_loaded = false;
                 self.rule_providers_loaded = false;
@@ -5154,7 +5139,9 @@ impl Myhomo {
                 self.group_test_queue.clear();
                 self.all_tested.clear();
                 self.load_group_order();
-                self.show_snackbar("配置已重新加载");
+                if announce {
+                    self.show_snackbar("配置已重新加载");
+                }
                 self.refresh_all();
             }
             CoreEvent::Error(message) => self.handle_task_error(message),
@@ -5249,25 +5236,31 @@ impl Myhomo {
                 }
                 let _ = save_profiles(&self.core.data_dir, &self.profiles);
                 self.fetch_provider_traffic_for(&profile);
-                self.show_snackbar(format!(
-                    "已导入{}「{}」（{}）",
-                    if profile.is_local() { "本地配置" } else { "订阅" },
-                    profile.name,
-                    profile.summary()
-                ));
+                let kind = if profile.is_local() { "本地配置" } else { "订阅" };
                 if activate {
                     self.settings.selected_profile = Some(profile.id.clone());
                     self.persist_settings();
                     if self.kernel_running {
+                        self.show_snackbar(format!(
+                            "已导入{kind}「{}」（{}）",
+                            profile.name,
+                            profile.summary()
+                        ));
                         self.core
-                            .reload_config(self.settings.clone(), Some(profile));
+                            .reload_config(self.settings.clone(), Some(profile), false);
                     } else {
                         self.show_snackbar(format!(
-                            "已选择{}「{}」，启动内核后生效",
-                            if profile.is_local() { "本地配置" } else { "订阅" },
-                            profile.name
+                            "已导入并选择{kind}「{}」（{}），启动内核后生效",
+                            profile.name,
+                            profile.summary()
                         ));
                     }
+                } else {
+                    self.show_snackbar(format!(
+                        "已导入{kind}「{}」（{}）",
+                        profile.name,
+                        profile.summary()
+                    ));
                 }
             }
             TaskEvent::Updated { profile } => {
@@ -5287,7 +5280,7 @@ impl Myhomo {
                     && self.kernel_running
                 {
                     self.core
-                        .reload_config(self.settings.clone(), Some(profile));
+                        .reload_config(self.settings.clone(), Some(profile), false);
                 }
             }
             TaskEvent::ProviderTraffic { profile_id, rows } => {
@@ -5356,7 +5349,7 @@ impl Myhomo {
                     self.show_snackbar(message);
                 }
             }
-            TaskEvent::GeoFileUpdated { kind, result } => {
+            TaskEvent::GeoFileUpdated { kind, result, manual } => {
                 self.geo_updating[kind.index()] = false;
                 match result {
                     Ok(_) => {
@@ -5369,14 +5362,19 @@ impl Myhomo {
                             self.core.reload_config(
                                 self.settings.clone(),
                                 self.selected_profile(),
+                                false,
                             );
                         }
                     }
-                    Err(e) => self.show_snackbar(format!(
-                        "更新{}失败：{}",
-                        kind.label(),
-                        truncate(&e, 120)
-                    )),
+                    Err(e) => {
+                        if manual {
+                            self.show_snackbar(format!(
+                                "更新{}失败：{}",
+                                kind.label(),
+                                truncate(&e, 120)
+                            ));
+                        }
+                    }
                 }
             }
             TaskEvent::UpdateChecked { result } => {

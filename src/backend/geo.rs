@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -237,7 +238,7 @@ pub fn download_geo_file(
         &HttpClientConfig::download(prefs, Duration::from_secs(120)),
         "创建下载客户端失败",
     )?;
-    let resp = client
+    let mut resp = client
         .get(&url)
         .send()
         .map_err(|e| format!("下载{}失败：{e}", kind.label()))?;
@@ -254,16 +255,11 @@ pub fn download_geo_file(
     {
         return Err(format!("下载的{}文件大小异常", kind.label()));
     }
-    let bytes = resp
-        .bytes()
-        .map_err(|e| format!("读取{}内容失败：{e}", kind.label()))?;
-    if bytes.is_empty() || bytes.len() as u64 > MAX_BYTES {
-        return Err(format!("下载的{}文件大小异常", kind.label()));
-    }
     fs::create_dir_all(data_dir).map_err(|e| format!("创建数据目录失败：{e}"))?;
     let target = kind.file_path(data_dir);
     let tmp = data_dir.join(format!(".{}.download", kind.file_name()));
-    fs::write(&tmp, &bytes).map_err(|e| format!("写入{}临时文件失败：{e}", kind.label()))?;
+    // 直接按块写进临时文件，不把整个文件读进内存。
+    let size = stream_response_to_file(&mut resp, &tmp, kind)?;
     if fs::rename(&tmp, &target).is_err() {
         // Windows 下目标被占用（如内核正映射着 MMDB）时先删目标再改名；
         // 删不掉就如实报错，临时文件留待下次覆盖。
@@ -271,7 +267,49 @@ pub fn download_geo_file(
         fs::rename(&tmp, &target)
             .map_err(|e| format!("替换{}文件失败：{e}（内核运行中可能占用了该文件）", kind.label()))?;
     }
-    Ok(bytes.len() as u64)
+    Ok(size)
+}
+
+/// 把响应正文分块写入 `tmp`，返回字节数；空响应或超过上限时删除临时文件。
+fn stream_response_to_file(
+    resp: &mut reqwest::blocking::Response,
+    tmp: &Path,
+    kind: GeoKind,
+) -> Result<u64, String> {
+    const MAX_BYTES: u64 = 64 * 1024 * 1024;
+    const CHUNK: usize = 64 * 1024;
+    let mut file = fs::File::create(tmp)
+        .map_err(|e| format!("写入{}临时文件失败：{e}", kind.label()))?;
+    let mut buf = [0u8; CHUNK];
+    let mut size: u64 = 0;
+    loop {
+        let read = match resp.read(&mut buf) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) => {
+                drop(file);
+                let _ = fs::remove_file(tmp);
+                return Err(format!("读取{}内容失败：{error}", kind.label()));
+            }
+        };
+        size += read as u64;
+        if size > MAX_BYTES {
+            drop(file);
+            let _ = fs::remove_file(tmp);
+            return Err(format!("下载的{}文件大小异常", kind.label()));
+        }
+        if let Err(error) = file.write_all(&buf[..read]) {
+            drop(file);
+            let _ = fs::remove_file(tmp);
+            return Err(format!("写入{}临时文件失败：{error}", kind.label()));
+        }
+    }
+    drop(file);
+    if size == 0 {
+        let _ = fs::remove_file(tmp);
+        return Err(format!("下载的{}文件大小异常", kind.label()));
+    }
+    Ok(size)
 }
 
 /// 读取数据目录的 GeoSite.dat，按分类统计条目数（键为大写分类名）。
@@ -499,13 +537,13 @@ mod tests {
         assert!(validate_geo_url(GeoKind::Geosite, "https://").is_err());
     }
 
-    fn serve_once(status: u16, body: &'static [u8]) -> String {
+    fn serve_once(status: u16, body: Vec<u8>) -> String {
         serve_once_capturing(status, body).0
     }
 
     fn serve_once_capturing(
         status: u16,
-        body: &'static [u8],
+        body: Vec<u8>,
     ) -> (String, std::sync::mpsc::Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -520,7 +558,7 @@ mod tests {
                 body.len()
             );
             let _ = stream.write_all(head.as_bytes());
-            let _ = stream.write_all(body);
+            let _ = stream.write_all(&body);
         });
         (format!("http://{addr}/data"), rx)
     }
@@ -533,7 +571,7 @@ mod tests {
     fn download_writes_file_atomically_and_replaces() {
         let data = temp_data_dir("download");
         let prefs = default_prefs();
-        let url = serve_once(200, b"geo-bytes-v1");
+        let url = serve_once(200, b"geo-bytes-v1".to_vec());
         let size = download_geo_file(&data, GeoKind::Geoip, &url, &prefs).unwrap();
         assert_eq!(size, 12);
         let target = GeoKind::Geoip.file_path(&data);
@@ -546,7 +584,7 @@ mod tests {
         assert_eq!(status.size, Some(12));
         assert!(status.modified_at.is_some());
 
-        let url2 = serve_once(200, b"v2");
+        let url2 = serve_once(200, b"v2".to_vec());
         download_geo_file(&data, GeoKind::Geoip, &url2, &prefs).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"v2");
         let _ = fs::remove_dir_all(&data);
@@ -558,22 +596,34 @@ mod tests {
         let prefs = default_prefs();
         let target = GeoKind::Mmdb.file_path(&data);
         fs::write(&target, b"old").unwrap();
-        let url = serve_once(500, b"boom");
+        let url = serve_once(500, b"boom".to_vec());
         assert!(download_geo_file(&data, GeoKind::Mmdb, &url, &prefs).is_err());
         assert_eq!(fs::read(&target).unwrap(), b"old");
         let _ = fs::remove_dir_all(&data);
     }
 
     #[test]
+    fn download_streams_bodies_larger_than_one_chunk() {
+        let data = temp_data_dir("stream-large");
+        let body = vec![b'x'; 200 * 1024];
+        let url = serve_once(200, body.clone());
+        let size = download_geo_file(&data, GeoKind::Geoip, &url, &default_prefs()).unwrap();
+        assert_eq!(size as usize, body.len());
+        let saved = fs::read(GeoKind::Geoip.file_path(&data)).unwrap();
+        assert_eq!(saved, body);
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
     fn download_sends_configured_user_agent() {
         let data = temp_data_dir("user-agent");
-        let (url, head) = serve_once_capturing(200, b"ok");
+        let (url, head) = serve_once_capturing(200, b"ok".to_vec());
         download_geo_file(&data, GeoKind::Geoip, &url, &default_prefs()).unwrap();
         let head = head.recv().unwrap().to_ascii_lowercase();
         assert!(head.contains("user-agent: clash.meta"), "{head}");
 
         let custom = DownloadPrefs::new("my-agent/1.0", true);
-        let (url, head) = serve_once_capturing(200, b"ok");
+        let (url, head) = serve_once_capturing(200, b"ok".to_vec());
         download_geo_file(&data, GeoKind::Geoip, &url, &custom).unwrap();
         let head = head.recv().unwrap().to_ascii_lowercase();
         assert!(head.contains("user-agent: my-agent/1.0"), "{head}");

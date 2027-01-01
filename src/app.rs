@@ -42,7 +42,7 @@ use crate::backend::profile::{
     import_local_profile as import_local_file, load_profiles, provider_source_path,
     save_profile_text, save_profiles,
 };
-use crate::backend::sysinfo::process_memory_bytes;
+use crate::backend::sysinfo::private_working_sets;
 use crate::backend::system_proxy;
 use crate::backend::update::{self, UpdateInfo};
 use crate::backend::usage::{self, TrafficUsage, load_usage, save_usage};
@@ -815,9 +815,12 @@ pub struct Myhomo {
     pub(crate) rate_up: f64,
     /// 最近若干次轮询的下载速率（字节/秒），主页速率卡迷你图用。
     pub(crate) rate_history_down: VecDeque<f64>,
-    /// 内核与界面进程的工作集内存（字节），最近一次采样。
+    /// 内核、界面与 Helper 进程的专用工作集内存（字节），最近一次采样。
     pub(crate) mem_kernel: Option<u64>,
     pub(crate) mem_self: Option<u64>,
+    pub(crate) mem_helper: Option<u64>,
+    /// TUN 由 Helper 托管时缓存的 Helper 服务进程 pid。
+    helper_pid: u32,
     /// 正在拉取代理提供者流量的配置 ID；同一时刻只拉一个配置。
     provider_traffic_fetching: Option<String>,
     traffic_mark: Option<(Instant, u64, u64)>,
@@ -1308,6 +1311,8 @@ impl Myhomo {
             rate_history_down: VecDeque::new(),
             mem_kernel: None,
             mem_self: None,
+            mem_helper: None,
+            helper_pid: 0,
             provider_traffic_fetching: None,
             traffic_mark: None,
             logs: VecDeque::new(),
@@ -4819,8 +4824,23 @@ impl Myhomo {
         while self.rate_history_down.len() > 48 {
             self.rate_history_down.pop_front();
         }
-        self.mem_kernel = process_memory_bytes(self.kernel_pid);
-        self.mem_self = process_memory_bytes(std::process::id());
+        self.sample_memory();
+    }
+
+    /// 采样内核、界面与 Helper 的专用工作集。Helper 仅在托管内核时计入，
+    /// 服务 pid 首次需要时查询并缓存，查不到则下个采样周期重试。
+    fn sample_memory(&mut self) {
+        let helper_managed = self.kernel_pid != 0 && self.tun.owner == TunOwner::Helper;
+        if !helper_managed {
+            self.helper_pid = 0;
+        } else if self.helper_pid == 0 {
+            self.helper_pid = helper::process_id().unwrap_or(0);
+        }
+        let samples =
+            private_working_sets(&[self.kernel_pid, std::process::id(), self.helper_pid]);
+        self.mem_kernel = samples[0];
+        self.mem_self = samples[1];
+        self.mem_helper = samples[2];
     }
 
     fn record_node_delay(&mut self, name: &str, delay: u32) {
@@ -4847,6 +4867,8 @@ impl Myhomo {
                 self.kernel_started_at = Some(started_at);
                 self.kernel_warnings = warnings;
                 self.kernel_message = None;
+                self.helper_pid = 0;
+                self.mem_helper = None;
                 self.proxies_loaded = false;
                 self.rules_loaded = false;
                 self.proxy_providers_loaded = false;
@@ -4890,6 +4912,10 @@ impl Myhomo {
                 self.kernel_starting = false;
                 self.kernel_pid = 0;
                 self.kernel_started_at = None;
+                self.mem_kernel = None;
+                self.mem_self = None;
+                self.mem_helper = None;
+                self.helper_pid = 0;
                 self.tun = TunRuntime {
                     wanted: self.settings.tun,
                     ..Default::default()
@@ -4945,6 +4971,8 @@ impl Myhomo {
                 self.rate_history_down.clear();
                 self.mem_kernel = None;
                 self.mem_self = None;
+                self.mem_helper = None;
+                self.helper_pid = 0;
                 self.traffic_mark = None;
                 if !message.is_empty() {
                     self.kernel_message = Some(message.clone());

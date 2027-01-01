@@ -74,6 +74,11 @@ pub fn status() -> Result<HelperStatus, String> {
     imp::status()
 }
 
+/// Helper 服务进程 pid；服务未安装或未运行时为 `None`。
+pub fn process_id() -> Option<u32> {
+    imp::process_id()
+}
+
 #[cfg(windows)]
 pub(crate) mod imp {
     use std::ffi::{OsStr, OsString};
@@ -1083,6 +1088,15 @@ pub(crate) mod imp {
         }
     }
 
+    pub fn process_id() -> Option<u32> {
+        let manager =
+            ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).ok()?;
+        let service = manager
+            .open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS)
+            .ok()?;
+        service.query_status().ok()?.process_id
+    }
+
     pub fn try_run_cli() -> Option<i32> {
         let args: Vec<String> = std::env::args().collect();
         if args.iter().any(|arg| arg == "--install-helper") {
@@ -1292,6 +1306,10 @@ mod imp {
     pub fn status() -> Result<HelperStatus, String> {
         Err("Linux 下没有独立的 Helper 服务".into())
     }
+
+    pub fn process_id() -> Option<u32> {
+        None
+    }
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -1326,6 +1344,10 @@ mod imp {
 
     pub fn status() -> Result<HelperStatus, String> {
         Err("当前平台不支持 TUN Helper".into())
+    }
+
+    pub fn process_id() -> Option<u32> {
+        None
     }
 }
 

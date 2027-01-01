@@ -469,7 +469,10 @@ impl Myhomo {
             .child(card_label("内存占用"));
         match self.mem_kernel {
             Some(kernel) => {
-                let total = kernel.saturating_add(self.mem_self.unwrap_or(0));
+                let helper = self.mem_helper.unwrap_or(0);
+                let total = kernel
+                    .saturating_add(self.mem_self.unwrap_or(0))
+                    .saturating_add(helper);
                 card = card.child(
                     latin(text(
                         TypeRole::TitleLarge,
@@ -479,11 +482,13 @@ impl Myhomo {
                     .whitespace_nowrap(),
                 );
                 if let Some(mine) = self.mem_self {
-                    let total = (kernel + mine) as f64;
-                    let frac = if total > 0. {
-                        kernel as f64 / total
-                    } else {
-                        0.
+                    let sum = kernel.saturating_add(mine).saturating_add(helper);
+                    let share = |bytes: u64| {
+                        if sum > 0 {
+                            bytes as f32 / sum as f32
+                        } else {
+                            0.
+                        }
                     };
                     card = card.child(
                         div()
@@ -496,50 +501,59 @@ impl Myhomo {
                             .child(
                                 div()
                                     .h_full()
-                                    .w(relative(frac as f32))
+                                    .w(relative(share(kernel)))
                                     .bg(color(ColorRole::PRIMARY)),
                             )
                             .child(
                                 div()
                                     .h_full()
-                                    .w(relative((1. - frac) as f32))
+                                    .w(relative(share(mine)))
                                     .bg(color(ColorRole::PRIMARY_CONTAINER)),
-                            ),
+                            )
+                            .when(helper > 0, |d| {
+                                d.child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(share(helper)))
+                                        .bg(color(ColorRole::TERTIARY)),
+                                )
+                            }),
                     );
                 }
                 card = card.child(div().flex_1());
+                let legend = |role: ColorRole, label: String| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(rem(8.))
+                        .child(
+                            div()
+                                .size(rem(8.))
+                                .rounded(rem(2.))
+                                .bg(color(role)),
+                        )
+                        .child(card_label(label))
+                };
                 card = card.child(
                     div()
                         .flex()
                         .flex_col()
                         .gap(rem(4.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(rem(8.))
-                                .child(
-                                    div()
-                                        .size(rem(8.))
-                                        .rounded(rem(2.))
-                                        .bg(color(ColorRole::PRIMARY)),
-                                )
-                                .child(card_label(format!("内核 {}", bytes_text(kernel)))),
-                        )
+                        .child(legend(
+                            ColorRole::PRIMARY,
+                            format!("内核 {}", bytes_text(kernel)),
+                        ))
                         .when_some(self.mem_self, |d, mine| {
-                            d.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(rem(8.))
-                                    .child(
-                                        div()
-                                            .size(rem(8.))
-                                            .rounded(rem(2.))
-                                            .bg(color(ColorRole::PRIMARY_CONTAINER)),
-                                    )
-                                    .child(card_label(format!("界面 {}", bytes_text(mine)))),
-                            )
+                            d.child(legend(
+                                ColorRole::PRIMARY_CONTAINER,
+                                format!("界面 {}", bytes_text(mine)),
+                            ))
+                        })
+                        .when_some(self.mem_helper, |d, helper| {
+                            d.child(legend(
+                                ColorRole::TERTIARY,
+                                format!("Helper {}", bytes_text(helper)),
+                            ))
                         }),
                 );
             }

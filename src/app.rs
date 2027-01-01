@@ -1548,7 +1548,6 @@ impl Myhomo {
                                     return;
                                 }
                                 this.update_profile(index);
-                                this.show_snackbar("正在更新订阅…");
                                 cx.notify();
                             })
                             .is_err()
@@ -1930,7 +1929,6 @@ impl Myhomo {
             TrayEvent::SetMode(mode) => {
                 if self.kernel_running {
                     self.set_mode(mode);
-                    self.show_snackbar(format!("已切换到{}模式", mode_label(mode)));
                 }
             }
             TrayEvent::ToggleSystemProxy => {
@@ -3052,8 +3050,7 @@ impl Myhomo {
                 self.setting_error = None;
             }
             Err(message) => {
-                self.setting_error = Some(message.clone());
-                self.show_snackbar(message);
+                self.setting_error = Some(message);
             }
         }
         cx.notify();
@@ -3154,8 +3151,7 @@ impl Myhomo {
                     return Err("自定义出站接口名不能为空".into());
                 }
                 self.settings.interface_name = interface_name;
-                self.reload_tun_setting();
-                self.show_snackbar("出站接口名已保存");
+                self.reload_tun_setting(false);
                 Ok(())
             }
             SettingField::GeoInterval => {
@@ -3164,7 +3160,6 @@ impl Myhomo {
                     Ok(hours) if (1..=720).contains(&hours) => {
                         self.settings.geo_data.interval_hours = hours;
                         self.persist_settings();
-                        self.show_snackbar(format!("地理数据将每 {hours} 小时检查一次更新"));
                         Ok(())
                     }
                     _ => Err("自动更新间隔必须是 1–720 之间的整数（小时）".into()),
@@ -3195,8 +3190,7 @@ impl Myhomo {
                 let hosts = self.hosts_input.read(cx).value().trim().to_string();
                 parse_hosts_entries(&hosts)?;
                 self.settings.hosts = hosts;
-                self.reload_kernel_setting();
-                self.show_snackbar("Hosts 覆写已保存");
+                self.reload_kernel_setting(false);
                 Ok(())
             }
             SettingField::DnsHijack => {
@@ -3206,8 +3200,7 @@ impl Myhomo {
                     return Err("DNS 劫持不能为空，例如 any:53".into());
                 }
                 self.settings.tun_dns_hijack = hijack.join(",");
-                self.reload_tun_setting();
-                self.show_snackbar("DNS 劫持已保存");
+                self.reload_tun_setting(false);
                 Ok(())
             }
             SettingField::TunMtu => {
@@ -3220,8 +3213,7 @@ impl Myhomo {
                     return Err("MTU 必须是 1280–65535 之间的整数".into());
                 };
                 self.settings.tun_mtu = mtu;
-                self.reload_tun_setting();
-                self.show_snackbar("MTU 已保存");
+                self.reload_tun_setting(false);
                 Ok(())
             }
             SettingField::TunUdpTimeout => {
@@ -3239,8 +3231,7 @@ impl Myhomo {
                     return Err("UDP 超时必须是 1–86400 之间的整数（秒）".into());
                 };
                 self.settings.tun_udp_timeout = udp;
-                self.reload_tun_setting();
-                self.show_snackbar("UDP 超时已保存");
+                self.reload_tun_setting(false);
                 Ok(())
             }
             SettingField::TunRouteAddress => {
@@ -3255,8 +3246,7 @@ impl Myhomo {
                     return Err(format!("路由地址不是有效的 CIDR：{bad}"));
                 }
                 self.settings.tun_route_address = route.join(",");
-                self.reload_tun_setting();
-                self.show_snackbar("路由地址已保存");
+                self.reload_tun_setting(false);
                 Ok(())
             }
             SettingField::TunRouteExclude => {
@@ -3266,8 +3256,7 @@ impl Myhomo {
                     return Err(format!("排除路由地址不是有效的 CIDR：{bad}"));
                 }
                 self.settings.tun_route_exclude_address = exclude.join(",");
-                self.reload_tun_setting();
-                self.show_snackbar("排除路由地址已保存");
+                self.reload_tun_setting(false);
                 Ok(())
             }
             SettingField::TestUrl => {
@@ -3280,7 +3269,6 @@ impl Myhomo {
                 }
                 self.settings.test_url = url;
                 self.persist_settings();
-                self.show_snackbar("测速链接已保存");
                 Ok(())
             }
             SettingField::DelayTimeout => {
@@ -3290,15 +3278,13 @@ impl Myhomo {
                 };
                 self.settings.delay_timeout_ms = timeout;
                 self.persist_settings();
-                self.show_snackbar("延迟测试超时已保存");
                 Ok(())
             }
             SettingField::UserAgent => {
                 let user_agent = self.user_agent_input.read(cx).value().trim().to_string();
                 if self.settings.user_agent != user_agent {
                     self.settings.user_agent = user_agent;
-                    self.reload_kernel_setting();
-                    self.show_snackbar("User-Agent 已保存");
+                    self.reload_kernel_setting(false);
                 }
                 Ok(())
             }
@@ -3382,8 +3368,7 @@ impl Myhomo {
             }
             _ => return Err("该项应直接使用开关或选项修改".into()),
         }
-        self.reload_kernel_setting();
-        self.show_snackbar("DNS 覆写已保存");
+        self.reload_kernel_setting(false);
         Ok(())
     }
 
@@ -3396,20 +3381,21 @@ impl Myhomo {
     }
 
     /// 保存并让运行中的内核重载完整配置；未运行时下次启动生效。
-    pub(crate) fn reload_kernel_setting(&mut self) {
+    /// `announce` 为假时成功后不提示“配置已重新加载”。
+    pub(crate) fn reload_kernel_setting(&mut self, announce: bool) {
         self.persist_settings();
         if self.kernel_running {
             self.core
-                .reload_config(self.settings.clone(), self.selected_profile(), true);
+                .reload_config(self.settings.clone(), self.selected_profile(), announce);
         }
     }
 
     /// TUN 参数只能在 TUN 运行时通过重载应用。
-    fn reload_tun_setting(&mut self) {
+    fn reload_tun_setting(&mut self, announce: bool) {
         self.persist_settings();
         if self.kernel_running && self.settings.tun {
             self.core
-                .reload_config(self.settings.clone(), self.selected_profile(), true);
+                .reload_config(self.settings.clone(), self.selected_profile(), announce);
         }
     }
 
@@ -3445,7 +3431,7 @@ impl Myhomo {
             return;
         }
         self.settings.unified_delay = on;
-        self.reload_kernel_setting();
+        self.reload_kernel_setting(true);
     }
 
     pub(crate) fn set_tcp_concurrent(&mut self, on: bool) {
@@ -3478,11 +3464,6 @@ impl Myhomo {
             Ok(()) => {
                 self.settings.auto_launch = on;
                 self.persist_settings();
-                self.show_snackbar(if on {
-                    "已开启开机自启动"
-                } else {
-                    "已关闭开机自启动"
-                });
             }
             Err(error) => self.show_snackbar(format!("设置开机自启动失败：{error}")),
         }
@@ -3502,11 +3483,6 @@ impl Myhomo {
         }
         self.settings.silent_launch = on;
         self.persist_settings();
-        self.show_snackbar(if on {
-            "已开启静默启动：开机后直接隐藏到托盘"
-        } else {
-            "已关闭静默启动"
-        });
         cx.notify();
     }
 
@@ -3516,11 +3492,6 @@ impl Myhomo {
         }
         self.settings.close_to_tray = on;
         self.persist_settings();
-        self.show_snackbar(if on {
-            "关闭按钮将隐藏到托盘"
-        } else {
-            "关闭按钮将退出应用"
-        });
         cx.notify();
     }
 
@@ -3535,11 +3506,6 @@ impl Myhomo {
                 self.hotkey_conflict = None;
                 self.settings.hotkeys_enabled = on;
                 self.persist_settings();
-                self.show_snackbar(if on {
-                    "全局快捷键已开启"
-                } else {
-                    "全局快捷键已关闭"
-                });
             }
             Err(error) => self.show_snackbar(format!("设置全局快捷键失败：{error}")),
         }
@@ -3591,7 +3557,7 @@ impl Myhomo {
             return;
         }
         self.settings.tun_strict_route = on;
-        self.reload_tun_setting();
+        self.reload_tun_setting(true);
     }
 
     pub(crate) fn set_interface_name_mode(&mut self, value: InterfaceNameMode) {
@@ -3599,7 +3565,7 @@ impl Myhomo {
             return;
         }
         self.settings.interface_name_mode = value;
-        self.reload_tun_setting();
+        self.reload_tun_setting(true);
     }
 
     pub(crate) fn set_tun_congestion_controller(&mut self, value: TunCongestionController) {
@@ -3607,7 +3573,7 @@ impl Myhomo {
             return;
         }
         self.settings.tun_congestion_controller = value;
-        self.reload_tun_setting();
+        self.reload_tun_setting(true);
     }
 
     pub(crate) fn set_tun_bypass_private_route(&mut self, on: bool) {
@@ -3615,7 +3581,7 @@ impl Myhomo {
             return;
         }
         self.settings.tun_bypass_private_route = on;
-        self.reload_tun_setting();
+        self.reload_tun_setting(true);
     }
 
     pub(crate) fn set_tun_disable_icmp_forwarding(&mut self, on: bool) {
@@ -3623,7 +3589,7 @@ impl Myhomo {
             return;
         }
         self.settings.tun_disable_icmp_forwarding = on;
-        self.reload_tun_setting();
+        self.reload_tun_setting(true);
     }
 
     pub(crate) fn open_dns_override_add(&mut self, cx: &mut Context<Self>) {
@@ -3646,7 +3612,7 @@ impl Myhomo {
         }
         reset_dns_setting(&mut self.settings, key);
         self.sync_setting_inputs(window, cx);
-        self.reload_kernel_setting();
+        self.reload_kernel_setting(true);
         cx.notify();
     }
 
@@ -3662,7 +3628,7 @@ impl Myhomo {
         }
         reset_dns_setting(&mut self.settings, key);
         self.sync_setting_inputs(window, cx);
-        self.reload_kernel_setting();
+        self.reload_kernel_setting(true);
         cx.notify();
     }
 
@@ -3671,7 +3637,7 @@ impl Myhomo {
             return;
         }
         self.settings.dns_enhanced_mode = value;
-        self.reload_kernel_setting();
+        self.reload_kernel_setting(true);
     }
 
     pub(crate) fn set_append_system_dns(&mut self, on: bool) {
@@ -3679,7 +3645,7 @@ impl Myhomo {
             return;
         }
         self.settings.append_system_dns = on;
-        self.reload_kernel_setting();
+        self.reload_kernel_setting(true);
     }
 
     /// 录制期间接管全部按键：窗口的按键拦截器在其它快捷键与控件处理之前调用它。
@@ -3720,10 +3686,8 @@ impl Myhomo {
             .map(|j| list[j].action)
             .collect();
         if others.is_empty() {
-            let message = format!("{} 已设置为 {}", action.label(), hotkeys::display(&keys, os));
             self.commit_hotkey_change(
                 |overrides, list| hotkeys::set(overrides, list, action, Some(keys)),
-                Some(message),
                 cx,
             );
         } else {
@@ -3771,7 +3735,6 @@ impl Myhomo {
     ) {
         self.commit_hotkey_change(
             |overrides, list| hotkeys::set(overrides, list, action, None),
-            Some(format!("已清除「{}」的快捷键", action.label())),
             cx,
         );
     }
@@ -3787,17 +3750,12 @@ impl Myhomo {
             |overrides, _| {
                 overrides.remove(action.key());
             },
-            Some(format!("已重置「{}」的快捷键", action.label())),
             cx,
         );
     }
 
     pub(crate) fn reset_hotkeys(&mut self, cx: &mut Context<Self>) {
-        self.commit_hotkey_change(
-            |overrides, _| overrides.clear(),
-            Some("快捷键已恢复默认".into()),
-            cx,
-        );
+        self.commit_hotkey_change(|overrides, _| overrides.clear(), cx);
     }
 
     pub(crate) fn replace_hotkey_conflict(&mut self, cx: &mut Context<Self>) {
@@ -3809,11 +3767,6 @@ impl Myhomo {
             keys,
             others,
         } = conflict;
-        let message = format!(
-            "{} 已设置为 {}",
-            action.label(),
-            hotkeys::display(&keys, hotkeys::host_os())
-        );
         self.commit_hotkey_change(
             |overrides, list| {
                 for other in &others {
@@ -3821,7 +3774,6 @@ impl Myhomo {
                 }
                 hotkeys::set(overrides, list, action, Some(keys));
             },
-            Some(message),
             cx,
         );
     }
@@ -3835,7 +3787,6 @@ impl Myhomo {
     fn commit_hotkey_change(
         &mut self,
         change: impl FnOnce(&mut hotkeys::HotkeyOverrides, &[hotkeys::Binding]),
-        message: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let mut candidate = self.settings.hotkey_overrides.clone();
@@ -3855,9 +3806,6 @@ impl Myhomo {
         self.hotkey_error = None;
         self.hotkey_conflict = None;
         self.persist_settings();
-        if let Some(message) = message {
-            self.show_snackbar(message);
-        }
         cx.notify();
     }
 
@@ -3867,11 +3815,6 @@ impl Myhomo {
         }
         self.settings.check_certificate = on;
         self.persist_settings();
-        self.show_snackbar(if on {
-            "订阅下载将校验 TLS 证书"
-        } else {
-            "订阅下载已关闭 TLS 证书校验"
-        });
         cx.notify();
     }
 
@@ -4006,11 +3949,9 @@ impl Myhomo {
         }
         self.settings.external_control = on;
         self.persist_settings();
-        let state = if on { "已开启" } else { "已关闭" };
         if self.kernel_running {
+            let state = if on { "已开启" } else { "已关闭" };
             self.show_snackbar(format!("外部控制{state}，重启内核后生效"));
-        } else {
-            self.show_snackbar(format!("外部控制{state}"));
         }
     }
 
@@ -4174,11 +4115,6 @@ impl Myhomo {
         if !on {
             self.flush_usage();
         }
-        self.show_snackbar(if on {
-            "流量统计已开启"
-        } else {
-            "流量统计已关闭"
-        });
         cx.notify();
     }
 
@@ -4188,11 +4124,6 @@ impl Myhomo {
         }
         self.settings.traffic_only_proxy = on;
         self.persist_settings();
-        self.show_snackbar(if on {
-            "仅统计代理流量已开启"
-        } else {
-            "仅统计代理流量已关闭"
-        });
         cx.notify();
     }
 
@@ -4645,7 +4576,6 @@ impl Myhomo {
             let id = self.profiles[index].id.clone();
             self.auto_update_attempts.insert(id, now);
             self.update_profile(index);
-            self.show_snackbar("正在自动更新订阅…");
             cx.notify();
         }
     }
@@ -5306,25 +5236,31 @@ impl Myhomo {
                 }
                 let _ = save_profiles(&self.core.data_dir, &self.profiles);
                 self.fetch_provider_traffic_for(&profile);
-                self.show_snackbar(format!(
-                    "已导入{}「{}」（{}）",
-                    if profile.is_local() { "本地配置" } else { "订阅" },
-                    profile.name,
-                    profile.summary()
-                ));
+                let kind = if profile.is_local() { "本地配置" } else { "订阅" };
                 if activate {
                     self.settings.selected_profile = Some(profile.id.clone());
                     self.persist_settings();
                     if self.kernel_running {
+                        self.show_snackbar(format!(
+                            "已导入{kind}「{}」（{}）",
+                            profile.name,
+                            profile.summary()
+                        ));
                         self.core
                             .reload_config(self.settings.clone(), Some(profile), false);
                     } else {
                         self.show_snackbar(format!(
-                            "已选择{}「{}」，启动内核后生效",
-                            if profile.is_local() { "本地配置" } else { "订阅" },
-                            profile.name
+                            "已导入并选择{kind}「{}」（{}），启动内核后生效",
+                            profile.name,
+                            profile.summary()
                         ));
                     }
+                } else {
+                    self.show_snackbar(format!(
+                        "已导入{kind}「{}」（{}）",
+                        profile.name,
+                        profile.summary()
+                    ));
                 }
             }
             TaskEvent::Updated { profile } => {

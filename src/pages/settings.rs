@@ -1676,7 +1676,7 @@ impl Myhomo {
                             && this.settings.dns_fake_ip_filter_mode != *mode
                         {
                             this.settings.dns_fake_ip_filter_mode = *mode;
-                            this.reload_kernel_setting();
+                            this.reload_kernel_setting(true);
                             cx.notify();
                         }
                     }))
@@ -1697,7 +1697,7 @@ impl Myhomo {
                             && this.settings.dns_cache_algorithm != *algorithm
                         {
                             this.settings.dns_cache_algorithm = *algorithm;
-                            this.reload_kernel_setting();
+                            this.reload_kernel_setting(true);
                             cx.notify();
                         }
                     }))
@@ -1708,7 +1708,7 @@ impl Myhomo {
                 .checked(self.settings.dns_use_hosts)
                 .on_change(cx.listener(|this, on: &bool, _, cx| {
                     this.settings.dns_use_hosts = *on;
-                    this.reload_kernel_setting();
+                    this.reload_kernel_setting(true);
                     cx.notify();
                 }))
                 .into_any_element(),
@@ -1718,7 +1718,7 @@ impl Myhomo {
                     .checked(self.settings.dns_use_system_hosts)
                     .on_change(cx.listener(|this, on: &bool, _, cx| {
                         this.settings.dns_use_system_hosts = *on;
-                        this.reload_kernel_setting();
+                        this.reload_kernel_setting(true);
                         cx.notify();
                     }))
                     .into_any_element()
@@ -1729,7 +1729,7 @@ impl Myhomo {
                     .checked(self.settings.dns_respect_rules)
                     .on_change(cx.listener(|this, on: &bool, _, cx| {
                         this.settings.dns_respect_rules = *on;
-                        this.reload_kernel_setting();
+                        this.reload_kernel_setting(true);
                         cx.notify();
                     }))
                     .into_any_element()
@@ -1739,7 +1739,7 @@ impl Myhomo {
                 .checked(self.settings.dns_prefer_h3)
                 .on_change(cx.listener(|this, on: &bool, _, cx| {
                     this.settings.dns_prefer_h3 = *on;
-                    this.reload_kernel_setting();
+                    this.reload_kernel_setting(true);
                     cx.notify();
                 }))
                 .into_any_element(),
@@ -1749,7 +1749,7 @@ impl Myhomo {
                     .checked(self.settings.dns_fallback_filter_geoip)
                     .on_change(cx.listener(|this, on: &bool, _, cx| {
                         this.settings.dns_fallback_filter_geoip = *on;
-                        this.reload_kernel_setting();
+                        this.reload_kernel_setting(true);
                         cx.notify();
                     }))
                     .into_any_element()

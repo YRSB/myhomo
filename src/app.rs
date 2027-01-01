@@ -2838,7 +2838,7 @@ impl Myhomo {
         self.persist_settings();
         if self.kernel_running {
             self.core
-                .reload_config(self.settings.clone(), Some(profile.clone()));
+                .reload_config(self.settings.clone(), Some(profile.clone()), false);
         }
         self.show_snackbar(format!(
             "已切换到{}「{}」",
@@ -2908,7 +2908,7 @@ impl Myhomo {
             self.settings.selected_profile = None;
             self.persist_settings();
             if self.kernel_running {
-                self.core.reload_config(self.settings.clone(), None);
+                self.core.reload_config(self.settings.clone(), None, false);
             }
         }
         self.show_snackbar(format!(
@@ -3400,7 +3400,7 @@ impl Myhomo {
         self.persist_settings();
         if self.kernel_running {
             self.core
-                .reload_config(self.settings.clone(), self.selected_profile());
+                .reload_config(self.settings.clone(), self.selected_profile(), true);
         }
     }
 
@@ -3409,7 +3409,7 @@ impl Myhomo {
         self.persist_settings();
         if self.kernel_running && self.settings.tun {
             self.core
-                .reload_config(self.settings.clone(), self.selected_profile());
+                .reload_config(self.settings.clone(), self.selected_profile(), true);
         }
     }
 
@@ -4720,12 +4720,13 @@ impl Myhomo {
             {
                 continue;
             }
-            self.update_geo_file(kind, cx);
+            self.update_geo_file(kind, false, cx);
         }
     }
 
-    /// 后台下载一个地理数据文件，完成后通过 `TaskEvent::GeoFileUpdated` 回到界面。
-    pub(crate) fn update_geo_file(&mut self, kind: GeoKind, cx: &mut Context<Self>) {
+    /// 下载一个地理数据文件，完成后通过 `TaskEvent::GeoFileUpdated` 回到界面。
+    /// `manual` 表示用户点击了「更新」按钮；后台自动更新失败时不提示。
+    pub(crate) fn update_geo_file(&mut self, kind: GeoKind, manual: bool, cx: &mut Context<Self>) {
         if self.geo_updating[kind.index()] {
             return;
         }
@@ -4741,7 +4742,7 @@ impl Myhomo {
         let prefs = self.settings.download_prefs();
         std::thread::spawn(move || {
             let result = download_geo_file(&dir, kind, &url, &prefs);
-            send_task(&tx, TaskEvent::GeoFileUpdated { kind, result });
+            send_task(&tx, TaskEvent::GeoFileUpdated { kind, result, manual });
         });
         cx.notify();
     }
@@ -5106,7 +5107,7 @@ impl Myhomo {
                     && self.kernel_running
                 {
                     self.core
-                        .reload_config(self.settings.clone(), Some(profile));
+                        .reload_config(self.settings.clone(), Some(profile), false);
                 }
             }
             CoreEvent::ProfileConfigFailed { message } => {
@@ -5196,7 +5197,7 @@ impl Myhomo {
                 self.run_next_group_test(cx);
                 notify = self.page == "groups";
             }
-            CoreEvent::Reloaded => {
+            CoreEvent::Reloaded { announce } => {
                 self.proxies_loaded = false;
                 self.rules_loaded = false;
                 self.rule_providers_loaded = false;
@@ -5208,7 +5209,9 @@ impl Myhomo {
                 self.group_test_queue.clear();
                 self.all_tested.clear();
                 self.load_group_order();
-                self.show_snackbar("配置已重新加载");
+                if announce {
+                    self.show_snackbar("配置已重新加载");
+                }
                 self.refresh_all();
             }
             CoreEvent::Error(message) => self.handle_task_error(message),
@@ -5314,7 +5317,7 @@ impl Myhomo {
                     self.persist_settings();
                     if self.kernel_running {
                         self.core
-                            .reload_config(self.settings.clone(), Some(profile));
+                            .reload_config(self.settings.clone(), Some(profile), false);
                     } else {
                         self.show_snackbar(format!(
                             "已选择{}「{}」，启动内核后生效",
@@ -5341,7 +5344,7 @@ impl Myhomo {
                     && self.kernel_running
                 {
                     self.core
-                        .reload_config(self.settings.clone(), Some(profile));
+                        .reload_config(self.settings.clone(), Some(profile), false);
                 }
             }
             TaskEvent::ProviderTraffic { profile_id, rows } => {
@@ -5410,7 +5413,7 @@ impl Myhomo {
                     self.show_snackbar(message);
                 }
             }
-            TaskEvent::GeoFileUpdated { kind, result } => {
+            TaskEvent::GeoFileUpdated { kind, result, manual } => {
                 self.geo_updating[kind.index()] = false;
                 match result {
                     Ok(_) => {
@@ -5423,14 +5426,19 @@ impl Myhomo {
                             self.core.reload_config(
                                 self.settings.clone(),
                                 self.selected_profile(),
+                                false,
                             );
                         }
                     }
-                    Err(e) => self.show_snackbar(format!(
-                        "更新{}失败：{}",
-                        kind.label(),
-                        truncate(&e, 120)
-                    )),
+                    Err(e) => {
+                        if manual {
+                            self.show_snackbar(format!(
+                                "更新{}失败：{}",
+                                kind.label(),
+                                truncate(&e, 120)
+                            ));
+                        }
+                    }
                 }
             }
             TaskEvent::UpdateChecked { result } => {

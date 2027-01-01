@@ -414,7 +414,7 @@ impl Myhomo {
             .label(if updating { "更新中…" } else { "更新" })
             .disabled(updating)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.update_geo_file(kind, cx);
+                this.update_geo_file(kind, true, cx);
             }));
         let edit_button = IconButton::new(edit_id, symbol("edit", false), "编辑下载地址")
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {

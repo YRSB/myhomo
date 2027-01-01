@@ -69,9 +69,11 @@ pub enum TaskEvent {
         result: Result<UpdateInfo, String>,
     },
     /// 地理数据文件更新结束；成功带新文件大小，失败带原因。
+    /// `manual` 为真表示用户点击了「更新」按钮，否则是后台自动更新。
     GeoFileUpdated {
         kind: GeoKind,
         result: Result<u64, String>,
+        manual: bool,
     },
     Error(String),
 }

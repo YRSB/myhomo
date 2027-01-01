@@ -391,7 +391,9 @@ pub enum CoreEvent {
         group: String,
         results: HashMap<String, u32>,
     },
-    Reloaded,
+    Reloaded {
+        announce: bool,
+    },
     Error(String),
 }
 
@@ -741,7 +743,14 @@ impl Core {
         self.pid.store(0, Ordering::SeqCst);
     }
 
-    pub fn reload_config(self: &Arc<Self>, settings: Settings, profile: Option<Profile>) {
+    /// 重载配置；`announce` 为 `false` 时成功后不提示“配置已重新加载”，
+    /// 用于已有自身反馈的动作或后台自动触发的重载。
+    pub fn reload_config(
+        self: &Arc<Self>,
+        settings: Settings,
+        profile: Option<Profile>,
+        announce: bool,
+    ) {
         let core = self.clone();
         std::thread::spawn(move || {
             let _guard = core.op_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -761,7 +770,7 @@ impl Core {
                 return;
             };
             match api.reload_config(&path.to_string_lossy()) {
-                Ok(()) => core.emit(CoreEvent::Reloaded),
+                Ok(()) => core.emit(CoreEvent::Reloaded { announce }),
                 Err(e) => core.emit(CoreEvent::Error(format!("重载配置失败：{e}"))),
             }
         });

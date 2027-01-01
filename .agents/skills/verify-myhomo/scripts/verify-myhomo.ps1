@@ -327,7 +327,10 @@ function Invoke-Launch {
   "mixed_port": 38910,
   "controller_port": 38911,
   "secret": "verify-secret",
-  "selected_profile": null
+  "selected_profile": null,
+  "geo_data": {
+    "auto_update": false
+  }
 }
 '@
     if ($SeedTun) {

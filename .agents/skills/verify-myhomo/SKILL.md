@@ -120,15 +120,20 @@ hotkeys, keep a tray icon, and hide on close. Launch seeds the guest's
   "mixed_port": 38910,
   "controller_port": 38911,
   "secret": "verify-secret",
-  "selected_profile": null
+  "selected_profile": null,
+  "geo_data": {
+    "auto_update": false
+  }
 }
 ```
 
 The nonstandard `38910`/`38911` ports keep an isolated kernel away from the
-real app's defaults (`7890`/`19090`). `close_to_tray: false` makes closing the
-window exit cleanly. The guest `%APPDATA%\myhomo` is scratch state shared by
-everything in this Sandbox: launch replaces it from the seed, and stop clears
-it. Never launch the host's installed `myhomo.exe` for verification.
+real app's defaults (`7890`/`19090`). `geo_data.auto_update: false` stops a
+fresh appdata from downloading about 30 MB of geo data into memory at startup.
+`close_to_tray: false` makes closing the window exit cleanly. The guest
+`%APPDATA%\myhomo` is scratch state shared by everything in this Sandbox:
+launch replaces it from the seed, and stop clears it. Never launch the host's
+installed `myhomo.exe` for verification.
 
 ## Doctor
 

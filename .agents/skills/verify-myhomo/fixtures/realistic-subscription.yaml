@@ -1,0 +1,675 @@
+name: "realistic-subscription"
+proxies:
+  - name: "HK-01"
+    type: ss
+    server: 127.0.0.1
+    port: 20001
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "JP-02"
+    type: ss
+    server: 127.0.0.1
+    port: 20002
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "US-03"
+    type: ss
+    server: 127.0.0.1
+    port: 20003
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "SG-04"
+    type: ss
+    server: 127.0.0.1
+    port: 20004
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "TW-05"
+    type: ss
+    server: 127.0.0.1
+    port: 20005
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "HK-06"
+    type: ss
+    server: 127.0.0.1
+    port: 20006
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "JP-07"
+    type: ss
+    server: 127.0.0.1
+    port: 20007
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "US-08"
+    type: ss
+    server: 127.0.0.1
+    port: 20008
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "SG-09"
+    type: ss
+    server: 127.0.0.1
+    port: 20009
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "TW-10"
+    type: ss
+    server: 127.0.0.1
+    port: 20010
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "HK-11"
+    type: ss
+    server: 127.0.0.1
+    port: 20011
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "JP-12"
+    type: ss
+    server: 127.0.0.1
+    port: 20012
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "US-13"
+    type: ss
+    server: 127.0.0.1
+    port: 20013
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "SG-14"
+    type: ss
+    server: 127.0.0.1
+    port: 20014
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "TW-15"
+    type: ss
+    server: 127.0.0.1
+    port: 20015
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "HK-16"
+    type: ss
+    server: 127.0.0.1
+    port: 20016
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "JP-17"
+    type: ss
+    server: 127.0.0.1
+    port: 20017
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "US-18"
+    type: ss
+    server: 127.0.0.1
+    port: 20018
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "SG-19"
+    type: ss
+    server: 127.0.0.1
+    port: 20019
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "TW-20"
+    type: ss
+    server: 127.0.0.1
+    port: 20020
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "HK-21"
+    type: ss
+    server: 127.0.0.1
+    port: 20021
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "JP-22"
+    type: ss
+    server: 127.0.0.1
+    port: 20022
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "US-23"
+    type: ss
+    server: 127.0.0.1
+    port: 20023
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "SG-24"
+    type: ss
+    server: 127.0.0.1
+    port: 20024
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "TW-25"
+    type: ss
+    server: 127.0.0.1
+    port: 20025
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "HK-26"
+    type: ss
+    server: 127.0.0.1
+    port: 20026
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "JP-27"
+    type: ss
+    server: 127.0.0.1
+    port: 20027
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "US-28"
+    type: ss
+    server: 127.0.0.1
+    port: 20028
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "SG-29"
+    type: ss
+    server: 127.0.0.1
+    port: 20029
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "TW-30"
+    type: ss
+    server: 127.0.0.1
+    port: 20030
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "HK-31"
+    type: ss
+    server: 127.0.0.1
+    port: 20031
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "JP-32"
+    type: ss
+    server: 127.0.0.1
+    port: 20032
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "US-33"
+    type: ss
+    server: 127.0.0.1
+    port: 20033
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "SG-34"
+    type: ss
+    server: 127.0.0.1
+    port: 20034
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "TW-35"
+    type: ss
+    server: 127.0.0.1
+    port: 20035
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "HK-36"
+    type: ss
+    server: 127.0.0.1
+    port: 20036
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "JP-37"
+    type: ss
+    server: 127.0.0.1
+    port: 20037
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "US-38"
+    type: ss
+    server: 127.0.0.1
+    port: 20038
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "SG-39"
+    type: ss
+    server: 127.0.0.1
+    port: 20039
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "TW-40"
+    type: ss
+    server: 127.0.0.1
+    port: 20040
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "HK-41"
+    type: ss
+    server: 127.0.0.1
+    port: 20041
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "JP-42"
+    type: ss
+    server: 127.0.0.1
+    port: 20042
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "US-43"
+    type: ss
+    server: 127.0.0.1
+    port: 20043
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "SG-44"
+    type: ss
+    server: 127.0.0.1
+    port: 20044
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "TW-45"
+    type: ss
+    server: 127.0.0.1
+    port: 20045
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "HK-46"
+    type: ss
+    server: 127.0.0.1
+    port: 20046
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "JP-47"
+    type: ss
+    server: 127.0.0.1
+    port: 20047
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "US-48"
+    type: ss
+    server: 127.0.0.1
+    port: 20048
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "SG-49"
+    type: ss
+    server: 127.0.0.1
+    port: 20049
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "TW-50"
+    type: ss
+    server: 127.0.0.1
+    port: 20050
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "HK-51"
+    type: ss
+    server: 127.0.0.1
+    port: 20051
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "JP-52"
+    type: ss
+    server: 127.0.0.1
+    port: 20052
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "US-53"
+    type: ss
+    server: 127.0.0.1
+    port: 20053
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "SG-54"
+    type: ss
+    server: 127.0.0.1
+    port: 20054
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "TW-55"
+    type: ss
+    server: 127.0.0.1
+    port: 20055
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "HK-56"
+    type: ss
+    server: 127.0.0.1
+    port: 20056
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "JP-57"
+    type: ss
+    server: 127.0.0.1
+    port: 20057
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "US-58"
+    type: ss
+    server: 127.0.0.1
+    port: 20058
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "SG-59"
+    type: ss
+    server: 127.0.0.1
+    port: 20059
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "TW-60"
+    type: ss
+    server: 127.0.0.1
+    port: 20060
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "HK-61"
+    type: ss
+    server: 127.0.0.1
+    port: 20061
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "JP-62"
+    type: ss
+    server: 127.0.0.1
+    port: 20062
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "US-63"
+    type: ss
+    server: 127.0.0.1
+    port: 20063
+    cipher: aes-128-gcm
+    password: "verify"
+  - name: "SG-64"
+    type: ss
+    server: 127.0.0.1
+    port: 20064
+    cipher: aes-128-gcm
+    password: "verify"
+proxy-groups:
+  - name: "手动选择"
+    type: select
+    proxies:
+      - "HK-01"
+      - "JP-02"
+      - "US-03"
+      - "SG-04"
+      - "TW-05"
+      - "HK-06"
+      - "JP-07"
+      - "US-08"
+      - "SG-09"
+      - "TW-10"
+      - "HK-11"
+      - "JP-12"
+      - "US-13"
+      - "SG-14"
+      - "TW-15"
+      - "HK-16"
+      - "JP-17"
+      - "US-18"
+      - "SG-19"
+      - "TW-20"
+      - "HK-21"
+      - "JP-22"
+      - "US-23"
+      - "SG-24"
+      - "TW-25"
+      - "HK-26"
+      - "JP-27"
+      - "US-28"
+      - "SG-29"
+      - "TW-30"
+      - "HK-31"
+      - "JP-32"
+      - "US-33"
+      - "SG-34"
+      - "TW-35"
+      - "HK-36"
+      - "JP-37"
+      - "US-38"
+      - "SG-39"
+      - "TW-40"
+      - "HK-41"
+      - "JP-42"
+      - "US-43"
+      - "SG-44"
+      - "TW-45"
+      - "HK-46"
+      - "JP-47"
+      - "US-48"
+      - "SG-49"
+      - "TW-50"
+      - "HK-51"
+      - "JP-52"
+      - "US-53"
+      - "SG-54"
+      - "TW-55"
+      - "HK-56"
+      - "JP-57"
+      - "US-58"
+      - "SG-59"
+      - "TW-60"
+      - "HK-61"
+      - "JP-62"
+      - "US-63"
+      - "SG-64"
+  - name: "自动选择"
+    type: url-test
+    url: "http://127.0.0.1:38912/verify-block.yaml"
+    interval: 300
+    tolerance: 50
+    proxies:
+      - "HK-01"
+      - "JP-02"
+      - "US-03"
+      - "SG-04"
+      - "TW-05"
+      - "HK-06"
+      - "JP-07"
+      - "US-08"
+      - "SG-09"
+      - "TW-10"
+      - "HK-11"
+      - "JP-12"
+      - "US-13"
+      - "SG-14"
+      - "TW-15"
+      - "HK-16"
+      - "JP-17"
+      - "US-18"
+      - "SG-19"
+      - "TW-20"
+      - "HK-21"
+      - "JP-22"
+      - "US-23"
+      - "SG-24"
+      - "TW-25"
+      - "HK-26"
+      - "JP-27"
+      - "US-28"
+      - "SG-29"
+      - "TW-30"
+      - "HK-31"
+      - "JP-32"
+      - "US-33"
+      - "SG-34"
+      - "TW-35"
+      - "HK-36"
+      - "JP-37"
+      - "US-38"
+      - "SG-39"
+      - "TW-40"
+      - "HK-41"
+      - "JP-42"
+      - "US-43"
+      - "SG-44"
+      - "TW-45"
+      - "HK-46"
+      - "JP-47"
+      - "US-48"
+      - "SG-49"
+      - "TW-50"
+      - "HK-51"
+      - "JP-52"
+      - "US-53"
+      - "SG-54"
+      - "TW-55"
+      - "HK-56"
+      - "JP-57"
+      - "US-58"
+      - "SG-59"
+      - "TW-60"
+      - "HK-61"
+      - "JP-62"
+      - "US-63"
+      - "SG-64"
+  - name: "香港节点"
+    type: select
+    proxies:
+      - "HK-01"
+      - "HK-06"
+      - "HK-11"
+      - "HK-16"
+      - "HK-21"
+      - "HK-26"
+      - "HK-31"
+      - "HK-36"
+      - "HK-41"
+      - "HK-46"
+      - "HK-51"
+      - "HK-56"
+      - "HK-61"
+  - name: "日本节点"
+    type: select
+    proxies:
+      - "JP-02"
+      - "JP-07"
+      - "JP-12"
+      - "JP-17"
+      - "JP-22"
+      - "JP-27"
+      - "JP-32"
+      - "JP-37"
+      - "JP-42"
+      - "JP-47"
+      - "JP-52"
+      - "JP-57"
+      - "JP-62"
+  - name: "美国节点"
+    type: select
+    proxies:
+      - "US-03"
+      - "US-08"
+      - "US-13"
+      - "US-18"
+      - "US-23"
+      - "US-28"
+      - "US-33"
+      - "US-38"
+      - "US-43"
+      - "US-48"
+      - "US-53"
+      - "US-58"
+      - "US-63"
+rules:
+  - "DOMAIN-SUFFIX,example-1.com,手动选择"
+  - "DOMAIN-SUFFIX,example-2.com,手动选择"
+  - "DOMAIN-SUFFIX,example-3.com,手动选择"
+  - "DOMAIN-SUFFIX,example-4.com,手动选择"
+  - "DOMAIN-SUFFIX,example-5.com,手动选择"
+  - "DOMAIN-SUFFIX,example-6.com,手动选择"
+  - "DOMAIN-SUFFIX,example-7.com,手动选择"
+  - "DOMAIN-SUFFIX,example-8.com,手动选择"
+  - "DOMAIN-SUFFIX,example-9.com,手动选择"
+  - "DOMAIN-SUFFIX,example-10.com,手动选择"
+  - "DOMAIN-SUFFIX,example-11.com,手动选择"
+  - "DOMAIN-SUFFIX,example-12.com,手动选择"
+  - "DOMAIN-SUFFIX,example-13.com,手动选择"
+  - "DOMAIN-SUFFIX,example-14.com,手动选择"
+  - "DOMAIN-SUFFIX,example-15.com,手动选择"
+  - "DOMAIN-SUFFIX,example-16.com,手动选择"
+  - "DOMAIN-SUFFIX,example-17.com,手动选择"
+  - "DOMAIN-SUFFIX,example-18.com,手动选择"
+  - "DOMAIN-SUFFIX,example-19.com,手动选择"
+  - "DOMAIN-SUFFIX,example-20.com,手动选择"
+  - "DOMAIN-SUFFIX,example-21.com,手动选择"
+  - "DOMAIN-SUFFIX,example-22.com,手动选择"
+  - "DOMAIN-SUFFIX,example-23.com,手动选择"
+  - "DOMAIN-SUFFIX,example-24.com,手动选择"
+  - "DOMAIN-SUFFIX,example-25.com,手动选择"
+  - "DOMAIN-SUFFIX,example-26.com,手动选择"
+  - "DOMAIN-SUFFIX,example-27.com,手动选择"
+  - "DOMAIN-SUFFIX,example-28.com,手动选择"
+  - "DOMAIN-SUFFIX,example-29.com,手动选择"
+  - "DOMAIN-SUFFIX,example-30.com,手动选择"
+  - "DOMAIN-SUFFIX,example-31.com,手动选择"
+  - "DOMAIN-SUFFIX,example-32.com,手动选择"
+  - "DOMAIN-SUFFIX,example-33.com,手动选择"
+  - "DOMAIN-SUFFIX,example-34.com,手动选择"
+  - "DOMAIN-SUFFIX,example-35.com,手动选择"
+  - "DOMAIN-SUFFIX,example-36.com,手动选择"
+  - "DOMAIN-SUFFIX,example-37.com,手动选择"
+  - "DOMAIN-SUFFIX,example-38.com,手动选择"
+  - "DOMAIN-SUFFIX,example-39.com,手动选择"
+  - "DOMAIN-SUFFIX,example-40.com,手动选择"
+  - "DOMAIN-SUFFIX,example-41.com,手动选择"
+  - "DOMAIN-SUFFIX,example-42.com,手动选择"
+  - "DOMAIN-SUFFIX,example-43.com,手动选择"
+  - "DOMAIN-SUFFIX,example-44.com,手动选择"
+  - "DOMAIN-SUFFIX,example-45.com,手动选择"
+  - "DOMAIN-SUFFIX,example-46.com,手动选择"
+  - "DOMAIN-SUFFIX,example-47.com,手动选择"
+  - "DOMAIN-SUFFIX,example-48.com,手动选择"
+  - "DOMAIN-SUFFIX,example-49.com,手动选择"
+  - "DOMAIN-SUFFIX,example-50.com,手动选择"
+  - "DOMAIN-SUFFIX,example-51.com,手动选择"
+  - "DOMAIN-SUFFIX,example-52.com,手动选择"
+  - "DOMAIN-SUFFIX,example-53.com,手动选择"
+  - "DOMAIN-SUFFIX,example-54.com,手动选择"
+  - "DOMAIN-SUFFIX,example-55.com,手动选择"
+  - "DOMAIN-SUFFIX,example-56.com,手动选择"
+  - "DOMAIN-SUFFIX,example-57.com,手动选择"
+  - "DOMAIN-SUFFIX,example-58.com,手动选择"
+  - "DOMAIN-SUFFIX,example-59.com,手动选择"
+  - "DOMAIN-SUFFIX,example-60.com,手动选择"
+  - "DOMAIN-KEYWORD,service-1,自动选择"
+  - "DOMAIN-KEYWORD,service-2,自动选择"
+  - "DOMAIN-KEYWORD,service-3,自动选择"
+  - "DOMAIN-KEYWORD,service-4,自动选择"
+  - "DOMAIN-KEYWORD,service-5,自动选择"
+  - "DOMAIN-KEYWORD,service-6,自动选择"
+  - "DOMAIN-KEYWORD,service-7,自动选择"
+  - "DOMAIN-KEYWORD,service-8,自动选择"
+  - "DOMAIN-KEYWORD,service-9,自动选择"
+  - "DOMAIN-KEYWORD,service-10,自动选择"
+  - "DOMAIN-KEYWORD,service-11,自动选择"
+  - "DOMAIN-KEYWORD,service-12,自动选择"
+  - "DOMAIN-KEYWORD,service-13,自动选择"
+  - "DOMAIN-KEYWORD,service-14,自动选择"
+  - "DOMAIN-KEYWORD,service-15,自动选择"
+  - "DOMAIN-KEYWORD,service-16,自动选择"
+  - "DOMAIN-KEYWORD,service-17,自动选择"
+  - "DOMAIN-KEYWORD,service-18,自动选择"
+  - "DOMAIN-KEYWORD,service-19,自动选择"
+  - "DOMAIN-KEYWORD,service-20,自动选择"
+  - "IP-CIDR,10.0.1.0/24,DIRECT"
+  - "IP-CIDR,10.0.2.0/24,DIRECT"
+  - "IP-CIDR,10.0.3.0/24,DIRECT"
+  - "IP-CIDR,10.0.4.0/24,DIRECT"
+  - "IP-CIDR,10.0.5.0/24,DIRECT"
+  - "IP-CIDR,10.0.6.0/24,DIRECT"
+  - "IP-CIDR,10.0.7.0/24,DIRECT"
+  - "IP-CIDR,10.0.8.0/24,DIRECT"
+  - "IP-CIDR,10.0.9.0/24,DIRECT"
+  - "IP-CIDR,10.0.10.0/24,DIRECT"
+  - "IP-CIDR,10.0.11.0/24,DIRECT"
+  - "IP-CIDR,10.0.12.0/24,DIRECT"
+  - "IP-CIDR,10.0.13.0/24,DIRECT"
+  - "IP-CIDR,10.0.14.0/24,DIRECT"
+  - "IP-CIDR,10.0.15.0/24,DIRECT"
+  - "IP-CIDR,10.0.16.0/24,DIRECT"
+  - "IP-CIDR,10.0.17.0/24,DIRECT"
+  - "IP-CIDR,10.0.18.0/24,DIRECT"
+  - "IP-CIDR,10.0.19.0/24,DIRECT"
+  - "IP-CIDR,10.0.20.0/24,DIRECT"
+  - "GEOIP,CN,DIRECT"
+  - "MATCH,手动选择"

@@ -153,7 +153,6 @@ const GROUP_TEST_CONCURRENCY: usize = 8;
 const RAIL_TOP_INSET: f32 = 44.;
 const RAIL_MENU_SIZE: f32 = 40.;
 const RAIL_MENU_GAP: f32 = 4.;
-const RAIL_FAB_SIZE: f32 = 56.;
 const RAIL_HEADER_GAP: f32 = 40.;
 const RAIL_DESTINATION_GAP: f32 = 4.;
 const RAIL_BOTTOM_INSET: f32 = 20.;
@@ -5558,16 +5557,15 @@ impl Myhomo {
             })
             .collect::<Vec<_>>();
         // The kit's geometry: its top inset (44), the Small IconButton menu (40),
-        // the gap (4), the regular FAB (56), the header gap (40), the destinations
-        // with their 4px gaps, and the bottom inset (20). The rail lives inside the
-        // client frame after the title bar, so exclude the frame padding/border
-        // rather than using the raw window viewport height.
+        // the gap (4), the header gap (40), the destinations with their 4px gaps,
+        // and the bottom inset (20). The rail lives inside the client frame after
+        // the title bar, so exclude the frame padding/border rather than using the
+        // raw window viewport height.
         let item_height = if expanded { 56. } else { 64. };
         let item_gaps = items.len().saturating_sub(1) as f32 * RAIL_DESTINATION_GAP;
         let need = RAIL_TOP_INSET
             + RAIL_MENU_SIZE
             + RAIL_MENU_GAP
-            + RAIL_FAB_SIZE
             + RAIL_HEADER_GAP
             + items.len() as f32 * item_height
             + item_gaps
@@ -5595,7 +5593,6 @@ impl Myhomo {
             if floating { "modal-rail-menu" } else { "rail-menu" },
             cx,
         ))
-        .fab(self.power_fab(expanded, floating, cx))
         .on_change(cx.listener(|this, value: &SharedString, window, cx| {
             if this.rail_modal {
                 this.rail_modal = false;
@@ -5660,48 +5657,6 @@ impl Myhomo {
                 cx.notify();
             },
         ))
-    }
-
-    fn power_fab(&self, expanded: bool, floating: bool, cx: &mut Context<Self>) -> AnyElement {
-        let id = |name: &'static str| -> ElementId {
-            if floating {
-                (name, 1usize).into()
-            } else {
-                name.into()
-            }
-        };
-        let running = self.kernel_running;
-        let (icon, label) = if running {
-            ("stop", "停止内核")
-        } else {
-            ("play_arrow", "启动内核")
-        };
-        let color = if running {
-            FabColor::TertiaryContainer
-        } else {
-            FabColor::PrimaryContainer
-        };
-        let click = cx.listener(|this, _: &ClickEvent, _, cx| {
-            if this.kernel_running {
-                this.stop_kernel();
-            } else {
-                this.start_kernel();
-            }
-            cx.notify();
-        });
-        if expanded {
-            ExtendedFab::new(id("power"), symbol(icon, true), label)
-                .color(color)
-                .disabled(self.kernel_starting)
-                .on_click(click)
-                .into_any_element()
-        } else {
-            Fab::new(id("power"), symbol(icon, true), label)
-                .color(color)
-                .disabled(self.kernel_starting)
-                .on_click(click)
-                .into_any_element()
-        }
     }
 
     fn render_snackbar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

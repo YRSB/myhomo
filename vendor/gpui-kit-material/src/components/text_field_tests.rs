@@ -153,6 +153,7 @@ struct Harness {
     variant: TextFieldVariant,
     density: TextFieldDensity,
     disabled: bool,
+    placeholder: Option<&'static str>,
 }
 
 impl Render for Harness {
@@ -166,6 +167,9 @@ impl Render for Harness {
                     .label("Label")
                     .supporting_text("Supporting")
                     .max_length(20)
+                    .when_some(self.placeholder, |field, placeholder| {
+                        field.placeholder(placeholder)
+                    })
                     .disabled(self.disabled),
             ),
         )
@@ -188,7 +192,37 @@ fn setup(
         variant,
         density: TextFieldDensity::Default,
         disabled,
+        placeholder: None,
     })
+}
+
+#[gpui::test]
+fn an_outlined_placeholder_shares_the_input_line_in_both_densities(
+    cx: &mut TestAppContext,
+) {
+    for density in [TextFieldDensity::Default, TextFieldDensity::Compact] {
+        let (view, cx) = setup(cx, TextFieldVariant::Outlined, false);
+        view.update(cx, |view, cx| {
+            view.density = density;
+            view.placeholder = Some("1-65535");
+            cx.notify();
+        });
+        draw(cx);
+        let field = cx.debug_bounds("field").unwrap();
+        cx.simulate_click(field.center(), Modifiers::default());
+        draw(cx);
+        let input = cx.debug_bounds("text-field-input").unwrap();
+        let placeholder = cx.debug_bounds("text-field-placeholder").unwrap();
+        assert_eq!(
+            placeholder.top(),
+            input.top(),
+            "{density:?}: the hint starts on the input line"
+        );
+        assert_eq!(
+            placeholder.size.height, input.size.height,
+            "{density:?}: the hint spans the input line"
+        );
+    }
 }
 
 #[gpui::test]

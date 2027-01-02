@@ -1067,6 +1067,11 @@ impl RenderOnce for TextField {
                         .when_some(name.clone(), |this, label| this.aria_label(label))
                         .p_0()
                         .h(rem(24.))
+                        // gpui-component sizes its input frame from `Size`
+                        // (XSmall = 1.25rem), which wins over `h`; the frame
+                        // would sit at 17.5px while the 24px editor line and
+                        // the placeholder do not share a top edge.
+                        .min_h(rem(24.))
                         .text_size(TypeRole::BodyLarge.scale().font_size)
                         .line_height(TypeRole::BodyLarge.scale().line_height)
                         .into_any_element(),

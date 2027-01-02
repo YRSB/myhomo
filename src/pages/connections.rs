@@ -231,7 +231,7 @@ fn detail_section(
                     .text_style(title_style.clone()),
             ),
         )
-        .child(group(rows))
+        .child(group_on(sheet_card_role(), rows))
         .into_any_element()
 }
 

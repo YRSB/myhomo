@@ -2108,6 +2108,7 @@ dependencies = [
  "data-url",
  "futures",
  "gpui",
+ "gpui-fast",
  "gpui-pre-macros",
  "gpui_sum_tree",
  "html5ever",
@@ -2150,6 +2151,7 @@ dependencies = [
  "gpui",
  "gpui-base",
  "gpui-component-macros",
+ "gpui-fast",
  "gpui-kit-assets",
  "gpui-pre-macros",
  "gpui_sum_tree",
@@ -2569,6 +2571,7 @@ dependencies = [
  "gpui",
  "gpui-base",
  "gpui-component",
+ "gpui-fast",
  "gpui-fast-platform",
  "gpui-fast-web",
  "gpui-kit-assets",
@@ -2585,6 +2588,7 @@ checksum = "eba00b25306a988fa9aa67e7cb77f90ee570feb7c4cac3313f1cd830bd4847c7"
 dependencies = [
  "anyhow",
  "gpui",
+ "gpui-fast",
  "log",
  "reqwest",
  "rust-embed",
@@ -2597,6 +2601,7 @@ name = "gpui-kit-material"
 version = "0.7.1"
 dependencies = [
  "gpui-base",
+ "gpui-fast",
  "gpui-kit",
  "gpui-kit-material-color",
  "gpui-material-symbols",

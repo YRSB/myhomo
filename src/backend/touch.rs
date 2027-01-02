@@ -60,6 +60,7 @@ mod imp {
                 position: point(px(self.x), px(self.y)),
                 predicted_position: None,
                 force: None,
+                timestamp: None,
             }
         }
     }

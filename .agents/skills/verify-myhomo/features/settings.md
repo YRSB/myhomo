@@ -82,10 +82,10 @@ live on their own panes.
 
 - Choose `设置` in the main navigation rail.
 - Choose a pane from the Settings sidebar: `内核`, `系统集成`, `DNS`,
-  `网络与测速`, `外观与编辑`, `启动与窗口`, `流量统计`, `快捷键`,
-  `关于更新与备份`.
-- When the Settings page is open, hover the rail's power button for
-  `启动内核`/`停止内核`.
+  `网络与测速`, `外观`, `启动与窗口`, `流量统计`, `快捷键`,
+  `关于`.
+- On the Home page the top-right actions expose `启动内核`/`停止内核` and
+  `重启内核`; the navigation rail has no power button.
 
 ## Driving it with winapp ui
 
@@ -100,12 +100,12 @@ Preconditions:
   `pure_black=false`, `editor_line_wrap=true`, `editor_font_size="standard"`.
 - For any journey that starts a kernel, first read the kernel-start gotchas.
 
-- **Open Settings and 外观与编辑.** If `展开导航栏` is present, run
+- **Open Settings and 外观.** If `展开导航栏` is present, run
   `winapp ui invoke "展开导航栏" --on sandbox -a $AppPid`. Then run
   `winapp ui invoke "设置" --on sandbox -a $AppPid`, and
-  `winapp ui wait-for "外观与编辑" --on sandbox -a $AppPid --timeout 5000`. Click the pane with
-  `winapp ui click "外观与编辑" --on sandbox -a $AppPid`; if the host desktop is
-  locked, use `winapp ui send-keys enter --target "外观与编辑" --on sandbox -a $AppPid`.
+  `winapp ui wait-for "外观" --on sandbox -a $AppPid --timeout 5000`. Click the pane with
+  `winapp ui click "外观" --on sandbox -a $AppPid`; if the host desktop is
+  locked, use `winapp ui send-keys enter --target "外观" --on sandbox -a $AppPid`.
   `winapp ui inspect --on sandbox -a $AppPid --interactive` shows
   跟随系统/浅色/深色, 纯黑模式, the 强调色 trigger (default `Baseline`),
   自动换行 and 小/标准/大/超大.
@@ -169,7 +169,7 @@ Preconditions:
   `Ctrl+Alt+Shift+P`, 退出应用 `未设置`; 订阅与测速 holds 全部测速
   `Ctrl+Alt+Shift+D` and 更新当前订阅 `未设置`), 清除 buttons on bound rows and
   恢复默认 `[disabled]`.
-  `winapp ui click "关于更新与备份" --on sandbox -a $AppPid` shows 打开数据目录, 检查更新,
+  `winapp ui click "关于" --on sandbox -a $AppPid` shows 打开数据目录, 检查更新,
   启动时检查更新 `[off]`, 导出备份 and 导入备份.
 - **Rebind global hotkeys.** On the `快捷键` pane capture `settings.json` to
   `artifacts\settings-hotkeys-before.json` (fresh seed:
@@ -240,11 +240,11 @@ Preconditions: a Linux run launched and passed `doctor` per `features/README.md`
 (`RUN_DIR` held by `RUN`), and `H=.agents/skills/verify-myhomo/scripts/verify-myhomo-linux.py`.
 The seed has `follow_system=false`, `dark=false`, and the nav rail collapsed.
 
-- Open Settings and 外观与编辑: `$H drive -RunDir "$RUN" -Selector "展开导航栏"`,
+- Open Settings and 外观: `$H drive -RunDir "$RUN" -Selector "展开导航栏"`,
   then `$H drive -RunDir "$RUN" -Selector "设置" -Role "page tab"`, then
-  `$H wait-for -RunDir "$RUN" -Selector "外观与编辑" -Role button`, then
-  `$H drive -RunDir "$RUN" -Selector "外观与编辑" -Role button`. The AT-SPI
-  tree then exposes `外观` with radio buttons `跟随系统`, `浅色` (selected),
+  `$H wait-for -RunDir "$RUN" -Selector "外观" -Role button`, then
+  `$H drive -RunDir "$RUN" -Selector "外观" -Role button`. The AT-SPI
+  tree then exposes the `外观` section with radio buttons `跟随系统`, `浅色` (selected),
   `深色`, plus `纯黑模式`, `Baseline`, `自动换行`, and the `编辑器字号` group.
 - Choose 深色: capture the isolated settings first with
   `$H capture -RunDir "$RUN" -File settings.json -Out settings-before.json`,
@@ -261,8 +261,8 @@ The seed has `follow_system=false`, `dark=false`, and the nav rail collapsed.
 ## Gotchas
 
 - `winapp ui invoke` fails on the Settings sidebar rows (`内核`, `系统集成`,
-  `DNS`, `网络与测速`, `外观与编辑`, `启动与窗口`, `流量统计`, `快捷键`,
-  `关于更新与备份`) with "does not support any invoke pattern"; use
+  `DNS`, `网络与测速`, `外观`, `启动与窗口`, `流量统计`, `快捷键`,
+  `关于`) with "does not support any invoke pattern"; use
   `winapp ui click` for them. Top-level tab `设置`, the appearance radios and
   the switches use `SelectionItemPattern`/`TogglePattern` and accept `invoke`.
 - GPUI redraws asynchronously. Run `winapp ui wait-for` for a control that only

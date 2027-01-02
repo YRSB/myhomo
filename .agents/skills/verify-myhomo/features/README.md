@@ -64,7 +64,7 @@ feature file as the recipe.
   UIA pattern (top-level navigation TabItems, radio buttons, switches, labeled
   primary buttons) and `winapp ui click --on sandbox -a $AppPid` for custom GPUI
   buttons that report no invoke pattern (settings pane rows such as
-  `外观与编辑`, and some toolbars).
+  `外观`, and some toolbars).
 - If the host desktop is locked, `click`/`focus` fail with "No interactive
   desktop is available"; doctor's `capabilities.pointerClick` probe reports
   this truthfully (`inputMode=uia-only`) regardless of snapshot flags. UIA
@@ -114,7 +114,7 @@ the Linux commands when the host is Linux.
   X11 window; `seal -RunDir <runDir>` requires `*.png`, `*.a11y.json`, and a
   non-tree capture `*.json` in `artifacts/`.
 - AT-SPI names for the appearance path are `展开导航栏` (button), `设置` (role
-  `page tab`), `外观与编辑` (button), `深色`/`浅色`/`跟随系统` (role
+  `page tab`), `外观` (button), `深色`/`浅色`/`跟随系统` (role
   `radio button`), `纯黑模式`/`自动换行` (role `toggle button`). An
   already-selected radio can have no `click` action; drive reports that.
 - `stop -RunDir <runDir>` stops only the recorded pid, removes the isolated

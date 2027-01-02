@@ -228,17 +228,17 @@ impl Myhomo {
     }
 
     fn settings_index(&self, two_panes: bool, list_w: f32, cx: &mut Context<Self>) -> AnyElement {
-        let subtitle = |pane: SettingsPane| -> &'static str {
+        let subtitle = |pane: SettingsPane| -> SharedString {
             match pane {
-                SettingsPane::Kernel => "启停、端口与运行选项",
-                SettingsPane::SystemIntegration => "系统代理与 TUN 模式",
-                SettingsPane::Dns => "DNS、Fake-IP 与 Hosts",
-                SettingsPane::Network => "测速与订阅下载网络请求",
-                SettingsPane::Appearance => "颜色模式、强调色与编辑器",
-                SettingsPane::Startup => "开机启动与关窗行为",
-                SettingsPane::Traffic => "流量记录开关",
-                SettingsPane::Hotkeys => "全局快捷键与动作绑定",
-                SettingsPane::About => "版本、更新与备份",
+                SettingsPane::Kernel => "启停、端口、选项与地理数据".into(),
+                SettingsPane::SystemIntegration => "系统代理与 TUN 模式".into(),
+                SettingsPane::Dns => "DNS、Fake-IP 与 Hosts".into(),
+                SettingsPane::Network => "测速与订阅下载请求".into(),
+                SettingsPane::Appearance => "颜色模式、强调色与编辑器".into(),
+                SettingsPane::Startup => "开机启动、托盘与关窗行为".into(),
+                SettingsPane::Traffic => "记录开关与统计口径".into(),
+                SettingsPane::Hotkeys => "全局开关与各动作绑定".into(),
+                SettingsPane::About => format!("myhomo v{}", env!("CARGO_PKG_VERSION")).into(),
             }
         };
         let item = |pane: SettingsPane| {

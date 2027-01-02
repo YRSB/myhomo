@@ -469,11 +469,11 @@ impl SettingsPane {
             Self::SystemIntegration => "系统集成",
             Self::Dns => "DNS",
             Self::Network => "网络与测速",
-            Self::Appearance => "外观与编辑",
+            Self::Appearance => "外观",
             Self::Startup => "启动与窗口",
             Self::Traffic => "流量统计",
             Self::Hotkeys => "快捷键",
-            Self::About => "关于更新与备份",
+            Self::About => "关于",
         }
     }
 

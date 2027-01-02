@@ -657,6 +657,9 @@ pub struct Myhomo {
     pub(crate) conns_refresh_open: bool,
     pub(crate) conns_settings_open: bool,
     pub(crate) conns_detail_id: Option<String>,
+    /// 指针正停在行尾关闭按钮上的连接 id。MaterialButton 的 hitbox 会阻断
+    /// 祖先行的 hover，行高亮与按钮不透明度因此另由这个状态驱。
+    pub(crate) conns_close_hover: Option<String>,
     pub(crate) conns_list: ListState,
     pub(crate) conns_list_hints_pending: bool,
     pub(crate) conns_list_hints_requested: bool,
@@ -1180,6 +1183,7 @@ impl Myhomo {
             conns_refresh_open: false,
             conns_settings_open: false,
             conns_detail_id: None,
+            conns_close_hover: None,
             conns_list: ListState::new(0, ListAlignment::Top, px(480.)),
             conns_list_hints_pending: false,
             conns_list_hints_requested: false,

@@ -14,7 +14,7 @@ use crate::app::{
 };
 use crate::backend::api::{ConnMetadata, Connection};
 use crate::backend::config::ConnsSort;
-use crate::domain::connections::{ConnRowData, ConnRowsCache, ConnViewKey};
+use crate::domain::connections::{ConnPathParts, ConnRowData, ConnRowsCache, ConnViewKey};
 use crate::domain::format::{split_bytes, split_speed};
 use crate::domain::query::{QueryMatcher, hide_rule_error};
 use crate::ui::*;
@@ -22,6 +22,8 @@ use crate::ui::*;
 const CONN_ROW_MIN_HEIGHT: f32 = 72.;
 const CONN_ROW_GAP: f32 = 2.;
 const CONN_ROW_HEIGHT_HINT: Pixels = px(CONN_ROW_MIN_HEIGHT + CONN_ROW_GAP);
+/// 行尾关闭按钮平时可见但压淡，行悬停升到不透明；宽度固定所以没有位移。
+const CLOSE_REST_OPACITY: f32 = 0.38;
 
 #[derive(Clone)]
 struct ConnScrollbar(ListState);
@@ -255,26 +257,109 @@ fn chain_text(conn: &Connection) -> String {
         .join(" → ")
 }
 
-fn path_line(conn: &Connection, meta: &ConnMetadata) -> String {
-    let mut parts = Vec::new();
-    if !meta.process.is_empty() {
-        parts.push(process_name(&meta.process).to_owned());
+/// 第二行的分段路径：进程/来源、规则、中间代理组与最终出口。链首与规则同名
+/// 时去掉链首，避免出现 `Match → Match`；`chains` 为空时 `egress` 为空。
+fn path_parts(conn: &Connection, meta: &ConnMetadata) -> ConnPathParts {
+    let process = if !meta.process.is_empty() {
+        process_name(&meta.process).to_owned()
     } else if !meta.destination_ip.is_empty() && meta.destination_ip != meta.host {
-        parts.push(if meta.destination_port.is_empty() {
+        if meta.destination_port.is_empty() {
             meta.destination_ip.clone()
         } else {
             format!("{}:{}", meta.destination_ip, meta.destination_port)
-        });
+        }
     } else if !meta.source_ip.is_empty() {
-        parts.push(format!("{}:{}", meta.source_ip, meta.source_port));
+        format!("{}:{}", meta.source_ip, meta.source_port)
+    } else {
+        String::new()
+    };
+    let rule = rule_text(conn);
+    let mut chain: Vec<String> = conn.chains.iter().rev().cloned().collect();
+    if chain.first() == Some(&rule) {
+        chain.remove(0);
     }
-    parts.push(rule_text(conn));
-    let mut line = parts.join(" · ");
-    let chain = chain_text(conn);
-    if !chain.is_empty() {
-        line = format!("{line} → {chain}");
+    let egress = chain.pop().unwrap_or_default();
+    ConnPathParts {
+        process,
+        rule,
+        groups: chain,
+        egress,
     }
-    line
+}
+
+/// 第二行：进程 · 规则 → 组 → 出口。分隔符与箭头降到 OUTLINE，出口用
+/// ON_SURFACE 加粗；空间不够时规则先省略，出口保持完整。
+fn path_row(
+    path: &ConnPathParts,
+    include: &QueryMatcher,
+    include_active: bool,
+    match_style: HighlightStyle,
+    muted: ColorRole,
+) -> AnyElement {
+    let mut row = div().flex().items_center().min_w_0().gap(rem(4.));
+    if !path.process.is_empty() {
+        row = row
+            .child(latin(highlighted_line(
+                TypeRole::BodyMedium,
+                muted,
+                path.process.clone(),
+                match_highlights(&path.process, include, include_active, match_style),
+            )))
+            .child(path_sep("·"));
+    }
+    row = row.child(latin(highlighted_line(
+        TypeRole::BodyMedium,
+        muted,
+        path.rule.clone(),
+        match_highlights(&path.rule, include, include_active, match_style),
+    )));
+    if !path.groups.is_empty() || !path.egress.is_empty() {
+        let mut chain = div().flex().flex_none().items_center().gap(rem(4.)).ml(rem(4.));
+        for group in &path.groups {
+            chain = chain
+                .child(path_sep("→"))
+                .child(latin(highlighted_line(
+                    TypeRole::BodyMedium,
+                    muted,
+                    group.clone(),
+                    match_highlights(group, include, include_active, match_style),
+                )));
+        }
+        if !path.egress.is_empty() {
+            chain = chain.child(path_sep("→")).child(
+                latin(highlighted_line(
+                    TypeRole::BodyMedium,
+                    ColorRole::ON_SURFACE,
+                    path.egress.clone(),
+                    match_highlights(&path.egress, include, include_active, match_style),
+                ))
+                .font_weight(FontWeight::SEMIBOLD),
+            );
+        }
+        row = row.child(chain);
+    }
+    row.into_any_element()
+}
+
+fn path_sep(glyph: &'static str) -> Div {
+    latin(text(TypeRole::BodyMedium, ColorRole::OUTLINE, glyph))
+}
+
+/// 计数区文案：主标题是当前可见数量；副行在分母与可见数不同时出现，
+/// 解释总数与排除规则隐藏的数量（`excluded` 与搜索词无关）。
+fn count_copy(
+    total: usize,
+    matched: usize,
+    excluded: usize,
+    searching: bool,
+) -> (String, Option<String>) {
+    let title = if searching {
+        format!("{matched} 个匹配连接")
+    } else {
+        format!("{matched} 个活动连接")
+    };
+    let note = (matched != total || excluded > 0).then(|| format!("共 {total} 个活动连接"));
+    (title, note)
 }
 
 fn text_order(a: &str, b: &str) -> Ordering {
@@ -417,18 +502,17 @@ impl Myhomo {
             self.connections_search(cx),
             self.connections_sort_popup(cx),
             self.connections_sort_direction(cx),
-            MaterialTooltip::plain("conns-settings-tip", "连接设置")
-                .trigger(
-                    IconButton::new("conns-settings", symbol("tune", false), "连接设置")
-                        .variant(IconButtonVariant::Tonal)
-                        .toggle(true)
-                        .selected(self.conns_settings_open)
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.conns_settings_open = true;
-                            this.conns_detail_id = None;
-                            cx.notify();
-                        })),
-                )
+            material_button("conns-settings", ButtonVariant::Tonal)
+                .button_size(ButtonSize::Small)
+                .toggle(true)
+                .selected(self.conns_settings_open)
+                .icon(icon("tune", 18., ColorRole::PRIMARY))
+                .label("连接设置")
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.conns_settings_open = true;
+                    this.conns_detail_id = None;
+                    cx.notify();
+                }))
                 .into_any_element(),
             material_button("close-all-conns", ButtonVariant::Outlined)
                 .tone(ButtonTone::Danger)
@@ -1099,8 +1183,8 @@ impl Myhomo {
         let query = self.conns_query.read(cx).value().trim().to_string();
         let include = QueryMatcher::search(&query, false);
         let include_active = include.active();
+        let searching = !query.is_empty();
         let exclude = self.connections_exclude();
-        let filtering = !query.is_empty() || exclude.is_some();
         let key = ConnViewKey {
             revision: self.conns_revision,
             query,
@@ -1113,19 +1197,20 @@ impl Myhomo {
             .conns_rows_cache
             .as_ref()
             .filter(|cache| cache.key == key)
-            .map(|cache| (cache.rows.clone(), cache.matched));
+            .map(|cache| (cache.rows.clone(), cache.matched, cache.excluded));
         let rows_changed = cached.is_none();
-        let (rows, matched) = match cached {
+        let (rows, matched, excluded_count) = match cached {
             Some(cached) => cached,
             None => {
-                let mut matching: Vec<&Connection> = self
-                    .conns
-                    .connections
-                    .iter()
-                    .filter(|conn| {
-                        connection_matches(conn, &include) && !excluded_by(exclude.as_ref(), conn)
-                    })
-                    .collect();
+                let mut matching: Vec<&Connection> = Vec::new();
+                let mut excluded_count = 0usize;
+                for conn in &self.conns.connections {
+                    if excluded_by(exclude.as_ref(), conn) {
+                        excluded_count += 1;
+                    } else if connection_matches(conn, &include) {
+                        matching.push(conn);
+                    }
+                }
                 sort_connections(
                     &mut matching,
                     &self.conn_speeds,
@@ -1146,7 +1231,7 @@ impl Myhomo {
                                 id: conn.id.clone(),
                                 target_text,
                                 detail_aria,
-                                path_text: path_line(conn, meta),
+                                path: path_parts(conn, meta),
                                 network: meta.network.to_uppercase(),
                                 down: speed.down,
                                 up: speed.up,
@@ -1160,35 +1245,56 @@ impl Myhomo {
                     key,
                     rows: rows.clone(),
                     matched,
+                    excluded: excluded_count,
                 });
-                (rows, matched)
+                (rows, matched, excluded_count)
             }
         };
         let muted = ColorRole::ON_SURFACE_VARIANT;
+        let (count_title, count_note) = count_copy(total, matched, excluded_count, searching);
+        let mut summary_main = vec![
+            status_line(
+                if running {
+                    ColorRole::SUCCESS
+                } else {
+                    ColorRole::OUTLINE
+                },
+                muted,
+                if running { "内核运行中" } else { "内核未运行" },
+            )
+            .into_any_element(),
+            text(TypeRole::HeadlineMedium, ColorRole::ON_SURFACE, count_title)
+                .into_any_element(),
+        ];
+        if let Some(note) = count_note {
+            let mut note_row = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(rem(6.))
+                .child(text(TypeRole::BodySmall, ColorRole::ON_SURFACE_VARIANT, note));
+            if excluded_count > 0 {
+                note_row = note_row
+                    .child(text(TypeRole::BodySmall, ColorRole::OUTLINE, "·"))
+                    .child(
+                        material_button("conns-open-exclude", ButtonVariant::Text)
+                            .button_size(ButtonSize::Small)
+                            .accessibility_label(format!(
+                                "排除规则隐藏 {excluded_count} 个，调整排除规则"
+                            ))
+                            .child(format!("排除规则隐藏 {excluded_count} 个 · 调整"))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.conns_settings_open = true;
+                                this.conns_detail_id = None;
+                                cx.notify();
+                            })),
+                    );
+            }
+            summary_main.push(note_row.into_any_element());
+        }
         let summary = hero(
             HeroTone::Neutral,
-            vec![
-                status_line(
-                    if running {
-                        ColorRole::SUCCESS
-                    } else {
-                        ColorRole::OUTLINE
-                    },
-                    muted,
-                    if running { "内核运行中" } else { "内核未运行" },
-                )
-                .into_any_element(),
-                text(
-                    TypeRole::HeadlineMedium,
-                    ColorRole::ON_SURFACE,
-                    if filtering {
-                        format!("{matched} / {total} 个活动连接")
-                    } else {
-                        format!("{total} 个活动连接")
-                    },
-                )
-                .into_any_element(),
-            ],
+            summary_main,
             vec![
                 traffic_stat("arrow_downward", "下载总量", down, down_unit).into_any_element(),
                 traffic_stat("arrow_upward", "上传总量", up, up_unit).into_any_element(),
@@ -1262,14 +1368,13 @@ impl Myhomo {
 
         let view = cx.weak_entity();
         let include = include.clone();
+        let close_hover = self.conns_close_hover.clone();
         let list = list(self.conns_list.clone(), move |ix, _window, _app| {
             let Some(row) = rows.get(ix) else {
                 return div().into_any_element();
             };
             let target_highlights =
                 match_highlights(&row.target_text, &include, include_active, match_style);
-            let path_highlights =
-                match_highlights(&row.path_text, &include, include_active, match_style);
             let network_highlights =
                 match_highlights(&row.network, &include, include_active, match_style);
             let title = div()
@@ -1294,12 +1399,13 @@ impl Myhomo {
                 .flex_col()
                 .gap(rem(2.))
                 .child(title)
-                .child(latin(highlighted_line(
-                    TypeRole::BodyMedium,
+                .child(path_row(
+                    &row.path,
+                    &include,
+                    include_active,
+                    match_style,
                     muted,
-                    row.path_text.clone(),
-                    path_highlights,
-                )))
+                ))
                 .into_any_element();
             let (down_rate, down_rate_unit) = split_speed(row.down);
             let (up_rate, up_rate_unit) = split_speed(row.up);
@@ -1311,7 +1417,7 @@ impl Myhomo {
             };
             let traffic = div()
                 .flex_none()
-                .w(rem(196.))
+                .w(rem(180.))
                 .flex()
                 .flex_col()
                 .items_end()
@@ -1325,14 +1431,15 @@ impl Myhomo {
                     format!("↓ {down_rate} {down_rate_unit} · ↑ {up_rate} {up_rate_unit}"),
                 )))
                 .child(latin(text(
-                    TypeRole::BodyMedium,
-                    muted,
-                    format!("{total} {total_unit}"),
+                    TypeRole::BodySmall,
+                    ColorRole::OUTLINE,
+                    format!("累计 {total} {total_unit}"),
                 )));
             let close_view = view.clone();
             let close_id = row.id.clone();
             let close = MaterialTooltip::plain(("close-conn-tip", ix), "关闭连接").trigger(
                 IconButton::new(("close-conn", ix), symbol("close", false), "关闭连接")
+                    .button_size(ButtonSize::ExtraSmall)
                     .on_click(move |_: &ClickEvent, _, app| {
                         app.stop_propagation();
                         let _ = close_view.update(app, |this, _| {
@@ -1340,6 +1447,45 @@ impl Myhomo {
                         });
                     }),
             );
+            let close_hovered = close_hover.as_deref() == Some(row.id.as_str());
+            // MaterialButton 的 hitbox 会阻断祖先行的 hover；这层与素材自带的
+            // tooltip 探测层一样置于按钮之上且非阻塞，用来补回行高亮与按钮亮度。
+            let hover_view = view.clone();
+            let hover_id = row.id.clone();
+            let close_hover_layer = div()
+                .id(("close-conn-hover", ix))
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .on_hover(move |hovered: &bool, _, app| {
+                    let id = hover_id.clone();
+                    let next = (*hovered).then(|| id.clone());
+                    let _ = hover_view.update(app, |this, cx| {
+                        let changed = match &next {
+                            Some(id) => this.conns_close_hover.as_deref() != Some(id.as_str()),
+                            None => this.conns_close_hover.as_deref() == Some(id.as_str()),
+                        };
+                        if changed {
+                            this.conns_close_hover = next;
+                            cx.notify();
+                        }
+                    });
+                });
+            let row_group: SharedString = format!("conn-row-{ix}").into();
+            let close_slot = div()
+                .relative()
+                .flex_none()
+                .flex()
+                .items_center()
+                .opacity(if close_hovered {
+                    1.
+                } else {
+                    CLOSE_REST_OPACITY
+                })
+                .group_hover(row_group.clone(), |style| style.opacity(1.))
+                .child(close)
+                .child(close_hover_layer);
             let detail_view = view.clone();
             let detail_id = row.id.clone();
             let row_element = list_row(
@@ -1348,11 +1494,18 @@ impl Myhomo {
                 content,
                 vec![
                     traffic.into_any_element(),
-                    close.into_any_element(),
+                    close_slot.into_any_element(),
                 ],
             )
             .id(("conn-row", ix))
+            .group(row_group)
+            .pr(rem(8.))
+            .gap(rem(8.))
             .cursor_pointer()
+            .hover(|style| style.bg(color(ColorRole::SURFACE_CONTAINER_HIGHEST)))
+            .when(close_hovered, |row| {
+                row.bg(color(ColorRole::SURFACE_CONTAINER_HIGHEST))
+            })
             .role(Role::Button)
             .aria_label(row.detail_aria.clone())
             .on_click(move |_: &ClickEvent, _, app| {
@@ -1582,5 +1735,52 @@ mod tests {
         assert_eq!(source_address(&meta), "127.0.0.1:50964");
         meta.destination_ip = "93.184.216.34".into();
         assert_eq!(destination_address(&meta), "93.184.216.34:443");
+    }
+
+    #[test]
+    fn splits_path_into_rule_groups_and_egress() {
+        let mut c = conn("c", "alpha.example.com", "2026-01-01T00:00:00Z", 0, 0);
+        c.metadata.process = "C:\\Apps\\tern.exe".into();
+        c.rule = "Match".into();
+        c.chains = vec![
+            "US-Fixed-02".into(),
+            "Auto".into(),
+            "Proxy".into(),
+            "Match".into(),
+        ];
+        let parts = path_parts(&c, &c.metadata);
+        assert_eq!(parts.process, "tern.exe");
+        assert_eq!(parts.rule, "Match");
+        assert_eq!(parts.groups, ["Proxy", "Auto"]);
+        assert_eq!(parts.egress, "US-Fixed-02");
+
+        c.chains = vec!["DIRECT".into()];
+        let parts = path_parts(&c, &c.metadata);
+        assert!(parts.groups.is_empty());
+        assert_eq!(parts.egress, "DIRECT");
+
+        c.chains.clear();
+        let parts = path_parts(&c, &c.metadata);
+        assert_eq!(parts.egress, "");
+    }
+
+    #[test]
+    fn counts_copy_explains_total_and_hidden_connections() {
+        assert_eq!(
+            count_copy(43, 43, 0, false),
+            ("43 个活动连接".to_owned(), None)
+        );
+        assert_eq!(
+            count_copy(43, 32, 11, false),
+            ("32 个活动连接".to_owned(), Some("共 43 个活动连接".to_owned()))
+        );
+        assert_eq!(
+            count_copy(43, 32, 11, true),
+            ("32 个匹配连接".to_owned(), Some("共 43 个活动连接".to_owned()))
+        );
+        assert_eq!(
+            count_copy(43, 43, 0, true),
+            ("43 个匹配连接".to_owned(), None)
+        );
     }
 }

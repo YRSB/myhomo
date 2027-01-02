@@ -1105,7 +1105,6 @@ rules:
             auto_update: false,
             auto_update_interval_hours: 24,
             traffic: SubscriptionTraffic::default(),
-            provider_traffic: Vec::new(),
         };
         fs::create_dir_all(data.join("profiles")).unwrap();
         fs::write(profile.yaml_path(&data), "proxies: []\n").unwrap();
@@ -1307,7 +1306,6 @@ rules:
             auto_update: true,
             auto_update_interval_hours: 6,
             traffic: SubscriptionTraffic::default(),
-            provider_traffic: Vec::new(),
         };
         fs::write(profile.yaml_path(&source), SAMPLE).unwrap();
         let mut settings = Settings::default();
@@ -1362,7 +1360,6 @@ rules:
             auto_update: false,
             auto_update_interval_hours: 24,
             traffic: SubscriptionTraffic::default(),
-            provider_traffic: Vec::new(),
         };
         assert!(profile.is_local());
         assert_eq!(profile.summary(), "2 个代理提供者 · 1 个规则提供者");
@@ -1415,7 +1412,6 @@ rules:
             auto_update: false,
             auto_update_interval_hours: 24,
             traffic: SubscriptionTraffic::default(),
-            provider_traffic: Vec::new(),
         };
         fs::write(
             profile.yaml_path(&data),
@@ -1482,7 +1478,6 @@ rules:
             auto_update: false,
             auto_update_interval_hours: 24,
             traffic: SubscriptionTraffic::default(),
-            provider_traffic: Vec::new(),
         };
         fs::write(
             profile.yaml_path(&data),
@@ -1533,7 +1528,6 @@ rules:
             auto_update: false,
             auto_update_interval_hours: 24,
             traffic: SubscriptionTraffic::default(),
-            provider_traffic: Vec::new(),
         };
         fs::write(
             profile.yaml_path(&data),
@@ -1752,20 +1746,6 @@ rules:
     }
 
     #[test]
-    fn provider_urls_only_http_entries_in_order() {
-        let text = "proxy-providers:\n  a:\n    type: http\n    url: https://example.com/a.yaml\n  b:\n    type: file\n    path: ./b.yaml\n  c:\n    type: http\n    url: https://example.com/c.yaml\n";
-        assert_eq!(
-            provider_urls(text),
-            vec![
-                ("a".to_string(), "https://example.com/a.yaml".to_string()),
-                ("c".to_string(), "https://example.com/c.yaml".to_string()),
-            ]
-        );
-        assert!(provider_urls("proxies: []").is_empty());
-        assert!(provider_urls(":::").is_empty());
-    }
-
-    #[test]
     fn provider_source_path_prefers_explicit_path() {
         let data = Path::new("/tmp/myhomo");
         let text = "proxy-providers:\n  p:\n    type: http\n    url: https://example.com/p.yaml\n    path: custom/p.yaml\n";
@@ -1817,7 +1797,6 @@ rules:
             auto_update: false,
             auto_update_interval_hours: 24,
             traffic: SubscriptionTraffic::default(),
-            provider_traffic: Vec::new(),
         };
         fs::write(
             profile.yaml_path(&data),

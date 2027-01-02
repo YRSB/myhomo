@@ -5,7 +5,7 @@ use gpui_kit_material::prelude::*;
 use crate::app::{Myhomo, ProfilesView, ProviderConfigView};
 use crate::backend::api::{ProxyProvider, RuleProvider};
 use crate::backend::config::editor_font_size_px;
-use crate::backend::profile::{ProviderTraffic, SubscriptionTraffic};
+use crate::backend::profile::SubscriptionTraffic;
 use crate::domain::format::{bytes_text, thousands};
 use crate::domain::time::{ago_text, expire_date_text, rfc3339_to_unix};
 use crate::ui::*;
@@ -693,14 +693,6 @@ impl Myhomo {
             section = section.child(footnote("正在加载提供者…"));
         } else {
             let updating = &self.proxy_provider_updating;
-            let persisted_traffic: &[ProviderTraffic] = self
-                .profiles
-                .iter()
-                .find(|p| {
-                    Some(p.id.as_str()) == self.settings.selected_profile.as_deref()
-                })
-                .map(|p| p.provider_traffic.as_slice())
-                .unwrap_or(&[]);
             let rows = self
                 .proxy_providers
                 .iter()
@@ -744,10 +736,9 @@ impl Myhomo {
                         }))
                             .into_any_element(),
                     );
-                    let matched_traffic = persisted_traffic
-                        .iter()
-                        .find(|row| row.name == provider.name)
-                        .map(|row| row.traffic);
+                    let matched_traffic = provider
+                        .subscription_info
+                        .filter(|traffic| traffic.total > 0);
                     let content = div()
                         .flex()
                         .flex_col()

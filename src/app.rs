@@ -38,9 +38,8 @@ use crate::backend::kernel::{
     validate_config_text,
 };
 use crate::backend::profile::{
-    Profile, download_profile, fetch_provider_traffic,
-    import_local_profile as import_local_file, load_profiles, provider_source_path,
-    save_profile_text, save_profiles,
+    Profile, download_profile, import_local_profile as import_local_file, load_profiles,
+    provider_source_path, save_profile_text, save_profiles,
 };
 use crate::backend::sysinfo::private_working_sets;
 use crate::backend::system_proxy;
@@ -820,8 +819,6 @@ pub struct Myhomo {
     pub(crate) mem_helper: Option<u64>,
     /// TUN 由 Helper 托管时缓存的 Helper 服务进程 pid。
     helper_pid: u32,
-    /// 正在拉取代理提供者流量的配置 ID；同一时刻只拉一个配置。
-    provider_traffic_fetching: Option<String>,
     traffic_mark: Option<(Instant, u64, u64)>,
     pub(crate) logs: VecDeque<Rc<LogLine>>,
     /// 当前筛选条件对应的可见日志视图（新的在前）；日志到达或筛选变化时更新。
@@ -1312,7 +1309,6 @@ impl Myhomo {
             mem_self: None,
             mem_helper: None,
             helper_pid: 0,
-            provider_traffic_fetching: None,
             traffic_mark: None,
             logs: VecDeque::new(),
             logs_view: Rc::new(VecDeque::new()),
@@ -2866,29 +2862,6 @@ impl Myhomo {
                 Err(e) => send_task(&tx, TaskEvent::Error(format!("更新订阅失败：{e}"))),
             },
         );
-    }
-
-    /// 后台拉取一个配置的代理提供者流量并持久化到该配置上。
-    /// 只在导入、订阅更新与提供者更新时调用，不在页面进入时拉取。
-    pub(crate) fn fetch_provider_traffic_for(&mut self, profile: &Profile) {
-        if profile.proxy_providers == 0
-            || self.provider_traffic_fetching.as_deref() == Some(profile.id.as_str())
-        {
-            return;
-        }
-        self.provider_traffic_fetching = Some(profile.id.clone());
-        let tx = self.task_tx.clone();
-        let dir = self.core.data_dir.clone();
-        let prefs = self.settings.download_prefs();
-        let profile = profile.clone();
-        let profile_id = profile.id.clone();
-        std::thread::spawn(move || {
-            let rows = fetch_provider_traffic(&dir, &profile, &prefs);
-            send_task(
-                &tx,
-                TaskEvent::ProviderTraffic { profile_id, rows },
-            );
-        });
     }
 
     fn delete_profile(&mut self, profile: Profile) {
@@ -5022,7 +4995,7 @@ impl Myhomo {
                 let changed = !self.proxy_providers_loaded || self.proxy_providers != providers;
                 self.proxy_providers = providers;
                 self.proxy_providers_loaded = true;
-                notify = changed && self.page == "profiles";
+                notify = changed && matches!(self.page, "profiles" | "home");
             }
             CoreEvent::RuleSetUpdated { name, message } => {
                 self.rule_set_updating.remove(&name);
@@ -5041,12 +5014,7 @@ impl Myhomo {
                         "更新代理提供者「{name}」失败：{}",
                         truncate(&text, 120)
                     )),
-                    None => {
-                        self.show_snackbar(format!("已更新代理提供者「{name}」"));
-                        if let Some(profile) = self.selected_profile() {
-                            self.fetch_provider_traffic_for(&profile);
-                        }
-                    }
+                    None => self.show_snackbar(format!("已更新代理提供者「{name}」")),
                 }
                 notify = self.page == "profiles";
             }
@@ -5262,7 +5230,6 @@ impl Myhomo {
                     self.profiles.push(profile.clone());
                 }
                 let _ = save_profiles(&self.core.data_dir, &self.profiles);
-                self.fetch_provider_traffic_for(&profile);
                 let kind = if profile.is_local() { "本地配置" } else { "订阅" };
                 if activate {
                     self.settings.selected_profile = Some(profile.id.clone());
@@ -5297,7 +5264,6 @@ impl Myhomo {
                     *existing = profile.clone();
                 }
                 let _ = save_profiles(&self.core.data_dir, &self.profiles);
-                self.fetch_provider_traffic_for(&profile);
                 self.show_snackbar(format!(
                     "订阅「{}」已更新（{}）",
                     profile.name,
@@ -5306,20 +5272,12 @@ impl Myhomo {
                 if self.settings.selected_profile.as_deref() == Some(profile.id.as_str())
                     && self.kernel_running
                 {
-                    self.core
-                        .reload_config(self.settings.clone(), Some(profile), false);
+                    self.core.reload_config_refreshing_providers(
+                        self.settings.clone(),
+                        Some(profile),
+                        false,
+                    );
                 }
-            }
-            TaskEvent::ProviderTraffic { profile_id, rows } => {
-                self.provider_traffic_fetching = None;
-                if let Some(existing) = self
-                    .profiles
-                    .iter_mut()
-                    .find(|p| p.id == profile_id)
-                {
-                    existing.provider_traffic = rows;
-                }
-                let _ = save_profiles(&self.core.data_dir, &self.profiles);
             }
             TaskEvent::LocalFilePicked { path } => {
                 self.local_browsing = false;

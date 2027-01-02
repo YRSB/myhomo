@@ -794,48 +794,52 @@ impl Myhomo {
                 "{} 个代理提供者 · {} 个节点",
                 profile.proxy_providers, profile.proxies
             )));
-        if !profile.provider_traffic.is_empty() {
-            for row in &profile.provider_traffic {
-                card = card.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(rem(6.))
-                        .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap(rem(16.))
-                                    .child(div().flex_1().min_w_0().child(line(
-                                        TypeRole::BodyLarge,
-                                        ColorRole::ON_SURFACE,
-                                        row.name.clone(),
-                                    )))
-                                .child(text(
-                                    TypeRole::BodyMedium,
+        for provider in &self.proxy_providers {
+            let Some(traffic) = provider
+                .subscription_info
+                .filter(|traffic| traffic.total > 0)
+            else {
+                continue;
+            };
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(rem(6.))
+                    .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(rem(16.))
+                                .child(div().flex_1().min_w_0().child(line(
+                                    TypeRole::BodyLarge,
                                     ColorRole::ON_SURFACE,
-                                    format!(
-                                        "已用 {} / 总量 {}",
-                                        bytes_text(row.traffic.used()),
-                                        bytes_text(row.traffic.total)
-                                    ),
-                                ))
-                                .child(div().ml_auto().child(card_label(format!(
-                                    "剩余 {}",
-                                    bytes_text(row.traffic.remaining())
-                                )))),
+                                    provider.name.clone(),
+                                )))
+                            .child(text(
+                                TypeRole::BodyMedium,
+                                ColorRole::ON_SURFACE,
+                                format!(
+                                    "已用 {} / 总量 {}",
+                                    bytes_text(traffic.used()),
+                                    bytes_text(traffic.total)
+                                ),
+                            ))
+                            .child(div().ml_auto().child(card_label(format!(
+                                "剩余 {}",
+                                bytes_text(traffic.remaining())
+                            )))),
+                    )
+                    .child(
+                        LinearProgress::new(
+                            format!("home-provider-progress-{}", provider.name),
+                            "提供者流量",
                         )
-                        .child(
-                            LinearProgress::new(
-                                format!("home-provider-progress-{}", row.name),
-                                "提供者流量",
-                            )
-                            .value(Some(row.traffic.fraction()))
-                            .into_any_element(),
-                        ),
-                );
-            }
+                        .value(Some(traffic.fraction()))
+                        .into_any_element(),
+                    ),
+            );
         }
         card
     }

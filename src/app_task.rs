@@ -5,7 +5,7 @@ use async_channel::Sender;
 
 use crate::backend::config::BackupFile;
 use crate::backend::geo::GeoKind;
-use crate::backend::profile::{Profile, ProviderTraffic};
+use crate::backend::profile::Profile;
 use crate::backend::update::UpdateInfo;
 
 pub enum TaskEvent {
@@ -30,11 +30,6 @@ pub enum TaskEvent {
     },
     Updated {
         profile: Profile,
-    },
-    /// 本地配置各 http 代理提供者的流量头拉取结果。
-    ProviderTraffic {
-        profile_id: String,
-        rows: Vec<ProviderTraffic>,
     },
     /// 清空 DNS 缓存请求结束；`message` 有值即失败原因。
     DnsCacheCleared {

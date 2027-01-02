@@ -5,6 +5,7 @@ use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Deserializer};
 
 use super::net::{build_client, HttpClientConfig};
+use super::profile::SubscriptionTraffic;
 
 /// Concord 外部控制 REST API 的同步客户端。只监听 127.0.0.1，且显式禁用系统代理，
 /// 避免开启系统代理后控制请求回环进入代理。
@@ -144,6 +145,8 @@ pub struct ProxyProvider {
     pub expected_status: String,
     /// RFC 3339 时间；首次加载前为零值。
     pub updated_at: String,
+    /// 内核在更新 provider 时解析并保存的 `subscription-userinfo`；仅远程 HTTP provider 可能有值。
+    pub subscription_info: Option<SubscriptionTraffic>,
 }
 
 impl ProxyProvider {
@@ -531,4 +534,21 @@ mod tests {
         assert!(!disabled.tun.enable);
     }
 
+    #[test]
+    fn proxy_providers_parse_kernel_subscription_info() {
+        let resp: ProxyProvidersResp = serde_json::from_str(
+            r#"{"providers":{"p":{"name":"p","vehicleType":"HTTP","subscriptionInfo":{"Upload":1,"Download":2,"Total":3,"Expire":1893456000}},"default":{"name":"default","vehicleType":"Compatible"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            resp.providers["p"].subscription_info,
+            Some(SubscriptionTraffic {
+                upload: 1,
+                download: 2,
+                total: 3,
+                expire: 1_893_456_000,
+            })
+        );
+        assert_eq!(resp.providers["default"].subscription_info, None);
+    }
 }

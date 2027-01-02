@@ -751,9 +751,30 @@ impl Core {
         profile: Option<Profile>,
         announce: bool,
     ) {
+        self.spawn_reload(settings, profile, announce, false);
+    }
+
+    /// 重载配置并在成功后让内核重新拉取远程代理提供者订阅，
+    /// 使提供者节点与其 `subscriptionInfo` 流量头一起刷新。
+    pub fn reload_config_refreshing_providers(
+        self: &Arc<Self>,
+        settings: Settings,
+        profile: Option<Profile>,
+        announce: bool,
+    ) {
+        self.spawn_reload(settings, profile, announce, true);
+    }
+
+    fn spawn_reload(
+        self: &Arc<Self>,
+        settings: Settings,
+        profile: Option<Profile>,
+        announce: bool,
+        refresh_providers: bool,
+    ) {
         let core = self.clone();
         std::thread::spawn(move || {
-            let _guard = core.op_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let guard = core.op_lock.lock().unwrap_or_else(|e| e.into_inner());
             let Some(control) = core.control_endpoint() else {
                 core.emit(CoreEvent::Error("内核未运行，无法重载配置".into()));
                 return;
@@ -770,8 +791,36 @@ impl Core {
                 return;
             };
             match api.reload_config(&path.to_string_lossy()) {
-                Ok(()) => core.emit(CoreEvent::Reloaded { announce }),
+                Ok(()) => {
+                    drop(guard);
+                    core.emit(CoreEvent::Reloaded { announce });
+                    if refresh_providers {
+                        core.refresh_remote_providers();
+                    }
+                }
                 Err(e) => core.emit(CoreEvent::Error(format!("重载配置失败：{e}"))),
+            }
+        });
+    }
+
+    /// 让内核重新拉取所有远程代理提供者，随后广播最新的提供者与节点列表。
+    fn refresh_remote_providers(self: &Arc<Self>) {
+        let Some(api) = self.api() else {
+            return;
+        };
+        let core = self.clone();
+        std::thread::spawn(move || {
+            let Ok(providers) = api.proxy_providers() else {
+                return;
+            };
+            for provider in providers.iter().filter(|provider| provider.is_remote()) {
+                let _ = api.update_proxy_provider(&provider.name);
+            }
+            if let Ok(providers) = api.proxy_providers() {
+                core.emit(CoreEvent::ProxyProviders(providers));
+            }
+            if let Ok(proxies) = api.proxies() {
+                core.emit(CoreEvent::Proxies(proxies));
             }
         });
     }

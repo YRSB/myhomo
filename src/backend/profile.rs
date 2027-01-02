@@ -1,4 +1,4 @@
-//! 订阅与本地配置：Profile 模型、解析统计、订阅下载与更新、代理提供者流量。
+//! 订阅与本地配置：Profile 模型、解析统计、订阅下载与更新。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,13 +17,19 @@ string_enum!(ProfileKind {
     Local => "local",
 } default Remote);
 
-/// 订阅的流量与到期信息，来自下载响应的 `subscription-userinfo` 头。
+/// 订阅与代理提供者的流量及到期信息。订阅下载响应头
+/// `subscription-userinfo` 与内核 `/providers/proxies` 的 `subscriptionInfo` 都解析到这里。
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct SubscriptionTraffic {
+    #[serde(alias = "Upload")]
     pub upload: u64,
+    #[serde(alias = "Download")]
     pub download: u64,
+    #[serde(alias = "Total")]
     pub total: u64,
     /// 到期 Unix 秒；0 表示未知。
+    #[serde(alias = "Expire")]
     pub expire: i64,
 }
 
@@ -67,13 +73,6 @@ pub fn parse_subscription_userinfo(header: &str) -> SubscriptionTraffic {
     traffic
 }
 
-/// 一个 http 代理提供者的流量（来自其订阅响应头）。
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ProviderTraffic {
-    pub name: String,
-    pub traffic: SubscriptionTraffic,
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Profile {
     pub id: String,
@@ -95,9 +94,6 @@ pub struct Profile {
     /// 最近一次下载捕获的流量与到期信息；本地配置恒为空。
     #[serde(default)]
     pub traffic: SubscriptionTraffic,
-    /// 代理提供者流量快照，随订阅更新时同步并持久化。
-    #[serde(default)]
-    pub provider_traffic: Vec<ProviderTraffic>,
 }
 
 fn default_auto_update_hours() -> u32 {
@@ -210,34 +206,6 @@ fn http_client(prefs: &DownloadPrefs, timeout_secs: u64) -> Result<reqwest::bloc
     )
 }
 
-/// 配置文本中带 `url` 的代理提供者（http 型），按 YAML 中的顺序返回（名称、地址）。
-pub fn provider_urls(text: &str) -> Vec<(String, String)> {
-    let Ok(yaml) = yaml_serde::from_str::<Value>(text) else {
-        return Vec::new();
-    };
-    let Some(providers) = yaml
-        .as_mapping()
-        .and_then(|map| map.get("proxy-providers"))
-        .and_then(Value::as_mapping)
-    else {
-        return Vec::new();
-    };
-    let mut urls = Vec::new();
-    for (name, entry) in providers {
-        let Some(name) = name.as_str() else { continue };
-        let url = entry
-            .as_mapping()
-            .and_then(|entry| entry.get("url"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        if !url.is_empty() {
-            urls.push((name.to_string(), url.to_string()));
-        }
-    }
-    urls
-}
-
 /// 解析 `proxy-providers` 中名为 `name` 的条目对应的本地源配置文件路径。
 ///
 /// 条目写了非空 `path` 时取 `data_dir.join(path)`（绝对路径按 join 语义直接生效）；
@@ -264,39 +232,6 @@ pub fn provider_source_path(data_dir: &Path, text: &str, name: &str) -> Option<P
     let digest = Md5::digest(url.as_bytes());
     let hash: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
     Some(data_dir.join("proxies").join(hash))
-}
-
-/// 逐个拉取本地配置中 http 代理提供者的流量头。
-/// 没有返回流量头、总量为零或请求失败的提供者不出现在结果中。
-pub fn fetch_provider_traffic(
-    data_dir: &Path,
-    profile: &Profile,
-    prefs: &DownloadPrefs,
-) -> Vec<ProviderTraffic> {
-    let text = fs::read_to_string(profile.yaml_path(data_dir)).unwrap_or_default();
-    let urls = provider_urls(&text);
-    if urls.is_empty() {
-        return Vec::new();
-    }
-    let Ok(client) = http_client(prefs, 10) else {
-        return Vec::new();
-    };
-    let mut rows = Vec::new();
-    for (name, url) in urls {
-        let Ok(resp) = client.get(&url).send() else {
-            continue;
-        };
-        let traffic = resp
-            .headers()
-            .get("subscription-userinfo")
-            .and_then(|value| value.to_str().ok())
-            .map(parse_subscription_userinfo)
-            .unwrap_or_default();
-        if traffic.total > 0 {
-            rows.push(ProviderTraffic { name, traffic });
-        }
-    }
-    rows
 }
 
 /// 下载 Concord 可加载的 YAML 订阅并写入 `<data_dir>/profiles/<id>.yaml`。
@@ -361,7 +296,6 @@ pub fn download_profile(
             .map(|p| p.auto_update_interval_hours.max(1))
             .unwrap_or_else(default_auto_update_hours),
         traffic,
-        provider_traffic: Vec::new(),
     })
 }
 
@@ -406,7 +340,6 @@ pub fn import_local_profile(data_dir: &Path, source: &str) -> Result<Profile, St
         auto_update: false,
         auto_update_interval_hours: default_auto_update_hours(),
         traffic: SubscriptionTraffic::default(),
-        provider_traffic: Vec::new(),
     })
 }
 

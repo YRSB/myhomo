@@ -345,21 +345,13 @@ fn path_sep(glyph: &'static str) -> Div {
     latin(text(TypeRole::BodyMedium, ColorRole::OUTLINE, glyph))
 }
 
-/// 计数区文案：主标题是当前可见数量；副行在分母与可见数不同时出现，
-/// 解释总数与排除规则隐藏的数量（`excluded` 与搜索词无关）。
-fn count_copy(
-    total: usize,
-    matched: usize,
-    excluded: usize,
-    searching: bool,
-) -> (String, Option<String>) {
-    let title = if searching {
+/// 计数区文案：当前可见数量，搜索生效时用匹配数。
+fn count_copy(matched: usize, searching: bool) -> String {
+    if searching {
         format!("{matched} 个匹配连接")
     } else {
         format!("{matched} 个活动连接")
-    };
-    let note = (matched != total || excluded > 0).then(|| format!("共 {total} 个活动连接"));
-    (title, note)
+    }
 }
 
 fn text_order(a: &str, b: &str) -> Ordering {
@@ -1197,17 +1189,17 @@ impl Myhomo {
             .conns_rows_cache
             .as_ref()
             .filter(|cache| cache.key == key)
-            .map(|cache| (cache.rows.clone(), cache.matched, cache.excluded));
+            .map(|cache| (cache.rows.clone(), cache.matched));
         let rows_changed = cached.is_none();
-        let (rows, matched, excluded_count) = match cached {
+        let (rows, matched) = match cached {
             Some(cached) => cached,
             None => {
                 let mut matching: Vec<&Connection> = Vec::new();
-                let mut excluded_count = 0usize;
                 for conn in &self.conns.connections {
                     if excluded_by(exclude.as_ref(), conn) {
-                        excluded_count += 1;
-                    } else if connection_matches(conn, &include) {
+                        continue;
+                    }
+                    if connection_matches(conn, &include) {
                         matching.push(conn);
                     }
                 }
@@ -1245,14 +1237,13 @@ impl Myhomo {
                     key,
                     rows: rows.clone(),
                     matched,
-                    excluded: excluded_count,
                 });
-                (rows, matched, excluded_count)
+                (rows, matched)
             }
         };
         let muted = ColorRole::ON_SURFACE_VARIANT;
-        let (count_title, count_note) = count_copy(total, matched, excluded_count, searching);
-        let mut summary_main = vec![
+        let count_title = count_copy(matched, searching);
+        let summary_main = vec![
             status_line(
                 if running {
                     ColorRole::SUCCESS
@@ -1266,32 +1257,6 @@ impl Myhomo {
             text(TypeRole::HeadlineMedium, ColorRole::ON_SURFACE, count_title)
                 .into_any_element(),
         ];
-        if let Some(note) = count_note {
-            let mut note_row = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(rem(6.))
-                .child(text(TypeRole::BodySmall, ColorRole::ON_SURFACE_VARIANT, note));
-            if excluded_count > 0 {
-                note_row = note_row
-                    .child(text(TypeRole::BodySmall, ColorRole::OUTLINE, "·"))
-                    .child(
-                        material_button("conns-open-exclude", ButtonVariant::Text)
-                            .button_size(ButtonSize::Small)
-                            .accessibility_label(format!(
-                                "排除规则隐藏 {excluded_count} 个，调整排除规则"
-                            ))
-                            .child(format!("排除规则隐藏 {excluded_count} 个 · 调整"))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.conns_settings_open = true;
-                                this.conns_detail_id = None;
-                                cx.notify();
-                            })),
-                    );
-            }
-            summary_main.push(note_row.into_any_element());
-        }
         let summary = hero(
             HeroTone::Neutral,
             summary_main,
@@ -1763,22 +1728,8 @@ mod tests {
     }
 
     #[test]
-    fn counts_copy_explains_total_and_hidden_connections() {
-        assert_eq!(
-            count_copy(43, 43, 0, false),
-            ("43 个活动连接".to_owned(), None)
-        );
-        assert_eq!(
-            count_copy(43, 32, 11, false),
-            ("32 个活动连接".to_owned(), Some("共 43 个活动连接".to_owned()))
-        );
-        assert_eq!(
-            count_copy(43, 32, 11, true),
-            ("32 个匹配连接".to_owned(), Some("共 43 个活动连接".to_owned()))
-        );
-        assert_eq!(
-            count_copy(43, 43, 0, true),
-            ("43 个匹配连接".to_owned(), None)
-        );
+    fn counts_copy_uses_match_wording_only_while_searching() {
+        assert_eq!(count_copy(43, false), "43 个活动连接");
+        assert_eq!(count_copy(32, true), "32 个匹配连接");
     }
 }

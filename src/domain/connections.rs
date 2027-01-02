@@ -38,6 +38,4 @@ pub(crate) struct ConnRowsCache {
     pub(crate) key: ConnViewKey,
     pub(crate) rows: Rc<Vec<ConnRowData>>,
     pub(crate) matched: usize,
-    /// 被排除规则隐藏的连接数，与搜索词无关。
-    pub(crate) excluded: usize,
 }

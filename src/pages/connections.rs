@@ -1423,8 +1423,6 @@ impl Myhomo {
                 .items_end()
                 .gap(rem(2.))
                 .pl(rem(12.))
-                .border_l_1()
-                .border_color(color(ColorRole::OUTLINE_VARIANT))
                 .child(latin(text(
                     TypeRole::LabelLarge,
                     speed_ink,

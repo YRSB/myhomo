@@ -224,7 +224,7 @@ Commands:
   use TogglePattern; some buttons use InvokePattern). Use
   `winapp ui click <selector> --on sandbox -a $AppPid` when a custom GPUI
   button exposes no invoke pattern (the settings pane buttons
-  `内核`/`系统集成`/`DNS`/`网络与测速`/`外观与编辑`/`启动与窗口`/`流量统计`/`快捷键`/`关于更新与备份`
+  `内核`/`系统集成`/`DNS`/`网络与测速`/`外观`/`启动与窗口`/`流量统计`/`快捷键`/`关于`
   are like this).
 - If the host desktop is locked, `winapp ui click`/`focus` fail with "No
   interactive desktop is available"; trust doctor's probed
@@ -461,8 +461,8 @@ python3 .agents/skills/verify-myhomo/scripts/verify-myhomo-linux.py drive \
   screenshots.
 - Typical appearance path: `drive -Selector "展开导航栏"`, then
   `drive -Selector "设置" -Role "page tab"`, then
-  `wait-for -Selector "外观与编辑" -Role button`, then
-  `drive -Selector "外观与编辑" -Role button`, then
+  `wait-for -Selector "外观" -Role button`, then
+  `drive -Selector "外观" -Role button`, then
   `drive -Selector "深色" -Role "radio button"`.
 - libatspi prints `AddAccessible with unknown signature` / `RemoveAccessible`
   warnings to stderr when accesskit updates the tree; treat them as expected

@@ -273,6 +273,13 @@ pub fn card_role() -> ColorRole {
     }
 }
 
+/// The container of a card on a modal sheet's `SURFACE_CONTAINER_LOW`
+/// surface. In light mode the page card role matches that surface, so sheet
+/// cards take the high container to stay visible.
+pub fn sheet_card_role() -> ColorRole {
+    ColorRole::SURFACE_CONTAINER_HIGH
+}
+
 pub fn pill(label: impl Into<SharedString>, bg: ColorRole, fg: ColorRole) -> Div {
     type_role(div(), TypeRole::LabelMedium)
         .flex_none()
@@ -306,6 +313,11 @@ pub fn group_row_radii(place: (usize, usize)) -> (f32, f32) {
 }
 
 pub fn group(rows: Vec<AnyElement>) -> Div {
+    group_on(card_role(), rows)
+}
+
+/// Rows grouped into cards painted in `role`.
+pub fn group_on(role: ColorRole, rows: Vec<AnyElement>) -> Div {
     let count = rows.len();
     div()
         .flex()
@@ -314,7 +326,7 @@ pub fn group(rows: Vec<AnyElement>) -> Div {
         .children(rows.into_iter().enumerate().map(move |(i, row)| {
             let (top, bottom) = group_row_radii((i, count));
             div()
-                .bg(color(card_role()))
+                .bg(color(role))
                 .rounded_tl(rem(top))
                 .rounded_tr(rem(top))
                 .rounded_bl(rem(bottom))

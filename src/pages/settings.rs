@@ -458,34 +458,11 @@ impl Myhomo {
                 self.settings.mixed_port, self.settings.controller_port
             )
         };
-        let power = if running {
-            material_button("settings-stop", ButtonVariant::Outlined)
-                .tone(ButtonTone::Danger)
-                .icon(icon("stop", 18., ColorRole::ERROR))
-                .label("停止")
-                .on_click(click_action(cx, |this| this.stop_kernel()))
-        } else {
-            material_button("settings-start", ButtonVariant::Filled)
-                .icon(icon("play_arrow", 18., ColorRole::ON_PRIMARY))
-                .label("启动")
-                .on_click(click_action(cx, |this| this.start_kernel()))
-        };
-        let restart = material_button("settings-restart", ButtonVariant::Tonal)
-            .icon(icon("restart_alt", 18., ColorRole::PRIMARY))
-            .label("重启")
-            .on_click(click_action(cx, |this| this.restart_kernel()));
-        let controls = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(rem(8.))
-            .child(power)
-            .child(restart);
         let mut status_section = section("运行状态").child(group(vec![setting_row(
             "memory",
             status,
             Some(detail.into()),
-            Some(controls.into_any_element()),
+            None,
         )]));
         if let Some(message) = &self.kernel_message {
             status_section = status_section.child(notice_banner(

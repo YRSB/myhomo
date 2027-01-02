@@ -45,18 +45,30 @@ impl Myhomo {
     }
 
     fn home_actions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut actions = Vec::new();
-        if self.kernel_running {
-            actions.push(
-                MaterialTooltip::plain("restart-tip", "重启内核")
-                    .trigger(
-                        IconButton::new("restart-kernel", symbol("restart_alt", false), "重启内核")
-                            .on_click(click_action(cx, |this| this.restart_kernel())),
-                    )
-                    .into_any_element(),
-            );
-        }
-        actions
+        let starting = self.kernel_starting;
+        let power = if self.kernel_running {
+            material_button("stop-kernel", ButtonVariant::Outlined)
+                .tone(ButtonTone::Danger)
+                .icon(icon("stop", 18., ColorRole::ERROR))
+                .button_size(ButtonSize::Small)
+                .label("停止内核")
+                .disabled(starting)
+                .on_click(click_action(cx, |this| this.stop_kernel()))
+        } else {
+            material_button("start-kernel", ButtonVariant::Filled)
+                .icon(icon("play_arrow", 18., ColorRole::ON_PRIMARY))
+                .button_size(ButtonSize::Small)
+                .label("启动内核")
+                .disabled(starting)
+                .on_click(click_action(cx, |this| this.start_kernel()))
+        };
+        let restart = material_button("restart-kernel", ButtonVariant::Tonal)
+            .icon(icon("restart_alt", 18., ColorRole::PRIMARY))
+            .button_size(ButtonSize::Small)
+            .label("重启内核")
+            .disabled(!self.kernel_running || starting)
+            .on_click(click_action(cx, |this| this.restart_kernel()));
+        vec![power.into_any_element(), restart.into_any_element()]
     }
 
     fn home_body(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -127,12 +139,7 @@ impl Myhomo {
                         .into_any_element(),
                 );
             }
-            let start = material_button("start-kernel", ButtonVariant::Filled)
-                .icon(icon("play_arrow", 18., ColorRole::ON_PRIMARY))
-                .label("启动内核")
-                .disabled(starting)
-                .on_click(click_action(cx, |this| this.start_kernel()));
-            return hero(HeroTone::Neutral, main, vec![start.into_any_element()]);
+            return hero(HeroTone::Neutral, main, vec![]);
         }
         let ink = ColorRole::ON_PRIMARY_CONTAINER;
         let profile = match self

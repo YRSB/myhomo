@@ -15,7 +15,8 @@ live on their own panes.
 - `settings-appearance-pure-black` toggles 纯黑模式 for dark mode.
 - `settings-theme-accent` picks a Material accent theme from the 强调色 menu.
 - `settings-editor` toggles 自动换行 and picks 编辑器字号 (小/标准/大/超大).
-- `settings-kernel-status` shows 运行状态 and exposes 启动/重启/停止.
+- `settings-kernel-status` shows 运行状态 and the kernel version/status; 启动/停止/重启
+  live on the Home page's top-right actions.
 - `settings-kernel-ports` shows 端口与密钥 in the order 混合代理端口, 外部控制
   switch (default off), 外部控制端口, 控制密钥. The three value rows are fully
   clickable and have no trailing edit icon; clicking one opens a dialog for
@@ -136,7 +137,7 @@ Preconditions:
   changes and the trigger label updates. Press `esc` to close the menu without
   choosing if it stays open.
 - **Open kernel dialogs.** Click `winapp ui click "内核" --on sandbox -a $AppPid`; verify the
-  UIA tree shows `运行状态`, `启动`, `重启`, `端口与密钥`, 外部控制
+  UIA tree shows `运行状态`, `端口与密钥`, 外部控制
   (`[off]` in a fresh seed), the clickable rows `混合代理端口`, `外部控制端口`,
   `控制密钥`, 允许局域网连接, the kernel options, 出站接口模式 and the
   clickable `出站接口名` row. Each clickable row has no trailing edit icon and
@@ -227,12 +228,12 @@ Preconditions:
   ports `38910`/`38911` are free (`winapp target exec sandbox -- netstat.exe -ano`
   has no listener on those ports) and that a Helper service, if present, is
   not current (see Gotchas): the `系统集成` pane must show `需更新`, not
-  `已就绪`. On the `内核` pane click `winapp ui click "启动" --on sandbox -a $AppPid`;
+  `已就绪`. On the Home page click `winapp ui click "启动内核" --on sandbox -a $AppPid`;
   wait for the status text `内核运行中`. Verify inside the guest that a
   `concord*` child runs under `$AppPid` (guest `Win32_Process`
   `ParentProcessId=$AppPid`) and that `runtime.yaml` and `concord.log` exist
-  via `capture`. Click `winapp ui click "停止" --on sandbox -a $AppPid`; wait for
-  `内核已停止` and confirm the child process is gone in the guest.
+  via `capture`. Click `winapp ui click "停止内核" --on sandbox -a $AppPid`; wait for
+  `内核未运行` and confirm the child process is gone in the guest.
 
 ### Linux drive (appearance mode)
 
